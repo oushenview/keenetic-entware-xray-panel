@@ -461,6 +461,8 @@ job_core_delete_backup() {
 
 ###########################################################################
 
+# Вызывается только через trap — линтер 0.9 считает её недостижимой.
+# shellcheck disable=SC2317
 xp_on_signal() {
     rm -f "$CANDIDATE"
     JOB_FINISHED=$(xp_now)
