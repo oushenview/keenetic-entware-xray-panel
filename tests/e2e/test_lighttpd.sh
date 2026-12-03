@@ -176,6 +176,23 @@ for p in /lib/app.lua /bin/job.sh /../../opt/etc/xray-panel/htdigest /cgi-bin/..
 done
 
 ###########################################################################
+section "Сторож журнала: LOG_GUARD_INTERVAL=0 — без фонового процесса"
+OLD_GUARD=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
+echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
+sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-noguard.log" 2>&1
+assert_contains "$(cat "$SB/s85-noguard.log")" "сторож журнала отключён" "restart: сторож отключён"
+check "прежний сторож остановлен" sh -c "[ -n '$OLD_GUARD' ] && ! kill -0 '$OLD_GUARD' 2>/dev/null"
+check "PID-файла сторожа нет" test ! -e "$ROOT/var/run/xray-panel-logguard.pid"
+assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "отключён (LOG_GUARD_INTERVAL=0)" "status: сторож отключён"
+write_panel_conf "$ROOT/opt/share/xray-panel" "PANEL_HOST=127.0.0.1
+PANEL_PORT=$PORT"
+chmod 600 "$PCONF"
+sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >/dev/null 2>&1
+GUARD_PID=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
+check "без настройки сторож снова работает" kill -0 "$GUARD_PID"
+HTTPD_PID=$(cat "$ROOT/var/run/xray-panel-httpd.pid" 2>/dev/null)
+
+###########################################################################
 section "Перезапуск и остановка"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >/dev/null 2>&1
 NEW_PID=$(cat "$ROOT/var/run/xray-panel-httpd.pid" 2>/dev/null)

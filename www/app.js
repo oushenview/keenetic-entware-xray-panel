@@ -701,6 +701,7 @@
       clear(pw);
       for (const w of d.warnings || []) pw.append(notice('warn', null, null, h('p', null, w)));
       $('parsed').hidden = false;
+      $('fm-xhttp-hint').hidden = s.network !== 'xhttp';
       if (!S.fmTouched && d.finalmask) fillFinalmask(d.finalmask);
       const rw = $('replace-warn');
       clear(rw);
@@ -718,6 +719,7 @@
       return d;
     } catch (e) {
       $('parsed').hidden = true;
+      $('fm-xhttp-hint').hidden = true;
       handleActionError(e);
       return null;
     }

@@ -75,8 +75,8 @@ end
 function M.status(conf)
   local proc = conf.PROC_DIR
   local pid = sysinfo.find_xray_pid(proc, conf.XRAY_PIDFILE)
-  local tcp, udp = sysinfo.listening(proc, conf.SOCKS_HOST, conf.SOCKS_PORT)
-  local st = { running = pid ~= nil, pid = pid, listen_tcp = tcp, listen_udp = udp }
+  local st = { running = pid ~= nil, pid = pid,
+    listen_tcp = sysinfo.listening(proc, conf.SOCKS_HOST, conf.SOCKS_PORT) }
   if pid then
     local ps = sysinfo.parse_status(util.read_file(proc .. "/" .. pid .. "/status"))
     st.rss_kb = ps.vmrss_kb

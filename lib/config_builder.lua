@@ -272,9 +272,12 @@ function M.custom_parts(cfg)
   if #extra > 0 then out[#out + 1] = "секции: " .. table.concat(extra, ", ") end
   if json.is_array(cfg.inbounds) and #cfg.inbounds > 1 then out[#out + 1] = "дополнительные входы (inbounds)" end
   if json.is_array(cfg.outbounds) then
+    -- Выход с сервером может называться как угодно («nl-vless», «out»…):
+    -- его заменит выход из ссылки, поэтому «дополнительным» он не считается.
+    local main = M.find_proxy_outbound(cfg)
     local n = 0
     for _, ob in ipairs(cfg.outbounds) do
-      if json.is_object(ob) and ob.tag ~= "proxy" and ob.tag ~= "blocked" then n = n + 1 end
+      if json.is_object(ob) and ob ~= main and ob.tag ~= "blocked" then n = n + 1 end
     end
     if n > 0 then out[#out + 1] = "дополнительные выходы (outbounds)" end
   end

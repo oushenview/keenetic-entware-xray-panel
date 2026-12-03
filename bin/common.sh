@@ -122,6 +122,8 @@ xp_init() {
         eval "_d=\$(xp_defaults; echo \"\${$_k}\")"
         xp_num "$_k" "$_d"
     done
+    # Иначе обрезанный журнал сразу снова «больше лимита».
+    [ "$XRAY_LOG_KEEP_KB" -lt "$XRAY_LOG_MAX_KB" ] || XRAY_LOG_KEEP_KB=$((XRAY_LOG_MAX_KB / 2))
     JOB_STATE=$RUN_DIR/xray-panel-job.json
     JOB_LOG=$RUN_DIR/xray-panel-job.log
     CORE_CHECK=$RUN_DIR/xray-panel-core-check.json
@@ -156,6 +158,23 @@ xp_redact() {
         -e 's/([0-9a-fA-F]{4})[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{8}([0-9a-fA-F]{4})/\1…\2/g' \
         -e 's/[A-Za-z0-9_-]{64,}/***/g' \
         -e 's/(^|[^A-Za-z0-9_-])[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)/\1***\2/g'
+}
+
+# Журнал Xray лежит в tmpfs, то есть в оперативной памяти: больше
+# XRAY_LOG_MAX_KB — оставить последние XRAY_LOG_KEEP_KB. Файл переписывается
+# на месте (тот же inode): Xray держит его открытым на дозапись.
+xp_log_trim() {
+    [ -f "$XRAY_LOG" ] || return 0
+    _lt_size=$(wc -c <"$XRAY_LOG" 2>/dev/null | tr -d ' ')
+    case $_lt_size in '' | *[!0-9]*) return 0 ;; esac
+    [ "$_lt_size" -gt $((XRAY_LOG_MAX_KB * 1024)) ] || return 0
+    _lt_tmp=$XRAY_LOG.guard.$$
+    if tail -c $((XRAY_LOG_KEEP_KB * 1024)) "$XRAY_LOG" >"$_lt_tmp" 2>/dev/null; then
+        cat "$_lt_tmp" >"$XRAY_LOG"
+        printf '[xray-panel] %s: журнал превысил %s КБ и обрезан до последних %s КБ\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" "$XRAY_LOG_MAX_KB" "$XRAY_LOG_KEEP_KB" >>"$XRAY_LOG"
+    fi
+    rm -f "$_lt_tmp"
 }
 
 # Выполнить команду; её вывод — в журнал задачи через фильтр секретов.
@@ -336,9 +355,29 @@ xp_service() {
 }
 
 # Проверка конфига: xray run -test с теми же лимитами памяти, что у S24xray.
+# Xray выбирает формат по расширению файла и отклоняет всё, что не .json
+# (например config.json.bak), даже с -format json. Такой файл проверяется
+# через временную копию в $RUN_DIR (tmpfs; права 600 — umask 077), которая
+# сразу удаляется (при прерывании — в xp_on_signal).
 xp_xray_test() {
     _bin=${2:-$XRAY_BIN}
-    xp_run env "GOMEMLIMIT=$XRAY_GOMEMLIMIT" "GOGC=$XRAY_GOGC" "$_bin" run -test -c "$1"
+    case $1 in
+        *.json)
+            xp_run env "GOMEMLIMIT=$XRAY_GOMEMLIMIT" "GOGC=$XRAY_GOGC" "$_bin" run -test -c "$1"
+            return
+            ;;
+    esac
+    XP_TEST_COPY=$RUN_DIR/xray-panel-check.$$.json
+    if ! cp "$1" "$XP_TEST_COPY" 2>>"$JOB_LOG" || ! chmod 600 "$XP_TEST_COPY"; then
+        rm -f "$XP_TEST_COPY"
+        xp_log "Не удалось сделать временную копию $1 для проверки"
+        return 1
+    fi
+    xp_log "Xray проверяет только файлы .json — проверяю копию ${1##*/}"
+    xp_run env "GOMEMLIMIT=$XRAY_GOMEMLIMIT" "GOGC=$XRAY_GOGC" "$_bin" run -test -c "$XP_TEST_COPY"
+    _rc=$?
+    rm -f "$XP_TEST_COPY"
+    return "$_rc"
 }
 
 # Копия файла с правами 600 (временный файл рядом + rename).

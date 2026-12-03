@@ -7,6 +7,9 @@
 #                | crash (падает через 3 с после старта) | crashnow
 # Маркеры в конфиге: MOCK_CRASH — демон сразу падает, MOCK_INVALID — run -test
 # отклоняет конфиг. Файл @SB@/ctl/test_fail — run -test отклоняет любой конфиг.
+# Как настоящий Xray, файл не .json/.jsonc (например config.json.bak) не
+# принимается вовсе. Каждый файл run -test записывается в @SB@/ctl/xray-test.calls
+# вместе с правами доступа.
 MOCK_VERSION=26.10.29
 MOCK_BROKEN=none
 SB=@SB@
@@ -56,7 +59,24 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# Настоящий Xray определяет формат по расширению (регистр не важен) и без
+# подходящего не читает файл ни в run, ни в run -test — даже с -format json.
+for f in $FILES; do
+    case $(printf '%s' "$f" | tr '[:upper:]' '[:lower:]') in
+        *.json | *.jsonc) ;;
+        *)
+            echo "Xray $MOCK_VERSION (Xray, Penetrates Everything.)"
+            echo "Failed to start: main: failed to load config files: [$f] > core: Failed to get format of $f"
+            exit 23
+            ;;
+    esac
+done
+
 if [ "$TEST" = 1 ]; then
+    for f in $FILES; do
+        # shellcheck disable=SC2012
+        printf '%s %s\n' "$(ls -l "$f" 2>/dev/null | cut -c1-10)" "$f" >>"$SB/ctl/xray-test.calls"
+    done
     [ "$MOCK_BROKEN" = test ] && fail_test "$FILES"
     [ -f "$SB/ctl/test_fail" ] && fail_test "$FILES"
     for f in $FILES; do
@@ -93,15 +113,13 @@ printf '%s (xray) S 1 %s %s 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 9 0 %s 0 0\n' \
 LISTEN=1
 [ -f "$SB/ctl/nolisten" ] && LISTEN=0
 if [ "$LISTEN" = 1 ]; then
+    # Только TCP: постоянного UDP-сокета на порту SOCKS у Xray 26+ нет.
     printf '  90: 0100007F:0438 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %s 1 0000000000000000 100 0 0 10 0\n' "$PID" >>"$SB/proc/net/tcp"
-    printf '  91: 0100007F:0438 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 %s 2 0000000000000000 0\n' "$PID" >>"$SB/proc/net/udp"
 fi
 
 cleanup() {
-    for t in tcp udp; do
-        grep -v " $PID [12] " "$SB/proc/net/$t" >"$SB/proc/net/$t.$PID" 2>/dev/null
-        mv -f "$SB/proc/net/$t.$PID" "$SB/proc/net/$t"
-    done
+    grep -v " $PID 1 " "$SB/proc/net/tcp" >"$SB/proc/net/tcp.$PID" 2>/dev/null
+    mv -f "$SB/proc/net/tcp.$PID" "$SB/proc/net/tcp"
     rm -rf "$PDIR"
 }
 

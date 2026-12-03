@@ -4,7 +4,12 @@
 # Журнал лежит в /tmp, то есть в оперативной памяти: без ограничения он
 # за недели «съел» бы заметную часть 128 МБ. Раз в LOG_GUARD_INTERVAL секунд
 # журнал больше XRAY_LOG_MAX_KB обрезается до последних XRAY_LOG_KEEP_KB.
-# Запускается сервисом S85xray-panel. С аргументом --once — одна проверка.
+# LOG_GUARD_INTERVAL=0 — без фонового процесса: журнал обрезается, когда
+# открыта панель или выполняется операция.
+#
+#   log-guard.sh             — фоновый сторож (запускает S85xray-panel)
+#   log-guard.sh --once      — одна проверка
+#   log-guard.sh --interval  — напечатать интервал (0 — сторож отключён)
 
 # «sh job.sh» из каталога скрипта: в $0 нет «/».
 case $0 in
@@ -16,22 +21,31 @@ esac
 . "$XP_SELF_DIR/common.sh"
 xp_init
 
-lg_once() {
-    [ -f "$XRAY_LOG" ] || return 0
-    _size=$(wc -c <"$XRAY_LOG" 2>/dev/null | tr -d ' ')
-    case $_size in '' | *[!0-9]*) return 0 ;; esac
-    [ "$_size" -gt $((XRAY_LOG_MAX_KB * 1024)) ] || return 0
-    _tmp=$XRAY_LOG.guard.$$
-    if tail -c $((XRAY_LOG_KEEP_KB * 1024)) "$XRAY_LOG" >"$_tmp" 2>/dev/null; then
-        cat "$_tmp" >"$XRAY_LOG"
-        printf '[xray-panel] %s: журнал превысил %s КБ и обрезан до последних %s КБ\n' \
-            "$(date '+%Y-%m-%d %H:%M:%S')" "$XRAY_LOG_MAX_KB" "$XRAY_LOG_KEEP_KB" >>"$XRAY_LOG"
+# Интервал: 0 — сторож отключён; меньше 10 секунд не бывает (без холостого цикла).
+lg_interval() {
+    if [ "$LOG_GUARD_INTERVAL" -eq 0 ]; then
+        echo 0
+    elif [ "$LOG_GUARD_INTERVAL" -lt 10 ]; then
+        echo 10
+    else
+        echo "$LOG_GUARD_INTERVAL"
     fi
-    rm -f "$_tmp"
 }
 
-if [ "${1:-}" = --once ]; then
-    lg_once
+case ${1:-} in
+    --once)
+        xp_log_trim
+        exit 0
+        ;;
+    --interval)
+        lg_interval
+        exit 0
+        ;;
+esac
+
+LG_INTERVAL=$(lg_interval)
+if [ "$LG_INTERVAL" = 0 ]; then
+    xp_log_trim
     exit 0
 fi
 
@@ -39,8 +53,8 @@ _sleep_pid=""
 trap '[ -n "$_sleep_pid" ] && kill "$_sleep_pid" 2>/dev/null; exit 0' HUP INT TERM
 
 while :; do
-    lg_once
-    sleep "$LOG_GUARD_INTERVAL" &
+    xp_log_trim
+    sleep "$LG_INTERVAL" &
     _sleep_pid=$!
     wait "$_sleep_pid"
 done

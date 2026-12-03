@@ -19,7 +19,7 @@ local redact = require("redact")
 
 local M = {}
 
-M.VERSION = "1.0.0"
+M.VERSION = "1.0.1"
 
 local BUSY_MSG = "Сейчас выполняется другая операция. Дождитесь её завершения."
 
@@ -74,8 +74,19 @@ end
 -- GET
 ---------------------------------------------------------------------------
 
+--- Журнал Xray лежит в оперативной памяти. Больше лимита — обрезать сразу
+--- (log-guard.sh --once, без пользовательских данных): так он не растёт и
+--- при выключенном стороже (LOG_GUARD_INTERVAL=0), пока панель открыта.
+local function trim_xray_log(c)
+  local size = util.file_size(c.XRAY_LOG)
+  if size and size > c:num("XRAY_LOG_MAX_KB") * 1024 then
+    util.capture({ c.SH_BIN, c.SHARE_DIR .. "/bin/log-guard.sh", "--once" })
+  end
+end
+
 local function h_status(ctx)
   local c = ctx.conf
+  trim_xray_log(c)
   local busy = jobs.busy(c)
   local xs = xray.status(c)
   xs.binary_exists = util.exists(c.XRAY_BIN)
@@ -142,6 +153,7 @@ local function h_logs(ctx)
   local n = math.tointeger(tonumber(ctx.req.query.lines) or 50) or 50
   if n < 1 then n = 1 end
   if n > 500 then n = 500 end
+  trim_xray_log(ctx.conf)
   local lines, size, exists = xray.log_tail(ctx.conf, n)
   return 200, { lines = json.array(lines), size = size or 0, exists = exists, path = ctx.conf.XRAY_LOG }
 end

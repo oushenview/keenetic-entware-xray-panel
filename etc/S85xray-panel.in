@@ -58,6 +58,11 @@ httpd_bin() {
     echo "$LIGHTTPD"
 }
 
+# Интервал сторожа журнала из panel.conf (0 — отключён).
+guard_interval() {
+    "$SH_BIN" "$GUARD" --interval 2>/dev/null
+}
+
 stop_one() {
     if _p=$(pid_alive "$1" "$2"); then
         kill "$_p" 2>/dev/null
@@ -97,7 +102,12 @@ start() {
             _rc=1
         fi
     fi
-    if ! pid_alive "$GUARD_PID" "$GUARD" >/dev/null; then
+    if [ "$(guard_interval)" = 0 ]; then
+        # LOG_GUARD_INTERVAL=0: без фонового процесса, журнал обрезает панель.
+        stop_one "$GUARD_PID" "$GUARD"
+        "$SH_BIN" "$GUARD" --once </dev/null >/dev/null 2>&1
+        echo "xray-panel: сторож журнала отключён (LOG_GUARD_INTERVAL=0)"
+    elif ! pid_alive "$GUARD_PID" "$GUARD" >/dev/null; then
         "$SH_BIN" "$GUARD" </dev/null >/dev/null 2>&1 &
         echo "$!" >"$GUARD_PID"
     fi
@@ -120,6 +130,8 @@ status() {
     fi
     if _p=$(pid_alive "$GUARD_PID" "$GUARD"); then
         echo "xray-panel: сторож журнала работает (PID $_p)"
+    elif [ "$(guard_interval)" = 0 ]; then
+        echo "xray-panel: сторож журнала отключён (LOG_GUARD_INTERVAL=0)"
     else
         echo "xray-panel: сторож журнала остановлен"
     fi

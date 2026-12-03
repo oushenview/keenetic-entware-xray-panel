@@ -24,7 +24,11 @@ PANEL_PORT=8088
 # XRAY_PIDFILE=/var/run/opt-xray.pid
 # XRAY_LOG=/tmp/opt-xray.log
 # Журнал Xray живёт в оперативной памяти: больше XRAY_LOG_MAX_KB — обрезается
-# до последних XRAY_LOG_KEEP_KB (проверка раз в LOG_GUARD_INTERVAL секунд).
+# до последних XRAY_LOG_KEEP_KB. Фоновый сторож проверяет его раз в
+# LOG_GUARD_INTERVAL секунд (не чаще раза в 10 секунд). LOG_GUARD_INTERVAL=0 —
+# без фонового процесса (экономит около мегабайта памяти): журнал обрезается,
+# только когда открыта панель или выполняется операция. После изменения:
+# /opt/etc/init.d/S85xray-panel restart
 # XRAY_LOG_MAX_KB=512
 # XRAY_LOG_KEEP_KB=64
 # LOG_GUARD_INTERVAL=300

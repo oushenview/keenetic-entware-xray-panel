@@ -109,6 +109,7 @@
           <label>Задержка, мс<input id="fm-delay" placeholder="без задержки" spellcheck="false" autocomplete="off" inputmode="numeric"></label>
         </div>
         <p class="hint">Рекомендуется: <code>tlshello</code>, длина <code>10-20</code>. Помогает, когда провайдер блокирует соединение по имени сайта. Нужна версия ядра 26.3.27 или новее.</p>
+        <p id="fm-xhttp-hint" class="hint" hidden>У ссылки транспорт <code>xhttp</code>: с ним (особенно через CDN) фрагментация иногда мешает соединению. Если после применения туннель не заработает, попробуйте выключить её.</p>
       </article>
 
       <div id="replace-warn" class="notice warn wide" hidden></div>

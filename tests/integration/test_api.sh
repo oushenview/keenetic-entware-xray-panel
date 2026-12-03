@@ -21,7 +21,9 @@ expect_status 200
 expect_json ok true
 expect_json data.xray.running true "Xray запущен"
 expect_json data.xray.listen_tcp true "порт 1080 слушается (TCP)"
-expect_json data.xray.listen_udp true "порт 1080 слушается (UDP)"
+# У Xray 26+ постоянного UDP-сокета нет (он открывается на время UDP ASSOCIATE),
+# поэтому поля listen_udp в ответе нет — оно вводило бы в заблуждение.
+expect_json data.xray.listen_udp "<missing>" "поля listen_udp нет"
 expect_json data.xray.version 26.10.29 "версия ядра"
 expect_json data.xray.finalmask_supported true
 expect_json data.xray.rss_kb 23000
@@ -90,6 +92,14 @@ expect_json data.finalmask.enabled true
 expect_json data.finalmask.packets tlshello
 expect_json data.replaces_custom "[]"
 assert_not_contains "$(resp)" "$PBK_TEST" "ключ не возвращается"
+# Выход с сервером под другим тегом (как на роутере: «nl-vless») — не ручная
+# настройка, предупреждать о потере «дополнительных выходов» не нужно.
+cp "$SB/opt/etc/xray/config.json" "$SB/config.saved"
+sed 's/"tag":[[:space:]]*"proxy"/"tag": "nl-vless"/' "$SB/config.saved" >"$SB/opt/etc/xray/config.json"
+check "в конфиге выход с тегом nl-vless" grep -q '"nl-vless"' "$SB/opt/etc/xray/config.json"
+cgi POST /link/parse "$(body link="$LINK_NEW")"
+expect_json data.replaces_custom "[]" "тег nl-vless — без ложного предупреждения"
+cp "$SB/config.saved" "$SB/opt/etc/xray/config.json"
 cgi POST /link/parse "$(body link="vmess://abc")"
 expect_status 400 "vmess:// → 400"
 expect_json error.code bad_link
@@ -151,12 +161,40 @@ expect_json data.backups.config.address old.example.com
 
 ###########################################################################
 section "Возврат предыдущего конфига"
+# Настоящий Xray (и мок) не читает файл config.json.bak: формат определяется
+# по расширению. Резервная копия должна проверяться через временный .json.
+: >"$SB/ctl/xray-test.calls"
 cgi POST /config/rollback '{}'
 expect_status 200
 wait_job
 assert_eq "$JOB_STATUS" ok "откат выполнен"
 assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" old.example.com "текущий — старый сервер"
 assert_eq "$(server_address "$SB/opt/etc/xray/config.json.bak")" new.example.net "в резерве — новый (можно вернуться)"
+TEST_CALL=$(grep 'xray-panel-check\.[0-9]*\.json' "$SB/ctl/xray-test.calls" | head -n 1)
+check "резервная копия проверена через временный файл .json" test -n "$TEST_CALL"
+assert_eq "${TEST_CALL%% *}" "-rw-------" "временная копия: права 600"
+assert_not_contains "$(cat "$SB/ctl/xray-test.calls")" "config.json.bak" "файл .bak в Xray напрямую не передавался"
+check "временная копия удалена" no_staged check
+assert_contains "$(jget data.job.log)" "проверяю копию config.json.bak" "журнал объясняет проверку копии"
+assert_eq "$(file_mode "$SB/opt/etc/xray/config.json")" "-rw-------" "config.json: права 600"
+assert_eq "$(file_mode "$SB/opt/etc/xray/config.json.bak")" "-rw-------" "config.json.bak: права 600"
+
+section "Возврат: резервная копия не проходит проверку Xray"
+cp "$SB/opt/etc/xray/config.json.bak" "$SB/bak.saved"
+{
+    echo "// MOCK_INVALID: мок xray отклонит этот конфиг"
+    cat "$SB/bak.saved"
+} >"$SB/opt/etc/xray/config.json.bak"
+PID_BEFORE=$(xray_pid)
+cgi POST /config/rollback '{}'
+wait_job
+assert_eq "$JOB_STATUS" failed "задача: ошибка проверки"
+expect_json data.job.step test
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" old.example.com "config.json не тронут"
+assert_eq "$(xray_pid)" "$PID_BEFORE" "Xray не перезапускался"
+check "временная копия удалена и после ошибки" no_staged check
+cp "$SB/bak.saved" "$SB/opt/etc/xray/config.json.bak"
+chmod 600 "$SB/opt/etc/xray/config.json.bak"
 
 ###########################################################################
 section "Автооткат: новый конфиг роняет Xray"
@@ -293,6 +331,44 @@ section "Очистка журнала"
 cgi POST /logs/clear '{}'
 expect_status 200
 assert_eq "$(wc -c <"$SB/tmp/opt-xray.log" | tr -d ' ')" 0 "журнал пуст"
+
+section "Журнал Xray обрезается и без фонового сторожа (LOG_GUARD_INTERVAL=0)"
+write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=0
+XRAY_LOG_MAX_KB=8
+XRAY_LOG_KEEP_KB=2"
+GUARD="$SH_UNDER_TEST $REPO/bin/log-guard.sh"
+# shellcheck disable=SC2086
+assert_eq "$(XRAY_PANEL_CONF=$PCONF $GUARD --interval)" 0 "интервал 0 — сторож отключён"
+# shellcheck disable=SC2086
+check "сторож с интервалом 0 сразу завершается" env XRAY_PANEL_CONF="$PCONF" timeout 5 $GUARD
+fill_log() {
+    _n=0
+    while [ "$_n" -lt 300 ]; do
+        echo "2026/12/03 12:00:00 [Warning] тестовая строка журнала номер $_n"
+        _n=$((_n + 1))
+    done >>"$SB/tmp/opt-xray.log"
+    echo "ПОСЛЕДНЯЯ СТРОКА" >>"$SB/tmp/opt-xray.log"
+}
+fill_log
+check "журнал больше лимита (8 КБ)" test "$(wc -c <"$SB/tmp/opt-xray.log")" -gt 8192
+cgi GET /status
+expect_status 200
+LOG_SIZE=$(wc -c <"$SB/tmp/opt-xray.log" | tr -d ' ')
+check "открытие панели обрезало журнал до 2 КБ" test "$LOG_SIZE" -le 2400
+assert_contains "$(tail -n 2 "$SB/tmp/opt-xray.log")" "ПОСЛЕДНЯЯ СТРОКА" "конец журнала сохранён"
+assert_contains "$(tail -n 1 "$SB/tmp/opt-xray.log")" "обрезан до последних 2 КБ" "отметка об обрезке"
+expect_json data.log.size "$LOG_SIZE" "статус показывает размер после обрезки"
+fill_log
+cgi POST /xray/restart '{}'
+wait_job
+assert_eq "$JOB_STATUS" ok "перезапуск выполнен"
+check "операция тоже обрезает журнал" test "$(wc -c <"$SB/tmp/opt-xray.log")" -le 4096
+write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=3"
+# shellcheck disable=SC2086
+assert_eq "$(XRAY_PANEL_CONF=$PCONF $GUARD --interval)" 10 "интервал меньше 10 с поднимается до 10"
+write_panel_conf "$REPO"
+# shellcheck disable=SC2086
+assert_eq "$(XRAY_PANEL_CONF=$PCONF $GUARD --interval)" 300 "по умолчанию — раз в 300 с"
 
 ###########################################################################
 section "Проверка туннеля"

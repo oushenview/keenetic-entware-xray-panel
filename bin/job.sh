@@ -464,7 +464,7 @@ job_core_delete_backup() {
 # Вызывается только через trap — линтер 0.9 считает её недостижимой.
 # shellcheck disable=SC2317
 xp_on_signal() {
-    rm -f "$CANDIDATE"
+    rm -f "$CANDIDATE" "$RUN_DIR/xray-panel-check.$$.json"
     JOB_FINISHED=$(xp_now)
     xp_state interrupted "$XP_CUR_STEP" "Задача прервана. Проверьте состояние Xray на вкладке «Статус»."
     exit 1
@@ -494,6 +494,8 @@ fi
 chmod 600 "$JOB_LOG" 2>/dev/null
 trap xp_on_signal HUP INT TERM
 xp_log "Задача «$JOB_KIND» ($JOB_ID) запущена"
+# Журнал Xray обрезается и без фонового сторожа (LOG_GUARD_INTERVAL=0).
+xp_log_trim
 
 case $JOB_KIND in
     apply) job_apply ;;

@@ -52,11 +52,11 @@ function M.socket_in_state(text, ip, port, state)
   return false
 end
 
---- Слушает ли процесс ip:port: TCP (LISTEN = 0A) и UDP (07).
+--- Слушает ли процесс ip:port по TCP (LISTEN = 0A). UDP не проверяется:
+--- у Xray 26+ постоянного UDP-сокета на порту SOCKS нет — он открывается
+--- на время UDP ASSOCIATE на случайном порту.
 function M.listening(proc_dir, ip, port)
-  local tcp = M.socket_in_state(util.read_file(proc_dir .. "/net/tcp") or "", ip, port, "0A")
-  local udp = M.socket_in_state(util.read_file(proc_dir .. "/net/udp") or "", ip, port, "07")
-  return tcp, udp
+  return M.socket_in_state(util.read_file(proc_dir .. "/net/tcp") or "", ip, port, "0A")
 end
 
 --- Разобрать /proc/<pid>/status.

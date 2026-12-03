@@ -206,6 +206,16 @@ T.test("custom_parts и finalmask_defaults", function()
   T.eq(b.finalmask_defaults(nil), { enabled = true, packets = "tlshello", length = "10-20" })
 end)
 
+T.test("custom_parts: выход с сервером под любым тегом — не дополнительный", function()
+  -- Конфиг с роутера: один сервер с тегом "nl-vless" и "blocked".
+  local cfg = build({ enabled = true })
+  cfg.outbounds[1].tag = "nl-vless"
+  T.eq(b.custom_parts(cfg), {}, "ложное предупреждение о дополнительных выходах")
+  -- Второй сервер — действительно дополнительный выход.
+  cfg.outbounds[#cfg.outbounds + 1] = json.obj("tag", "de-vless", "protocol", "vless")
+  T.any_match(b.custom_parts(cfg), "outbounds")
+end)
+
 T.test("find_proxy_outbound без тега proxy", function()
   local cfg = build({ enabled = false })
   cfg.outbounds[1].tag = "my-server"

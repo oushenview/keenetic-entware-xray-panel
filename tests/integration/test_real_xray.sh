@@ -152,4 +152,59 @@ PROC_DIR=/proc"
     expect_json data.xray.listen_tcp false "порт 1080 закрыт"
 fi
 
+###########################################################################
+section "Применение и возврат конфига с настоящим Xray (S24xray, -confdir, /proc)"
+# Сценарий с роутера: «Вернуть предыдущий конфиг» проверяет config.json.bak,
+# а настоящий Xray определяет формат по расширению и не читает файлы не .json.
+cp "$SB/opt/etc/xray/config.json" "$SB/x.json.bak"
+if "$XRAY_REAL" run -test -c "$SB/x.json.bak" >"$SB/bak-test.out" 2>&1; then
+    bad "Xray принял файл .bak — проверка через временную копию больше не нужна?"
+else
+    assert_contains "$(cat "$SB/bak-test.out")" "Failed to get format" "Xray не читает файл с расширением .bak"
+fi
+if grep -qi ':0438 ' /proc/net/tcp /proc/net/udp 2>/dev/null; then
+    say "  порт 1080 на этой машине занят — проверка пропущена"
+else
+    # Мок S24xray запускает $SB/opt/sbin/xray с -confdir — подставляем настоящий.
+    ln -sf "$XRAY_REAL" "$SB/opt/sbin/xray"
+    write_panel_conf "$REPO" "PROC_DIR=/proc
+APPLY_TIMEOUT=20"
+    CFG=$SB/opt/etc/xray/config.json
+    xray_start
+    i=0
+    while [ "$i" -lt 50 ] && ! grep -qi '0100007F:0438 00000000:0000 0A' /proc/net/tcp; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    cgi GET /status
+    expect_json data.xray.running true "S24xray запустил настоящий Xray"
+    expect_json data.xray.listen_tcp true
+
+    cgi POST /config/apply "$(body mode=link link="$LINK_NEW")"
+    expect_status 200
+    wait_job 150
+    assert_eq "$JOB_STATUS" ok "новый конфиг применён"
+    [ "$JOB_STATUS" = ok ] || say "$(jget data.job.log)"
+    assert_eq "$(server_address "$CFG")" new.example.net "config.json — новый сервер"
+    assert_eq "$(server_address "$CFG.bak")" old.example.com "config.json.bak — старый сервер"
+
+    cgi POST /config/rollback '{}'
+    expect_status 200
+    wait_job 150
+    assert_eq "$JOB_STATUS" ok "предыдущий конфиг возвращён: config.json.bak прошёл проверку настоящего Xray"
+    [ "$JOB_STATUS" = ok ] || say "$(jget data.job.log)"
+    assert_eq "$(server_address "$CFG")" old.example.com "config.json — снова старый сервер"
+    assert_eq "$(server_address "$CFG.bak")" new.example.net "config.json.bak — новый (можно вернуться)"
+    check "временная копия удалена" no_staged check
+    cgi GET /status
+    expect_json data.xray.running true "Xray работает после возврата"
+    expect_json data.xray.listen_tcp true
+
+    cgi POST /config/rollback '{}'
+    wait_job 150
+    assert_eq "$JOB_STATUS" ok "и обратно — на новый сервер"
+    assert_eq "$(server_address "$CFG")" new.example.net "config.json — снова новый сервер"
+    xray_stop
+fi
+
 finish
