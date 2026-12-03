@@ -1,0 +1,425 @@
+#!/bin/sh
+# common.sh — общие функции sh-воркеров панели (строгий POSIX sh / BusyBox ash).
+# Подключается командой «. common.sh» и сам ничего не выполняет.
+#
+# Важно: дескриптор 9 держит блокировку flock. Все внешние команды,
+# которые могут оставить после себя долгоживущий процесс (S24xray, opkg),
+# запускаются с «9>&-», иначе демон xray унаследовал бы блокировку и все
+# следующие задачи считали бы панель занятой.
+# shellcheck disable=SC2034
+
+XP_KEYS="PANEL_HOST PANEL_PORT PANEL_REALM PANEL_EXTRA_HOSTS SHARE_DIR \
+XRAY_BIN XRAY_CONFIG XRAY_INIT XRAY_PIDFILE XRAY_LOG \
+XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL \
+XRAY_GOMEMLIMIT XRAY_GOGC SOCKS_HOST SOCKS_PORT \
+NDMC_BIN PROXY_IFACE PROXY_TUN_DEV CURL_BIN \
+OPKG_BIN OPKG_STATUS OPKG_TMP_DIR FLOCK_BIN SH_BIN \
+CHECK_IP_URL CHECK_URL CHECK_TIMEOUT \
+APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS \
+UPGRADE_MIN_FREE_MB RUN_DIR LOCK_FILE PROC_DIR PROFILES_DIR"
+
+xp_defaults() {
+    PANEL_HOST=192.168.1.1
+    PANEL_PORT=8088
+    PANEL_REALM=xray-panel
+    PANEL_EXTRA_HOSTS=my.keenetic.net
+    SHARE_DIR=/opt/share/xray-panel
+    XRAY_BIN=/opt/sbin/xray
+    XRAY_CONFIG=/opt/etc/xray/config.json
+    XRAY_INIT=/opt/etc/init.d/S24xray
+    XRAY_PIDFILE=/var/run/opt-xray.pid
+    XRAY_LOG=/tmp/opt-xray.log
+    XRAY_LOG_MAX_KB=512
+    XRAY_LOG_KEEP_KB=64
+    LOG_GUARD_INTERVAL=300
+    XRAY_GOMEMLIMIT=24MiB
+    XRAY_GOGC=25
+    SOCKS_HOST=127.0.0.1
+    SOCKS_PORT=1080
+    NDMC_BIN=/bin/ndmc
+    PROXY_IFACE=Proxy0
+    PROXY_TUN_DEV=t2s0
+    CURL_BIN=/opt/bin/curl
+    OPKG_BIN=/opt/bin/opkg
+    OPKG_STATUS=/opt/lib/opkg/status
+    OPKG_TMP_DIR=/opt/tmp
+    FLOCK_BIN=/opt/bin/flock
+    SH_BIN=/bin/sh
+    CHECK_IP_URL=https://api.ipify.org
+    CHECK_URL=https://www.gstatic.com/generate_204
+    CHECK_TIMEOUT=6
+    APPLY_TIMEOUT=10
+    UPGRADE_TIMEOUT=15
+    UPGRADE_SOAK=15
+    STABLE_SECONDS=2
+    UPGRADE_MIN_FREE_MB=128
+    RUN_DIR=/tmp
+    LOCK_FILE=/var/run/xray-panel.lock
+    PROC_DIR=/proc
+    PROFILES_DIR=/opt/etc/xray-panel/profiles
+}
+
+# Разобрать panel.conf как данные (файл не исполняется).
+xp_load_conf() {
+    _conf=${XRAY_PANEL_CONF:-/opt/etc/xray-panel/panel.conf}
+    xp_defaults
+    [ -r "$_conf" ] || return 0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        _line=${_line%"$XP_CR"}
+        _line=${_line#"${_line%%[![:space:]]*}"}
+        _line=${_line%"${_line##*[![:space:]]}"}
+        case $_line in '' | '#'*) continue ;; esac
+        case $_line in *=*) ;; *) continue ;; esac
+        _key=${_line%%=*}
+        _val=${_line#*=}
+        case $_key in '' | *[!A-Z0-9_]* | [!A-Z]*) continue ;; esac
+        case $_val in
+            \"*\") _val=${_val#\"}; _val=${_val%\"} ;;
+            \'*\') _val=${_val#\'}; _val=${_val%\'} ;;
+        esac
+        case " $XP_KEYS " in
+            *" $_key "*) eval "$_key=\$_val" ;;
+        esac
+    done <"$_conf"
+}
+
+# Привести числовую настройку к числу (иначе — значение по умолчанию).
+xp_num() {
+    eval "_v=\${$1}"
+    case $_v in '' | *[!0-9]*) eval "$1=\$2" ;; esac
+}
+
+# Вывести все настройки (для тестов согласованности с lib/conf.lua).
+xp_print_conf() {
+    for _k in $XP_KEYS; do
+        eval "_v=\${$_k}"
+        printf '%s=%s\n' "$_k" "$_v"
+    done
+}
+
+# 127.0.0.1 1080 -> 0100007F:0438 (формат /proc/net/tcp).
+xp_hex_endpoint() {
+    _ip=$1
+    _port=$2
+    _old_ifs=$IFS
+    IFS=.
+    # shellcheck disable=SC2086
+    set -- $_ip
+    IFS=$_old_ifs
+    [ $# -eq 4 ] || return 1
+    printf '%02X%02X%02X%02X:%04X' "$4" "$3" "$2" "$1" "$_port"
+}
+
+xp_init() {
+    PATH="${PATH:+$PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    export PATH
+    umask 077
+    XP_CR=$(printf '\r')
+    XP_ESC=$(printf '\033')
+    xp_load_conf
+    for _k in XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL SOCKS_PORT CHECK_TIMEOUT \
+        APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB; do
+        eval "_d=\$(xp_defaults; echo \"\${$_k}\")"
+        xp_num "$_k" "$_d"
+    done
+    JOB_STATE=$RUN_DIR/xray-panel-job.json
+    JOB_LOG=$RUN_DIR/xray-panel-job.log
+    CORE_CHECK=$RUN_DIR/xray-panel-core-check.json
+    VERSION_CACHE=$RUN_DIR/xray-panel-version.cache
+    SOCKS_HEX=$(xp_hex_endpoint "$SOCKS_HOST" "$SOCKS_PORT") || SOCKS_HEX=
+    JOB_ID=${JOB_ID:-}
+    JOB_KIND=${JOB_KIND:-}
+    JOB_STEPS=""
+    JOB_STARTED=0
+    JOB_FINISHED=0
+    XP_CUR_STEP=""
+    XP_FAILED_STEP=""
+}
+
+xp_now() {
+    date +%s
+}
+
+# Запись в журнал задачи.
+xp_log() {
+    printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >>"$JOB_LOG"
+}
+
+# Фильтр секретов и ANSI-цветов для вывода команд (stdin -> stdout).
+xp_redact() {
+    sed -E \
+        -e "s/${XP_ESC}\\[[0-9;]*[A-Za-z]//g" \
+        -e 's#(vless|vmess|trojan|ss|hysteria2|hy2|tuic)://[^[:space:]"<>]+#\1://***#g' \
+        -e 's/("(id|password|pass|publicKey|privateKey|shortId|mldsa65Verify|mldsa65Seed|seed)"[[:space:]]*:[[:space:]]*")[^"]*"/\1***"/g' \
+        -e 's/("(id|password|pass|publicKey|privateKey|shortId|mldsa65Verify|mldsa65Seed|seed)"[[:space:]]*:[[:space:]]*)[^[:space:]"{[][^[:space:],]*/\1***/g' \
+        -e 's/([?&](pbk|sid|pqv|password)=)[^&[:space:]"]*/\1***/g' \
+        -e 's/([0-9a-fA-F]{4})[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{8}([0-9a-fA-F]{4})/\1…\2/g' \
+        -e 's/[A-Za-z0-9_-]{64,}/***/g' \
+        -e 's/(^|[^A-Za-z0-9_-])[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)/\1***\2/g'
+}
+
+# Выполнить команду; её вывод — в журнал задачи через фильтр секретов.
+xp_run() {
+    _tmp=$RUN_DIR/xray-panel-cmd.$$
+    "$@" >"$_tmp" 2>&1 9>&-
+    _rc=$?
+    xp_redact <"$_tmp" >>"$JOB_LOG"
+    rm -f "$_tmp"
+    return "$_rc"
+}
+
+# Экранирование строки для JSON.
+xp_json_str() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'
+}
+
+xp_steps() {
+    JOB_STEPS=$1
+}
+
+xp_steps_add() {
+    case " $JOB_STEPS " in
+        *" $1 "*) ;;
+        *) JOB_STEPS="$JOB_STEPS $1" ;;
+    esac
+}
+
+# Записать состояние задачи атомарно: status step message [доп. JSON-поля].
+xp_state() {
+    _status=$1
+    _step=$2
+    _msg=$3
+    _extra=${4:-}
+    XP_CUR_STEP=$_step
+    _steps_json=""
+    for _s in $JOB_STEPS; do
+        _steps_json="$_steps_json${_steps_json:+,}\"$_s\""
+    done
+    _tmp=$JOB_STATE.tmp.$$
+    {
+        printf '{"id":"%s","kind":"%s","status":"%s","step":"%s","steps":[%s],' \
+            "$JOB_ID" "$JOB_KIND" "$_status" "$_step" "$_steps_json"
+        printf '"started":%s,"updated":%s,"finished":%s,"message":"%s"' \
+            "$JOB_STARTED" "$(xp_now)" "$JOB_FINISHED" "$(xp_json_str "$_msg")"
+        if [ -n "$XP_FAILED_STEP" ]; then printf ',"failed_step":"%s"' "$XP_FAILED_STEP"; fi
+        if [ -n "$_extra" ]; then printf ',%s' "$_extra"; fi
+        printf '}\n'
+    } >"$_tmp" && mv -f "$_tmp" "$JOB_STATE"
+}
+
+# Сначала журнал, потом состояние: увидев новый шаг или итог в состоянии,
+# интерфейс уже найдёт соответствующую строку в журнале.
+xp_running() {
+    xp_log "$2"
+    xp_state running "$1" "$2"
+}
+
+xp_finish() {
+    JOB_FINISHED=$(xp_now)
+    xp_log "ИТОГ: $3"
+    xp_state "$1" "$2" "$3" "${4:-}"
+}
+
+# Это демон xray (а не `xray run -test` / `xray version`)?
+xp_is_daemon() {
+    _comm=
+    read -r _comm <"$PROC_DIR/$1/comm" 2>/dev/null || [ -n "$_comm" ] || return 1
+    [ "$_comm" = xray ] || return 1
+    _args=$(tr '\000' ' ' <"$PROC_DIR/$1/cmdline" 2>/dev/null) || return 1
+    [ -n "$_args" ] || return 1
+    case " $_args " in
+        *" -test "* | *" --test "* | *" version "* | *" -version "*) return 1 ;;
+    esac
+    return 0
+}
+
+# PID работающего Xray: PID-файл, иначе поиск по /proc.
+xp_xray_pid() {
+    if [ -r "$XRAY_PIDFILE" ]; then
+        _pid=
+        read -r _pid <"$XRAY_PIDFILE" 2>/dev/null || [ -n "$_pid" ]
+        case $_pid in '' | *[!0-9]*) _pid= ;; esac
+        if [ -n "$_pid" ] && xp_is_daemon "$_pid"; then
+            echo "$_pid"
+            return 0
+        fi
+    fi
+    for _d in "$PROC_DIR"/[0-9]*; do
+        [ -d "$_d" ] || continue
+        _pid=${_d##*/}
+        case $_pid in *[!0-9]*) continue ;; esac
+        if xp_is_daemon "$_pid"; then
+            echo "$_pid"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Слушает ли кто-то SOCKS-порт (LISTEN = 0A в /proc/net/tcp).
+xp_listening() {
+    [ -n "$SOCKS_HEX" ] || return 1
+    grep -qiE "^ *[0-9]+: $SOCKS_HEX [0-9A-Fa-f]{8}:[0-9A-Fa-f]{4} 0A " "$PROC_DIR/net/tcp" 2>/dev/null
+}
+
+# Шаг ожидания: 0.5 с, если sleep понимает дроби (не POSIX), иначе 1 с.
+xp_step_init() {
+    if [ -z "${XP_STEP:-}" ]; then
+        if sleep 0.1 2>/dev/null; then
+            XP_STEP=0.5
+            XP_PER_SEC=2
+        else
+            XP_STEP=1
+            XP_PER_SEC=1
+        fi
+    fi
+}
+
+# Ждать до $1 секунд: процесс жив И порт слушается, затем убедиться,
+# что процесс пережил STABLE_SECONDS.
+xp_wait_healthy() {
+    xp_step_init
+    _max=$(($1 * XP_PER_SEC))
+    _i=0
+    _seen_pid=""
+    while [ "$_i" -le "$_max" ]; do
+        if _pid=$(xp_xray_pid); then
+            _seen_pid=$_pid
+            if xp_listening; then
+                sleep "$STABLE_SECONDS"
+                if _pid2=$(xp_xray_pid) && [ "$_pid2" = "$_pid" ] && xp_listening; then
+                    xp_log "Xray работает: PID $_pid, порт $SOCKS_HOST:$SOCKS_PORT слушается"
+                    return 0
+                fi
+                xp_log "Xray запустился, но завершился в первые секунды работы"
+                return 1
+            fi
+        fi
+        sleep "$XP_STEP"
+        _i=$((_i + 1))
+    done
+    if [ -n "$_seen_pid" ]; then
+        xp_log "Процесс Xray есть (PID $_seen_pid), но порт $SOCKS_HOST:$SOCKS_PORT не слушается"
+    else
+        xp_log "Процесс Xray не найден"
+    fi
+    return 1
+}
+
+# Наблюдать $1 секунд: тот же PID жив и порт слушается.
+xp_soak() {
+    _left=$1
+    _pid0=$(xp_xray_pid) || return 1
+    while [ "$_left" -gt 0 ]; do
+        sleep 1
+        _left=$((_left - 1))
+        if ! _p=$(xp_xray_pid); then
+            xp_log "Xray завершился во время наблюдения"
+            return 1
+        fi
+        if [ "$_p" != "$_pid0" ]; then
+            xp_log "PID Xray сменился ($_pid0 -> $_p): процесс перезапускался"
+            return 1
+        fi
+        if ! xp_listening; then
+            xp_log "Порт $SOCKS_HOST:$SOCKS_PORT перестал слушаться"
+            return 1
+        fi
+    done
+    return 0
+}
+
+# Управление сервисом Xray: start | stop | restart.
+xp_service() {
+    xp_log "Команда: $XRAY_INIT $1"
+    xp_run "$XRAY_INIT" "$1"
+}
+
+# Проверка конфига: xray run -test с теми же лимитами памяти, что у S24xray.
+xp_xray_test() {
+    _bin=${2:-$XRAY_BIN}
+    xp_run env "GOMEMLIMIT=$XRAY_GOMEMLIMIT" "GOGC=$XRAY_GOGC" "$_bin" run -test -c "$1"
+}
+
+# Копия файла с правами 600 (временный файл рядом + rename).
+xp_copy_secure() {
+    _dst_tmp="${2%/*}/.${2##*/}.tmp.$$"
+    if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
+        return 0
+    fi
+    rm -f "$_dst_tmp"
+    return 1
+}
+
+# Копия бинарника с сохранением прав.
+xp_copy_bin() {
+    _dst_tmp="${2%/*}/.${2##*/}.tmp.$$"
+    if cp -p "$1" "$_dst_tmp" 2>>"$JOB_LOG" && mv -f "$_dst_tmp" "$2"; then
+        return 0
+    fi
+    rm -f "$_dst_tmp"
+    return 1
+}
+
+# Атомарно установить конфиг: временное имя без суффикса .json (чтобы
+# xray -confdir его не подхватил) и rename на месте.
+xp_install_config() {
+    _dst_tmp="${2%/*}/.${2##*/}.new"
+    if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
+        return 0
+    fi
+    rm -f "$_dst_tmp"
+    return 1
+}
+
+xp_md5() {
+    if [ -f "$1" ]; then
+        md5sum "$1" 2>/dev/null | cut -d' ' -f1
+    else
+        echo none
+    fi
+}
+
+# Свободное место (КБ) на разделе с каталогом $1.
+xp_free_kb() {
+    _line=$( (df -Pk "$1" 2>/dev/null || df -k "$1" 2>/dev/null) | tail -n 1)
+    # shellcheck disable=SC2086
+    set -- $_line
+    if [ $# -ge 6 ]; then
+        echo "$4"
+    elif [ $# -eq 5 ]; then
+        echo "$3"
+    else
+        echo 0
+    fi
+}
+
+# Версия пакета: только безопасные символы.
+xp_clean_version() {
+    case $1 in
+        *[!0-9A-Za-z.~+_-]*) echo "" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+xp_opkg_installed() {
+    _v=$("$OPKG_BIN" list-installed xray-core 2>/dev/null 9>&- | sed -n 's/^xray-core - \([^ ]*\).*/\1/p' | head -n 1)
+    xp_clean_version "$_v"
+}
+
+xp_opkg_available() {
+    _v=$("$OPKG_BIN" list-upgradable 2>/dev/null 9>&- | sed -n 's/^xray-core - [^ ]* - \([^ ]*\).*/\1/p' | head -n 1)
+    xp_clean_version "$_v"
+}
+
+xp_write_core_check() {
+    _tmp=$CORE_CHECK.tmp.$$
+    _upg=false
+    [ -n "$2" ] && _upg=true
+    printf '{"time":%s,"installed":"%s","available":"%s","upgradable":%s}\n' \
+        "$(xp_now)" "$1" "$2" "$_upg" >"$_tmp" && mv -f "$_tmp" "$CORE_CHECK"
+}
+
+xp_forget_versions() {
+    rm -f "$VERSION_CACHE"
+}

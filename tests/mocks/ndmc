@@ -1,0 +1,38 @@
+#!/bin/sh
+# Мок /bin/ndmc (CLI KeeneticOS). Файл @SB@/ctl/ndmc_down — интерфейс выключен.
+CTL=@SB@/ctl
+if [ "${1:-}" != -c ]; then
+    echo "usage: ndmc -c COMMAND"
+    exit 1
+fi
+case ${2:-} in
+    "show interface Proxy0")
+        if [ -f "$CTL/ndmc_down" ]; then
+            link=down; connected=no; state=down
+        else
+            link=up; connected=yes; state=up
+        fi
+        cat <<OUT
+               id: Proxy0
+            index: 0
+   interface-name: Proxy0
+             type: Proxy
+      description: xray
+   interface-name: t2s0
+             link: $link
+        connected: $connected
+            state: $state
+              mtu: 1500
+          address: 172.20.12.1
+             mask: 255.255.255.255
+           uptime: 7322
+            proxy:
+         protocol: socks5
+         upstream: 127.0.0.1:1080
+OUT
+        ;;
+    *)
+        echo "Command::Base error[7405600]: no such command: ${2:-}"
+        exit 1
+        ;;
+esac

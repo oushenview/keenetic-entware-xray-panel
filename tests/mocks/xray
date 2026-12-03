@@ -1,0 +1,123 @@
+#!/bin/sh
+# Мок xray-core для интеграционных тестов (только для тестов, не для роутера).
+#
+# Версия и «поломка» вшиты в файл: мок opkg при «обновлении» переписывает
+# эти две строки. Пути @SB@ подставляет tests/lib.sh при создании песочницы.
+#   MOCK_BROKEN: none | version (не запускается) | test (не принимает конфиг)
+#                | crash (падает через 3 с после старта) | crashnow
+# Маркеры в конфиге: MOCK_CRASH — демон сразу падает, MOCK_INVALID — run -test
+# отклоняет конфиг. Файл @SB@/ctl/test_fail — run -test отклоняет любой конфиг.
+MOCK_VERSION=26.10.29
+MOCK_BROKEN=none
+SB=@SB@
+REPO=@REPO@
+
+fail_test() {
+    echo "Xray $MOCK_VERSION (Xray, Penetrates Everything.)"
+    echo "Failed to start: main: failed to load config files: [$1] > infra/conf: invalid user 11111111-2222-4333-8444-555555555555 in vless://11111111-2222-4333-8444-555555555555@example.com:443"
+    exit 23
+}
+
+case ${1:-} in
+    version | -version)
+        if [ "$MOCK_BROKEN" = version ]; then
+            echo "Illegal instruction" >&2
+            exit 132
+        fi
+        echo "Xray $MOCK_VERSION (Xray, Penetrates Everything.) Custom (go1.25.3 linux/mipsle)"
+        echo "A unified platform for anti-censorship."
+        exit 0
+        ;;
+    run) ;;
+    *)
+        echo "mock xray: неизвестная команда ${1:-}" >&2
+        exit 2
+        ;;
+esac
+
+ORIG_ARGS=$*
+shift
+TEST=0
+FILES=""
+while [ $# -gt 0 ]; do
+    case $1 in
+        -test | --test) TEST=1 ;;
+        -c | -config)
+            FILES="$FILES $2"
+            shift
+            ;;
+        -confdir)
+            for f in "$2"/*.json; do
+                [ -f "$f" ] && FILES="$FILES $f"
+            done
+            shift
+            ;;
+    esac
+    shift
+done
+
+if [ "$TEST" = 1 ]; then
+    [ "$MOCK_BROKEN" = test ] && fail_test "$FILES"
+    [ -f "$SB/ctl/test_fail" ] && fail_test "$FILES"
+    for f in $FILES; do
+        [ -f "$f" ] || fail_test "$f"
+        grep -q MOCK_INVALID "$f" && fail_test "$f"
+        lua5.4 "$REPO/tests/tools/jcheck.lua" "$f" || fail_test "$f"
+    done
+    echo "Xray $MOCK_VERSION (Xray, Penetrates Everything.)"
+    echo "Configuration OK."
+    exit 0
+fi
+
+# --- Режим демона -----------------------------------------------------------
+[ "$MOCK_BROKEN" = crashnow ] && { echo "panic: mock crash" >&2; exit 2; }
+for f in $FILES; do
+    if grep -q MOCK_CRASH "$f"; then
+        echo "Failed to start: mock crash marker in $f" >&2
+        exit 23
+    fi
+done
+
+PID=$$
+PDIR=$SB/proc/$PID
+mkdir -p "$PDIR"
+printf 'xray\n' >"$PDIR/comm"
+# shellcheck disable=SC2086
+printf '%s\0' "$SB/opt/sbin/xray" $ORIG_ARGS >"$PDIR/cmdline"
+printf 'Name:\txray\nState:\tS (sleeping)\nVmHWM:\t   31000 kB\nVmRSS:\t   23000 kB\n' >"$PDIR/status"
+UP=$(cut -d' ' -f1 "$SB/proc/uptime")
+UP=${UP%.*}
+printf '%s (xray) S 1 %s %s 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 9 0 %s 0 0\n' \
+    "$PID" "$PID" "$PID" $(((UP - 90) * 100)) >"$PDIR/stat"
+
+LISTEN=1
+[ -f "$SB/ctl/nolisten" ] && LISTEN=0
+if [ "$LISTEN" = 1 ]; then
+    printf '  90: 0100007F:0438 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %s 1 0000000000000000 100 0 0 10 0\n' "$PID" >>"$SB/proc/net/tcp"
+    printf '  91: 0100007F:0438 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 %s 2 0000000000000000 0\n' "$PID" >>"$SB/proc/net/udp"
+fi
+
+cleanup() {
+    for t in tcp udp; do
+        grep -v " $PID [12] " "$SB/proc/net/$t" >"$SB/proc/net/$t.$PID" 2>/dev/null
+        mv -f "$SB/proc/net/$t.$PID" "$SB/proc/net/$t"
+    done
+    rm -rf "$PDIR"
+}
+
+trap 'cleanup; exit 0' TERM INT HUP
+
+echo "$(date '+%Y/%m/%d %H:%M:%S') [Warning] core: Xray $MOCK_VERSION started"
+echo "$(date '+%Y/%m/%d %H:%M:%S') [Info] proxy/vless/outbound: user 11111111-2222-4333-8444-555555555555 tunneling request"
+
+if [ "$MOCK_BROKEN" = crash ]; then
+    sleep 3
+    echo "panic: runtime error (mock crash)" >&2
+    cleanup
+    exit 2
+fi
+
+while :; do
+    sleep 1 &
+    wait $!
+done

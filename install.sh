@@ -1,0 +1,377 @@
+#!/bin/sh
+# install.sh — установка keenetic-entware-xray-panel на роутер Keenetic с Entware.
+#
+#   sh install.sh                 — установка или обновление (спросит пароль)
+#   sh install.sh --help          — все параметры
+#
+# Повторный запуск обновляет файлы панели и сохраняет настройки и пароль.
+# Xray, его конфиг и скрипт запуска S24xray установщик не меняет.
+
+umask 022
+PATH="${PATH:+$PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+PKGS="lighttpd lighttpd-mod-cgi lighttpd-mod-auth lighttpd-mod-authn_file lighttpd-mod-setenv lua5.4 flock curl"
+
+ROOT=""
+HOST_ARG=""
+PORT_ARG=""
+USER_ARG=""
+PASS_STDIN=0
+ASSUME_YES=0
+SKIP_PACKAGES=0
+NO_START=0
+LUA_BIN=/opt/bin/lua5.4
+LIGHTTPD_BIN=/opt/sbin/lighttpd
+SH_BIN=/bin/sh
+
+say() {
+    printf '%s\n' "$*"
+}
+
+die() {
+    printf 'ОШИБКА: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+Установка keenetic-entware-xray-panel.
+
+Использование: sh install.sh [параметры]
+
+  --host IP            LAN-адрес роутера для панели (по умолчанию определяется сам)
+  --port N             порт панели (по умолчанию 8088)
+  --user ЛОГИН         логин для входа (по умолчанию admin)
+  --password-stdin     прочитать пароль из stdin (первая строка)
+  --yes                не задавать вопросов
+  --skip-packages      не устанавливать пакеты через opkg
+  --no-start           не запускать панель после установки
+  --root КАТАЛОГ       установить в другой корень (для тестов)
+  --lua-bin ПУТЬ       интерпретатор Lua 5.4 (по умолчанию /opt/bin/lua5.4)
+  --lighttpd-bin ПУТЬ  lighttpd (по умолчанию /opt/sbin/lighttpd)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --host) [ $# -ge 2 ] || die "нет значения для $1"; HOST_ARG=$2; shift ;;
+        --port) [ $# -ge 2 ] || die "нет значения для $1"; PORT_ARG=$2; shift ;;
+        --user) [ $# -ge 2 ] || die "нет значения для $1"; USER_ARG=$2; shift ;;
+        --root) [ $# -ge 2 ] || die "нет значения для $1"; ROOT=$2; shift ;;
+        --lua-bin) [ $# -ge 2 ] || die "нет значения для $1"; LUA_BIN=$2; shift ;;
+        --lighttpd-bin) [ $# -ge 2 ] || die "нет значения для $1"; LIGHTTPD_BIN=$2; shift ;;
+        --password-stdin) PASS_STDIN=1 ;;
+        --yes | -y) ASSUME_YES=1 ;;
+        --skip-packages) SKIP_PACKAGES=1 ;;
+        --no-start) NO_START=1 ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage >&2; die "неизвестный параметр: $1" ;;
+    esac
+    shift
+done
+
+# «sh install.sh» из каталога установщика: в $0 нет «/».
+case $0 in
+    */*) SRC_DIR=$(cd "${0%/*}" 2>/dev/null && pwd) || die "не удалось определить каталог установщика" ;;
+    *) SRC_DIR=$(pwd) ;;
+esac
+for f in lib/app.lua www/index.html www/cgi-bin/api.lua bin/job.sh bin/common.sh \
+    etc/lighttpd.conf.in etc/S85xray-panel.in etc/panel.conf.example scripts/set-password.sh VERSION; do
+    [ -f "$SRC_DIR/$f" ] || die "не найден файл $f — запускайте install.sh из распакованного архива панели"
+done
+VERSION=$(head -n 1 "$SRC_DIR/VERSION")
+
+case $ROOT in
+    '' | /*) ;;
+    *) die "--root должен быть абсолютным путём" ;;
+esac
+ROOT=${ROOT%/}
+
+OPT=$ROOT/opt
+SHARE_DIR=$OPT/share/xray-panel
+CONF_DIR=$OPT/etc/xray-panel
+INIT_DIR=$OPT/etc/init.d
+VAR_RUN=$ROOT/var/run
+TMP_DIR=$ROOT/tmp
+PANEL_CONF=$CONF_DIR/panel.conf
+HTDIGEST=$CONF_DIR/htdigest
+S85=$INIT_DIR/S85xray-panel
+S80=$INIT_DIR/S80lighttpd
+
+TTY=""
+if [ "$ASSUME_YES" = 0 ]; then
+    if [ -t 0 ]; then
+        TTY=/dev/stdin
+    elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
+        TTY=/dev/tty
+    fi
+fi
+
+ask() {
+    # ask "вопрос" "значение по умолчанию" -> REPLY_VALUE
+    REPLY_VALUE=$2
+    [ -n "$TTY" ] || return 0
+    printf '%s [%s]: ' "$1" "$2" >&2
+    _a=""
+    read -r _a <"$TTY" || _a=""
+    [ -n "$_a" ] && REPLY_VALUE=$_a
+    return 0
+}
+
+valid_ipv4() {
+    case $1 in
+        '' | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+    esac
+    _old_ifs=$IFS
+    IFS=.
+    # shellcheck disable=SC2086
+    set -- $1
+    IFS=$_old_ifs
+    [ $# -eq 4 ] || return 1
+    for _o in "$@"; do
+        [ "${#_o}" -le 3 ] && [ "$_o" -le 255 ] || return 1
+    done
+    return 0
+}
+
+valid_port() {
+    case $1 in '' | *[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+conf_get() {
+    [ -r "$PANEL_CONF" ] || return 0
+    sed -n "s/^[[:space:]]*$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*\$/\1/p" "$PANEL_CONF" | tail -n 1
+}
+
+# Записать КЛЮЧ=значение в panel.conf (значения уже проверены: без спецсимволов).
+conf_set() {
+    if grep -q "^[[:space:]]*$1=" "$PANEL_CONF" 2>/dev/null; then
+        sed "s|^[[:space:]]*$1=.*|$1=$2|" "$PANEL_CONF" >"$PANEL_CONF.tmp" && mv -f "$PANEL_CONF.tmp" "$PANEL_CONF"
+    else
+        printf '%s=%s\n' "$1" "$2" >>"$PANEL_CONF"
+    fi
+}
+
+detect_lan_ip() {
+    _ip=""
+    if command -v ip >/dev/null 2>&1; then
+        _ip=$(ip -4 -o addr show dev br0 2>/dev/null | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | head -n 1)
+    fi
+    if [ -z "$_ip" ] && command -v ifconfig >/dev/null 2>&1; then
+        _ip=$(ifconfig br0 2>/dev/null | sed -n 's/.*inet addr: *\([0-9.]*\).*/\1/p; s/.*inet \([0-9.]*\) .*/\1/p' | head -n 1)
+    fi
+    if [ -z "$_ip" ] && [ -x /bin/ndmc ]; then
+        _ip=$(/bin/ndmc -c 'show interface Bridge0' 2>/dev/null | sed -n 's/^ *address: *\([0-9.]*\).*/\1/p' | head -n 1)
+    fi
+    if valid_ipv4 "$_ip"; then echo "$_ip"; else echo 192.168.1.1; fi
+}
+
+# Занят ли TCP-порт (LISTEN в /proc/net/tcp) на адресе или на 0.0.0.0.
+port_busy() {
+    _old_ifs=$IFS
+    IFS=.
+    # shellcheck disable=SC2086
+    set -- $1 "$2"
+    IFS=$_old_ifs
+    _hex=$(printf '%02X%02X%02X%02X' "$4" "$3" "$2" "$1")
+    _port=$(printf '%04X' "$5")
+    grep -qE "^ *[0-9]+: ($_hex|00000000):$_port [0-9A-F]{8}:[0-9A-F]{4} 0A " /proc/net/tcp 2>/dev/null
+}
+
+sed_escape() {
+    printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'
+}
+
+render() {
+    # render шаблон результат
+    sed -e "s|@PANEL_HOST@|$(sed_escape "$PANEL_HOST")|g" \
+        -e "s|@PANEL_PORT@|$(sed_escape "$PANEL_PORT")|g" \
+        -e "s|@PANEL_REALM@|$(sed_escape "$PANEL_REALM")|g" \
+        -e "s|@SHARE_DIR@|$(sed_escape "$SHARE_DIR")|g" \
+        -e "s|@CONF_DIR@|$(sed_escape "$CONF_DIR")|g" \
+        -e "s|@VAR_RUN@|$(sed_escape "$VAR_RUN")|g" \
+        -e "s|@TMP_DIR@|$(sed_escape "$TMP_DIR")|g" \
+        -e "s|@LUA_BIN@|$(sed_escape "$LUA_BIN")|g" \
+        -e "s|@LIGHTTPD_BIN@|$(sed_escape "$LIGHTTPD_BIN")|g" \
+        -e "s|@SH_BIN@|$(sed_escape "$SH_BIN")|g" \
+        "$1" >"$2.tmp" || return 1
+    if grep -q '@[A-Z_]*@' "$2.tmp"; then
+        rm -f "$2.tmp"
+        return 1
+    fi
+    mv -f "$2.tmp" "$2"
+}
+
+say "== keenetic-entware-xray-panel $VERSION"
+
+# --- Проверки -------------------------------------------------------------
+if [ -z "$ROOT" ]; then
+    [ "$(id -u)" = 0 ] || die "запустите установку от root"
+    [ -x /opt/bin/opkg ] || [ "$SKIP_PACKAGES" = 1 ] || die "не найден Entware (/opt/bin/opkg)"
+fi
+[ -z "$USER_ARG" ] || case $USER_ARG in
+    *[!A-Za-z0-9._-]*) die "логин может содержать только латиницу, цифры и . _ -" ;;
+esac
+
+# --- Пакеты ---------------------------------------------------------------
+S80_EXISTED=0
+[ -e "$S80" ] && S80_EXISTED=1
+if [ "$SKIP_PACKAGES" = 0 ]; then
+    say "== Устанавливаю пакеты: $PKGS"
+    opkg update || die "opkg update не удался — проверьте интернет на роутере"
+    # shellcheck disable=SC2086
+    opkg install $PKGS || die "не удалось установить пакеты"
+fi
+
+[ -x "$LUA_BIN" ] || die "не найден $LUA_BIN (пакет lua5.4)"
+"$LUA_BIN" -v 2>&1 | grep -q 'Lua 5\.4' || die "$LUA_BIN — не Lua 5.4"
+[ -x "$LIGHTTPD_BIN" ] || die "не найден $LIGHTTPD_BIN (пакет lighttpd)"
+if [ -z "$ROOT" ]; then
+    [ -x /opt/bin/flock ] || die "не найден /opt/bin/flock (пакет flock)"
+    [ -x /opt/bin/curl ] || say "ВНИМАНИЕ: нет /opt/bin/curl — кнопка «Проверить туннель» работать не будет (opkg install curl)"
+fi
+
+# --- Адрес и порт ---------------------------------------------------------
+OLD_HOST=$(conf_get PANEL_HOST)
+OLD_PORT=$(conf_get PANEL_PORT)
+if [ -n "$HOST_ARG" ]; then
+    PANEL_HOST=$HOST_ARG
+elif [ -n "$OLD_HOST" ]; then
+    PANEL_HOST=$OLD_HOST
+else
+    PANEL_HOST=$(detect_lan_ip)
+    ask "LAN-адрес роутера для панели" "$PANEL_HOST"
+    PANEL_HOST=$REPLY_VALUE
+fi
+valid_ipv4 "$PANEL_HOST" || die "некорректный IP-адрес: $PANEL_HOST"
+case $PANEL_HOST in
+    0.0.0.0) die "панель нельзя открывать на всех интерфейсах — укажите LAN-адрес роутера" ;;
+esac
+PANEL_PORT=${PORT_ARG:-${OLD_PORT:-8088}}
+valid_port "$PANEL_PORT" || die "некорректный порт: $PANEL_PORT"
+
+# Остановить уже установленную панель (обновление).
+if [ -f "$S85" ]; then
+    say "== Останавливаю работающую панель"
+    "$SH_BIN" "$S85" stop >/dev/null 2>&1
+fi
+if port_busy "$PANEL_HOST" "$PANEL_PORT"; then
+    die "порт $PANEL_PORT на $PANEL_HOST уже занят другой программой — выберите другой: sh install.sh --port 8090"
+fi
+
+# --- Файлы панели ---------------------------------------------------------
+say "== Копирую файлы в $SHARE_DIR"
+mkdir -p "$OPT/share" "$INIT_DIR" "$VAR_RUN" "$TMP_DIR" || die "не удалось создать каталоги"
+STAGE=$SHARE_DIR.new.$$
+rm -rf "$STAGE"
+mkdir -p "$STAGE" || die "не удалось создать $STAGE"
+if ! cp -R "$SRC_DIR/lib" "$SRC_DIR/bin" "$SRC_DIR/www" "$SRC_DIR/scripts" "$STAGE/" ||
+    ! cp "$SRC_DIR/VERSION" "$SRC_DIR/uninstall.sh" "$SRC_DIR/etc/panel.conf.example" "$STAGE/"; then
+    rm -rf "$STAGE"
+    die "не удалось скопировать файлы"
+fi
+chmod -R u=rwX,go=rX "$STAGE"
+chmod 755 "$STAGE"/bin/*.sh "$STAGE"/scripts/*.sh "$STAGE/uninstall.sh"
+rm -rf "$SHARE_DIR.old"
+[ -d "$SHARE_DIR" ] && mv "$SHARE_DIR" "$SHARE_DIR.old"
+mv "$STAGE" "$SHARE_DIR" || die "не удалось установить файлы в $SHARE_DIR"
+rm -rf "$SHARE_DIR.old"
+
+# --- Настройки ------------------------------------------------------------
+mkdir -p "$CONF_DIR" || die "не удалось создать $CONF_DIR"
+chmod 700 "$CONF_DIR"
+if [ ! -f "$PANEL_CONF" ]; then
+    (umask 077 && cp "$SRC_DIR/etc/panel.conf.example" "$PANEL_CONF") || die "не удалось создать $PANEL_CONF"
+    if [ -n "$ROOT" ]; then
+        printf '\n# Установка в другой корень (--root)\nSHARE_DIR=%s\n' "$SHARE_DIR" >>"$PANEL_CONF"
+    fi
+fi
+conf_set PANEL_HOST "$PANEL_HOST"
+conf_set PANEL_PORT "$PANEL_PORT"
+chmod 600 "$PANEL_CONF"
+PANEL_REALM=$(conf_get PANEL_REALM)
+PANEL_REALM=${PANEL_REALM:-xray-panel}
+case $PANEL_REALM in
+    *[!A-Za-z0-9._\ -]*) die "PANEL_REALM в $PANEL_CONF: только латиница, цифры, пробел и . _ -" ;;
+esac
+
+if [ "$S80_EXISTED" = 0 ] && [ -f "$S80" ]; then
+    # lighttpd поставлен только ради панели: системный экземпляр не нужен,
+    # а при загрузке он пытался бы занять порт 80 веб-интерфейса Keenetic.
+    chmod a-x "$S80" && : >"$CONF_DIR/.s80lighttpd-disabled"
+    say "== Системный автозапуск lighttpd ($S80) отключён — панели он не нужен"
+fi
+
+if [ ! -s "$HTDIGEST" ] || [ "$PASS_STDIN" = 1 ] || [ -n "$USER_ARG" ]; then
+    say "== Логин и пароль для входа в панель"
+    set -- --conf "$PANEL_CONF" --file "$HTDIGEST" --realm "$PANEL_REALM" --quiet
+    [ -n "$USER_ARG" ] && set -- "$@" --user "$USER_ARG"
+    if [ "$PASS_STDIN" = 1 ]; then
+        "$SH_BIN" "$SHARE_DIR/scripts/set-password.sh" "$@" --password-stdin || die "пароль не задан"
+    else
+        [ -n "$TTY" ] || die "нужен пароль: запустите установку в терминале или с --password-stdin"
+        "$SH_BIN" "$SHARE_DIR/scripts/set-password.sh" "$@" <"$TTY" || die "пароль не задан"
+    fi
+fi
+chmod 600 "$HTDIGEST"
+
+# --- Веб-сервер и автозапуск ----------------------------------------------
+render "$SRC_DIR/etc/lighttpd.conf.in" "$CONF_DIR/lighttpd.conf" || die "не удалось создать lighttpd.conf"
+chmod 600 "$CONF_DIR/lighttpd.conf"
+if ! _out=$("$LIGHTTPD_BIN" -tt -f "$CONF_DIR/lighttpd.conf" 2>&1); then
+    printf '%s\n' "$_out" >&2
+    die "lighttpd не принял конфиг — проверьте, что установлены все модули: $PKGS"
+fi
+render "$SRC_DIR/etc/S85xray-panel.in" "$S85" || die "не удалось создать $S85"
+chmod 755 "$S85"
+
+# --- Xray: проверки без изменений -----------------------------------------
+XRAY_DIR=$OPT/etc/xray
+if [ -z "$ROOT" ]; then
+    [ -x /opt/sbin/xray ] || say "ВНИМАНИЕ: не найден /opt/sbin/xray — установите xray-core: opkg install xray-core"
+    if [ -f "$XRAY_DIR/config.json" ]; then
+        chmod 600 "$XRAY_DIR/config.json"
+    else
+        say "ВНИМАНИЕ: нет $XRAY_DIR/config.json — его можно создать в панели (вкладка «Конфиг»)"
+    fi
+    if [ -f "$INIT_DIR/S24xray" ]; then
+        if [ ! -f /opt/root/S24xray.backup ]; then
+            mkdir -p /opt/root && cp -p "$INIT_DIR/S24xray" /opt/root/S24xray.backup &&
+                say "== Резервная копия скрипта запуска Xray: /opt/root/S24xray.backup"
+        fi
+        grep -q GOMEMLIMIT "$INIT_DIR/S24xray" ||
+            say "ВНИМАНИЕ: в $INIT_DIR/S24xray нет GOMEMLIMIT — на роутере со 128 МБ задайте GOMEMLIMIT=\"24MiB\" и GOGC=\"25\""
+    else
+        say "ВНИМАНИЕ: не найден $INIT_DIR/S24xray"
+    fi
+    for _j in "$XRAY_DIR"/*.json; do
+        [ -f "$_j" ] || continue
+        [ "${_j##*/}" = config.json ] && continue
+        say "ВНИМАНИЕ: рядом с config.json лежит ${_j##*/} — Xray с -confdir склеит все *.json, панель управляет только config.json"
+    done
+fi
+
+# --- Запуск ---------------------------------------------------------------
+if [ "$NO_START" = 0 ]; then
+    "$SH_BIN" "$S85" start || die "панель не запустилась — см. $TMP_DIR/xray-panel-httpd.log"
+fi
+
+_user=$(head -n 1 "$HTDIGEST" | cut -d: -f1)
+cat <<EOF
+
+Готово! Панель: http://$PANEL_HOST:$PANEL_PORT/   (логин: $_user)
+Открывайте с телефона или компьютера в домашней сети.
+Сменить пароль:  sh $SHARE_DIR/scripts/set-password.sh
+Удалить панель:  sh $SHARE_DIR/uninstall.sh
+
+======================================================================
+ ВАЖНО: не обновляйте все пакеты разом командой «opkg upgrade».
+ Она перезапишет $INIT_DIR/S24xray стандартной версией без лимитов
+ памяти (GOMEMLIMIT/GOGC) — на роутере со 128 МБ это грозит зависаниями.
+ Ядро Xray обновляйте кнопкой в панели (или: opkg upgrade xray-core),
+ остальные пакеты — по одному, по имени.
+ Копия скрипта запуска: /opt/root/S24xray.backup
+======================================================================
+EOF

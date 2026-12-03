@@ -1,0 +1,903 @@
+/* keenetic-entware-xray-panel — интерфейс. Vanilla ES2020, без зависимостей и CDN.
+ * Данные из API выводятся только через textContent: HTML из ответов не вставляется. */
+'use strict';
+
+(function () {
+  // ---------- Тема: применяется сразу, до отрисовки страницы ----------
+  const root = document.documentElement;
+  const THEMES = ['auto', 'light', 'dark'];
+  const THEME_ICONS = { auto: '◐', light: '☀', dark: '☾' };
+  const THEME_NAMES = { auto: 'авто', light: 'светлая', dark: 'тёмная' };
+  let theme = 'auto';
+  try { theme = localStorage.getItem('xp-theme') || 'auto'; } catch (e) { /* приватный режим */ }
+  if (!THEMES.includes(theme)) theme = 'auto';
+  const applyTheme = () => {
+    if (theme === 'auto') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', theme);
+  };
+  applyTheme();
+
+  // ---------- Константы ----------
+  const API = 'cgi-bin/api.lua';
+  const FINAL = new Set(['ok', 'failed', 'rolled_back', 'critical', 'interrupted']);
+  const POLL_STATUS_ACTIVE = 5000;
+  const POLL_STATUS_IDLE = 15000;
+  const POLL_JOB = 1000;
+  const MAX_BODY = 60000;
+
+  const KIND_TITLES = {
+    apply: 'Применение конфига',
+    'rollback-config': 'Возврат предыдущего конфига',
+    restart: 'Перезапуск Xray',
+    'core-check': 'Проверка обновлений ядра',
+    'core-upgrade': 'Обновление ядра Xray',
+    'core-rollback': 'Возврат к резервному ядру',
+    'core-delete-backup': 'Удаление резервной копии ядра',
+  };
+  const STEP_LABELS = {
+    test: 'Проверка конфига (xray run -test)',
+    backup: 'Резервная копия текущего конфига',
+    replace: 'Запись нового конфига',
+    restart: 'Перезапуск Xray',
+    verify: 'Проверка: процесс жив и порт слушается',
+    rollback: 'Автоматический откат',
+    update: 'Обновление списка пакетов',
+    compare: 'Сравнение версий',
+    prepare: 'Подготовка и копия текущего ядра',
+    install: 'Установка пакета xray-core',
+    check: 'Проверка нового ядра',
+    delete: 'Удаление файла',
+  };
+  const FINAL_TITLES = {
+    ok: 'Готово',
+    rolled_back: 'Изменения отменены автоматически',
+    failed: 'Не получилось',
+    critical: 'Нужна ручная проверка',
+    interrupted: 'Операция прервана',
+  };
+  const FINAL_CLASS = { ok: 'ok', rolled_back: 'warn', failed: 'bad', critical: 'bad', interrupted: 'warn' };
+
+  function stepLabel(kind, step) {
+    if (step === 'swap') return kind === 'core-rollback' ? 'Замена ядра на резервное' : 'Замена конфига на предыдущий';
+    if (step === 'check' && kind === 'core-rollback') return 'Проверка резервного ядра';
+    if (step === 'test' && kind === 'rollback-config') return 'Проверка предыдущего конфига';
+    return STEP_LABELS[step] || step;
+  }
+
+  // ---------- Состояние ----------
+  const S = {
+    tab: 'status',
+    mode: 'link',
+    status: null,
+    statusTimer: 0,
+    statusLoading: false,
+    netWarned: false,
+    core: null,
+    job: null,
+    jobTimer: 0,
+    sheetOpen: false,
+    jsonLoaded: false,
+    jsonDirty: false,
+    fmTouched: false,
+  };
+
+  // ---------- DOM ----------
+  const $ = (id) => document.getElementById(id);
+
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else el.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+    for (const c of children) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  function clear(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function setKV(dl, rows) {
+    clear(dl);
+    for (const row of rows) {
+      if (!row) continue;
+      const [k, v, cls] = row;
+      if (v == null || v === '') continue;
+      dl.append(h('dt', null, k), h('dd', cls ? { class: cls } : null, v));
+    }
+  }
+
+  function setBadge(el, kind, text) {
+    el.className = 'badge' + (kind ? ' ' + kind : '');
+    el.textContent = text || '';
+  }
+
+  function notice(kind, title, lines, extra) {
+    const n = h('div', { class: 'notice ' + kind });
+    if (title) n.append(h('p', null, h('strong', null, title)));
+    if (lines && lines.length) {
+      const ul = h('ul');
+      for (const l of lines) ul.append(h('li', null, l));
+      n.append(ul);
+    }
+    if (extra) n.append(extra);
+    return n;
+  }
+
+  // ---------- Форматирование ----------
+  const nf1 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
+
+  function fmtKB(kb) {
+    if (kb == null) return '';
+    if (kb >= 1048576) return nf1.format(kb / 1048576) + ' ГБ';
+    if (kb >= 1024) return nf1.format(kb / 1024) + ' МБ';
+    return Math.round(kb) + ' КБ';
+  }
+
+  function fmtBytes(b) {
+    if (b == null) return '';
+    return b < 1024 ? b + ' Б' : fmtKB(b / 1024);
+  }
+
+  function fmtDuration(sec) {
+    if (sec == null) return '';
+    sec = Math.max(0, Math.floor(sec));
+    const d = Math.floor(sec / 86400);
+    const hh = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d) return `${d} д ${hh} ч`;
+    if (hh) return `${hh} ч ${m} мин`;
+    if (m) return `${m} мин ${sec % 60} с`;
+    return `${sec} с`;
+  }
+
+  function fmtTime(unix) {
+    if (!unix) return '';
+    return new Date(unix * 1000).toLocaleString('ru-RU', {
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+    });
+  }
+
+  // ---------- API ----------
+  class ApiError extends Error {
+    constructor(status, code, message, details) {
+      super(message);
+      this.status = status;
+      this.code = code;
+      this.details = Array.isArray(details) ? details : [];
+    }
+  }
+
+  async function api(method, path, body) {
+    const opts = { method, credentials: 'same-origin', cache: 'no-store', headers: {} };
+    if (method === 'POST') {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.headers['X-Requested-With'] = 'xray-panel';
+      opts.body = JSON.stringify(body || {});
+      if (opts.body.length > MAX_BODY) {
+        throw new ApiError(413, 'too_big', 'Слишком большой конфиг: панель принимает до 64 КБ.');
+      }
+    }
+    let res;
+    try {
+      res = await fetch(API + path, opts);
+    } catch (e) {
+      throw new ApiError(0, 'network', 'Нет связи с роутером. Проверьте, что устройство в домашней сети.');
+    }
+    if (res.status === 401) throw new ApiError(401, 'auth', 'Нужно войти заново — обновите страницу.');
+    if (res.status === 413) throw new ApiError(413, 'too_big', 'Слишком большой запрос: панель принимает до 64 КБ.');
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* не JSON */ }
+    if (!data || typeof data !== 'object') {
+      throw new ApiError(res.status, 'bad_response', `Неожиданный ответ панели (HTTP ${res.status}).`);
+    }
+    if (!data.ok) {
+      const e = data.error || {};
+      throw new ApiError(res.status, e.code || 'error', e.message || 'Ошибка', e.details);
+    }
+    return data.data;
+  }
+
+  // ---------- Уведомления и подтверждения ----------
+  let toastTimer = 0;
+  function toast(msg, kind) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = 'toast' + (kind ? ' ' + kind : '');
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, kind === 'bad' ? 8000 : 3500);
+  }
+
+  function showError(e) {
+    toast(e && e.message ? e.message : String(e), 'bad');
+  }
+
+  function confirmBox(title, text, yesLabel, danger) {
+    return new Promise((resolve) => {
+      const ov = $('confirm');
+      const yes = $('confirm-yes');
+      const no = $('confirm-no');
+      $('confirm-title').textContent = title;
+      $('confirm-text').textContent = text;
+      yes.textContent = yesLabel || 'Да';
+      yes.className = 'btn ' + (danger ? 'danger' : 'primary');
+      const onKey = (ev) => { if (ev.key === 'Escape') done(false); };
+      const done = (v) => {
+        ov.hidden = true;
+        yes.onclick = null;
+        no.onclick = null;
+        ov.onclick = null;
+        document.removeEventListener('keydown', onKey);
+        resolve(v);
+      };
+      yes.onclick = () => done(true);
+      no.onclick = () => done(false);
+      ov.onclick = (ev) => { if (ev.target === ov) done(false); };
+      document.addEventListener('keydown', onKey);
+      ov.hidden = false;
+      no.focus();
+    });
+  }
+
+  async function withBusy(btn, label, fn) {
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = label;
+    try {
+      return await fn();
+    } finally {
+      btn.textContent = old;
+      btn.disabled = false;
+      updateLocks();
+    }
+  }
+
+  // ---------- Вкладки ----------
+  const TABS = ['status', 'config', 'core'];
+
+  function showTab(name, updateHash) {
+    if (!TABS.includes(name)) name = 'status';
+    S.tab = name;
+    for (const b of document.querySelectorAll('.tabs [data-tab]')) {
+      b.setAttribute('aria-selected', String(b.dataset.tab === name));
+    }
+    for (const t of TABS) $('tab-' + t).hidden = t !== name;
+    if (updateHash && location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+    if (name === 'status') {
+      refreshStatus();
+      refreshLog();
+    } else if (name === 'config') {
+      renderConfigBackup();
+      if (S.mode === 'json' && !S.jsonLoaded) loadJson(false);
+    } else if (name === 'core') {
+      loadCore();
+    }
+  }
+
+  // ---------- Статус ----------
+  function scheduleStatus() {
+    clearTimeout(S.statusTimer);
+    if (document.hidden) return;
+    S.statusTimer = setTimeout(refreshStatus, S.tab === 'status' ? POLL_STATUS_ACTIVE : POLL_STATUS_IDLE);
+  }
+
+  function setPill(kind, text) {
+    const p = $('pill');
+    p.className = 'pill' + (kind ? ' ' + kind : '');
+    p.textContent = text;
+  }
+
+  async function refreshStatus() {
+    if (S.statusLoading) return;
+    S.statusLoading = true;
+    try {
+      const d = await api('GET', '/status');
+      S.status = d;
+      S.netWarned = false;
+      renderStatus(d);
+      if (S.tab === 'status' && $('log-auto').checked) refreshLog();
+    } catch (e) {
+      setPill('bad', 'Нет связи');
+      if (!(e.code === 'network' && S.netWarned)) showError(e);
+      S.netWarned = e.code === 'network';
+    } finally {
+      S.statusLoading = false;
+      scheduleStatus();
+    }
+  }
+
+  function meter(label, text, frac, cls) {
+    const fill = h('i');
+    fill.style.width = Math.max(0, Math.min(100, frac * 100)).toFixed(1) + '%';
+    return h('div', { class: 'meter' },
+      h('div', { class: 'meter-head' }, h('span', null, label), h('span', null, text)),
+      h('div', { class: 'bar' + (cls ? ' ' + cls : '') }, fill));
+  }
+
+  function renderStatus(d) {
+    const x = d.xray || {};
+    if (x.running && x.listen_tcp) setPill('ok', 'Xray работает');
+    else if (x.running) setPill('warn', 'Xray без порта');
+    else setPill('bad', 'Xray остановлен');
+
+    // Предупреждения
+    const w = $('warnings');
+    clear(w);
+    for (const msg of d.warnings || []) w.append(notice('warn', null, null, h('p', null, msg)));
+    if (d.config_error) w.append(notice('bad', null, null, h('p', null, d.config_error)));
+
+    // Xray
+    if (x.running) setBadge($('x-badge'), x.listen_tcp ? 'ok' : 'warn', x.listen_tcp ? 'работает' : 'порт не слушается');
+    else setBadge($('x-badge'), 'bad', 'остановлен');
+    let version = x.version || (x.binary_exists ? 'не определена' : 'бинарник не найден');
+    if (x.version && !x.finalmask_supported) version += ' (без finalmask)';
+    setKV($('x-kv'), [
+      ['Версия', version],
+      x.running && ['PID', String(x.pid)],
+      x.running && ['Работает', fmtDuration(x.uptime_sec)],
+      x.running && x.rss_kb != null && ['Память', fmtKB(x.rss_kb) + (x.hwm_kb ? ` (пик ${fmtKB(x.hwm_kb)})` : '')],
+      // Только TCP: UDP-сокет Xray 26+ открывает на время UDP ASSOCIATE.
+      ['SOCKS-порт', x.listen_tcp ? 'слушает' : 'не слушается',
+        x.listen_tcp ? 'ok' : (x.running ? 'warn-text' : 'bad')],
+    ]);
+
+    // Proxy0
+    const p = d.proxy || {};
+    if (!p.available) {
+      setBadge($('p-badge'), '', 'нет данных');
+      setKV($('p-kv'), [['Proxy0', p.error || 'нет данных']]);
+    } else if (!p.found) {
+      setBadge($('p-badge'), 'bad', 'не найден');
+      setKV($('p-kv'), [['Интерфейс', p.error || p.name]]);
+    } else {
+      setBadge($('p-badge'), p.up ? 'ok' : 'bad', p.up ? 'подключён' : 'отключён');
+      const state = [p.state, p.link && `link ${p.link}`, p.connected && `connected ${p.connected}`]
+        .filter(Boolean).join(', ');
+      const rows = [
+        ['Интерфейс', p.name + (p.description ? ` — ${p.description}` : '')],
+        ['Состояние', state],
+        ['Адрес', p.address],
+        ['Подключён', p.uptime != null ? fmtDuration(p.uptime) : ''],
+      ];
+      for (const [k, v] of Object.entries(p.extra || {}).slice(0, 3)) rows.push([k, v]);
+      setKV($('p-kv'), rows);
+    }
+
+    // Сервер
+    const s = d.server;
+    if (s) {
+      const fm = s.finalmask || {};
+      const fmText = fm.enabled
+        ? `включена: ${fm.packets || 'tlshello'}, ${fm.length || '?'}${fm.delay ? `, задержка ${fm.delay}` : ''}`
+        : 'выключена';
+      setKV($('s-kv'), [
+        ['Адрес', `${s.address || '?'}:${s.port || '?'}`],
+        ['Протокол', [s.protocol, s.network, s.security].filter(Boolean).join(' / ')],
+        ['SNI', s.sni],
+        ['Отпечаток', s.fingerprint],
+        ['Flow', s.flow],
+        ['UUID', s.uuid_masked],
+        ['Фрагментация', fmText],
+      ]);
+    } else {
+      setKV($('s-kv'), [['Конфиг', d.config_error ? 'ошибка — см. сообщение выше' : 'нет данных о сервере']]);
+    }
+    const cb = (d.backups && d.backups.config) || {};
+    $('s-backup').textContent = cb.exists
+      ? `Предыдущий конфиг сохранён ${fmtTime(cb.mtime)}${cb.address ? ` (сервер ${cb.address}:${cb.port})` : ''}.`
+      : 'Резервной копии конфига пока нет — она появится после первого применения.';
+
+    // Роутер
+    const mem = $('mem');
+    clear(mem);
+    const m = d.memory;
+    if (m && m.ram_total_kb) {
+      const used = m.ram_total_kb - m.ram_available_kb;
+      const ramCls = m.ram_available_kb < 16384 ? 'bad' : (m.ram_available_kb < 24576 ? 'warn' : '');
+      mem.append(meter('Оперативная память', `свободно ${fmtKB(m.ram_available_kb)} из ${fmtKB(m.ram_total_kb)}`,
+        used / m.ram_total_kb, ramCls));
+      if (m.swap_total_kb > 0) {
+        mem.append(meter('Подкачка (swap)', `занято ${fmtKB(m.swap_used_kb)} из ${fmtKB(m.swap_total_kb)}`,
+          m.swap_used_kb / m.swap_total_kb, m.swap_used_kb > 65536 ? 'warn' : ''));
+      }
+    }
+    setKV($('r-kv'), [
+      ['Журнал Xray', d.log ? `${fmtBytes(d.log.size)} (обрезается после ${d.log.max_kb} КБ)` : ''],
+      ['Панель', d.panel ? `версия ${d.panel.version}` : ''],
+    ]);
+    $('footer-version').textContent = d.panel ? `keenetic-entware-xray-panel ${d.panel.version}` : '';
+
+    renderConfigBackup();
+    updateLocks();
+
+    // Операция идёт (например, запущена с другого устройства) — показать её ход.
+    const j = d.job;
+    if (j && (j.status === 'running' || j.status === 'queued') && !S.sheetOpen) watchJob(j.id, j.kind);
+  }
+
+  function updateLocks() {
+    const st = S.status;
+    const busy = !!(st && st.busy) || !!S.job;
+    const cfgBak = !!(st && st.backups && st.backups.config && st.backups.config.exists);
+    const coreBak = !!(st && st.backups && st.backups.core && st.backups.core.exists);
+    for (const b of document.querySelectorAll('[data-busy-lock]')) b.disabled = busy;
+    if (!cfgBak) $('btn-cfg-rollback').disabled = true;
+    $('btn-status-rollback').hidden = !cfgBak;
+    if (!coreBak) {
+      $('btn-core-rollback').disabled = true;
+      $('btn-core-delete').disabled = true;
+    }
+  }
+
+  // ---------- Журнал ----------
+  async function refreshLog() {
+    const pre = $('log');
+    try {
+      const d = await api('GET', '/logs?lines=150');
+      const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
+      if (d.lines.length) pre.textContent = d.lines.join('\n');
+      else pre.textContent = d.exists ? 'Журнал пуст.' : `Файла журнала нет: ${d.path}`;
+      if (atBottom) pre.scrollTop = pre.scrollHeight;
+    } catch (e) {
+      pre.textContent = 'Не удалось загрузить журнал: ' + e.message;
+    }
+  }
+
+  async function clearLog() {
+    if (!(await confirmBox('Очистить журнал Xray?', 'Текущие записи журнала будут удалены.', 'Очистить'))) return;
+    try {
+      await api('POST', '/logs/clear', {});
+      toast('Журнал очищен', 'ok');
+      refreshLog();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  // ---------- Проверка туннеля ----------
+  function probeText(p) {
+    if (!p) return '—';
+    const ip = p.ip_ok ? `IP ${p.ip}` : `IP: ${p.ip_error}`;
+    const url = p.url_ok
+      ? `сайт отвечает (код ${p.http_code}${p.time_ms != null ? `, ${p.time_ms} мс` : ''})`
+      : `сайт: ${p.url_error}`;
+    return `${ip}; ${url}`;
+  }
+
+  async function tunnelCheck() {
+    const box = $('tc-result');
+    await withBusy($('btn-tunnel'), 'Проверяю… (до 15 с)', async () => {
+      try {
+        const r = await api('POST', '/tunnel-check', {});
+        const kind = r.verdict === 'ok' ? 'ok' : (r.verdict === 'partial' ? 'warn' : 'bad');
+        const dl = h('dl', { class: 'probe' },
+          h('dt', null, 'Через Proxy0'), h('dd', null, probeText(r.iface)),
+          h('dt', null, 'Через SOCKS'), h('dd', null, probeText(r.socks)));
+        clear(box);
+        box.append(notice(kind, r.message, null, dl));
+        box.hidden = false;
+      } catch (e) {
+        showError(e);
+      }
+    });
+  }
+
+  // ---------- Фоновые операции ----------
+  async function startJob(path, body, kind) {
+    try {
+      const d = await api('POST', path, body || {});
+      watchJob(d.job_id, kind);
+      return d;
+    } catch (e) {
+      handleActionError(e);
+      return null;
+    }
+  }
+
+  function watchJob(id, kind) {
+    S.job = { id, kind };
+    S.sheetOpen = true;
+    $('sheet-title').textContent = KIND_TITLES[kind] || 'Операция';
+    clear($('sheet-steps'));
+    const msg = $('sheet-msg');
+    msg.textContent = 'Запускаю…';
+    msg.className = 'sheet-msg';
+    $('sheet-log').textContent = '';
+    $('sheet-logbox').open = false;
+    $('sheet-close').disabled = true;
+    $('sheet-hint').hidden = false;
+    $('sheet').hidden = false;
+    updateLocks();
+    pollJob();
+  }
+
+  async function pollJob() {
+    clearTimeout(S.jobTimer);
+    if (!S.job) return;
+    let j = null;
+    try {
+      j = (await api('GET', '/job')).job;
+    } catch (e) {
+      $('sheet-msg').textContent = 'Нет связи с роутером, повторяю… Операция продолжается на роутере.';
+      S.jobTimer = setTimeout(pollJob, 2000);
+      return;
+    }
+    if (j) {
+      renderJob(j);
+      if (FINAL.has(j.status)) {
+        finishJob(j);
+        return;
+      }
+    }
+    if (!document.hidden) S.jobTimer = setTimeout(pollJob, POLL_JOB);
+  }
+
+  function renderJob(j) {
+    const kind = j.kind || (S.job && S.job.kind);
+    $('sheet-title').textContent = KIND_TITLES[kind] || 'Операция';
+    const steps = Array.isArray(j.steps) ? j.steps : [];
+    const cur = steps.indexOf(j.step);
+    const failedIdx = j.failed_step ? steps.indexOf(j.failed_step) : -1;
+    const running = j.status === 'running' || j.status === 'queued';
+    const ol = $('sheet-steps');
+    clear(ol);
+    steps.forEach((st, i) => {
+      let cls;
+      if (failedIdx >= 0 && i === failedIdx) cls = 'failed';
+      else if (failedIdx >= 0 && i > failedIdx && st !== 'rollback') cls = 'skipped';
+      else if (running) cls = i < cur ? 'done' : (i === cur ? 'active' : '');
+      else if (j.status === 'ok') cls = i <= cur ? 'done' : 'skipped';
+      else if (st === 'rollback' && i === cur) cls = j.status === 'rolled_back' ? 'warn' : 'failed';
+      else cls = i < cur ? 'done' : (i === cur ? 'failed' : 'skipped');
+      ol.append(h('li', cls ? { class: cls } : null, stepLabel(kind, st)));
+    });
+    const msg = $('sheet-msg');
+    if (FINAL.has(j.status)) {
+      msg.textContent = `${FINAL_TITLES[j.status]}. ${j.message || ''}`;
+      msg.className = 'sheet-msg ' + FINAL_CLASS[j.status];
+    } else {
+      msg.textContent = j.message || 'Выполняется…';
+      msg.className = 'sheet-msg';
+    }
+    if (Array.isArray(j.log)) {
+      const log = $('sheet-log');
+      log.textContent = j.log.join('\n');
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  function finishJob(j) {
+    $('sheet-close').disabled = false;
+    $('sheet-hint').hidden = true;
+    if (j.status !== 'ok') $('sheet-logbox').open = true;
+    S.job = null;
+    if (j.kind === 'apply' || j.kind === 'rollback-config') {
+      S.jsonLoaded = false;
+      S.jsonDirty = false;
+    }
+    refreshStatus();
+    if (S.tab === 'core') loadCore();
+    if (S.tab === 'status') refreshLog();
+    $('sheet-close').focus();
+  }
+
+  function closeSheet() {
+    if (S.job) return;
+    $('sheet').hidden = true;
+    S.sheetOpen = false;
+    if (S.tab === 'config' && S.mode === 'json' && !S.jsonLoaded) loadJson(false);
+  }
+
+  function handleActionError(e) {
+    if (e.status === 422 || e.code === 'bad_link' || e.code === 'bad_json' || e.code === 'bad_finalmask') {
+      showCfgResult('bad', e.message, e.details);
+    } else {
+      showError(e);
+    }
+  }
+
+  // ---------- Действия на вкладке «Статус» ----------
+  async function restartXray() {
+    const ok = await confirmBox('Перезапустить Xray?', 'Туннель прервётся на несколько секунд.', 'Перезапустить');
+    if (ok) startJob('/xray/restart', {}, 'restart');
+  }
+
+  // ---------- Конфиг ----------
+  function setMode(mode) {
+    S.mode = mode;
+    for (const b of document.querySelectorAll('.segmented [data-mode]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+    }
+    $('mode-link').hidden = mode !== 'link';
+    $('mode-json').hidden = mode !== 'json';
+    clear($('cfg-result'));
+    if (mode === 'json' && !S.jsonLoaded) loadJson(false);
+  }
+
+  function renderConfigBackup() {
+    const st = S.status;
+    const cb = (st && st.backups && st.backups.config) || {};
+    $('cfg-backup').textContent = cb.exists
+      ? `Сохранена ${fmtTime(cb.mtime)}${cb.address ? ` — сервер ${cb.address}:${cb.port}` : ''}. Возврат поменяет текущий и предыдущий конфиги местами.`
+      : 'Резервной копии пока нет: она появится после первого применения конфига.';
+  }
+
+  async function loadJson(force) {
+    const ta = $('json');
+    if (force && S.jsonDirty && ta.value.trim()) {
+      const ok = await confirmBox('Загрузить текущий конфиг?', 'Несохранённые правки в поле будут заменены.', 'Загрузить');
+      if (!ok) return;
+    }
+    try {
+      const d = await api('GET', '/config');
+      ta.value = d.text;
+      S.jsonLoaded = true;
+      S.jsonDirty = false;
+    } catch (e) {
+      if (e.code === 'no_config') {
+        S.jsonLoaded = true;
+        toast('Файла config.json пока нет — вставьте конфиг сюда или используйте ссылку.');
+      } else {
+        showError(e);
+      }
+    }
+  }
+
+  function fillFinalmask(fm) {
+    $('fm-enabled').checked = !!fm.enabled;
+    $('fm-packets').value = fm.packets || 'tlshello';
+    $('fm-length').value = fm.length || '10-20';
+    $('fm-delay').value = fm.delay || '';
+  }
+
+  function finalmaskBody() {
+    const fm = {
+      enabled: $('fm-enabled').checked,
+      packets: $('fm-packets').value.trim(),
+      length: $('fm-length').value.trim(),
+    };
+    const delay = $('fm-delay').value.trim();
+    if (delay) fm.delay = delay;
+    return fm;
+  }
+
+  function showCfgResult(kind, title, lines, output) {
+    const box = $('cfg-result');
+    clear(box);
+    const n = notice(kind, title, lines);
+    if (output) n.append(h('pre', { class: 'log' }, output));
+    box.append(n);
+    if (S.tab === 'config') box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  async function parseLink() {
+    const link = $('link').value.trim();
+    if (!link) {
+      toast('Вставьте ссылку vless://', 'bad');
+      return null;
+    }
+    try {
+      const d = await api('POST', '/link/parse', { link });
+      const s = d.server;
+      setKV($('parsed-kv'), [
+        ['Название', s.remark],
+        ['Адрес', `${s.address}:${s.port}`],
+        ['Транспорт', s.network],
+        ['Защита', s.security],
+        ['SNI', s.sni],
+        ['Отпечаток', s.fingerprint],
+        ['Flow', s.flow || 'нет'],
+        ['UUID', s.uuid_masked],
+      ]);
+      const pw = $('parsed-warn');
+      clear(pw);
+      for (const w of d.warnings || []) pw.append(notice('warn', null, null, h('p', null, w)));
+      $('parsed').hidden = false;
+      if (!S.fmTouched && d.finalmask) fillFinalmask(d.finalmask);
+      const rw = $('replace-warn');
+      clear(rw);
+      if (d.replaces_custom && d.replaces_custom.length) {
+        rw.append(h('p', null, h('strong', null,
+          'В текущем конфиге есть ручные настройки, которых нет в шаблоне. После применения ссылки они пропадут:')));
+        const ul = h('ul');
+        for (const x of d.replaces_custom) ul.append(h('li', null, x));
+        rw.append(ul, h('p', null, 'Если они нужны — правьте конфиг на вкладке JSON.'));
+        rw.hidden = false;
+      } else {
+        rw.hidden = true;
+      }
+      clear($('cfg-result'));
+      return d;
+    } catch (e) {
+      $('parsed').hidden = true;
+      handleActionError(e);
+      return null;
+    }
+  }
+
+  function buildBody() {
+    if (S.mode === 'link') {
+      const link = $('link').value.trim();
+      if (!link) {
+        toast('Вставьте ссылку vless://', 'bad');
+        return null;
+      }
+      return { mode: 'link', link, finalmask: finalmaskBody() };
+    }
+    const text = $('json').value;
+    if (!text.trim()) {
+      toast('Поле конфига пустое', 'bad');
+      return null;
+    }
+    return { mode: 'json', text };
+  }
+
+  async function testConfig() {
+    const body = buildBody();
+    if (!body) return;
+    const btn = S.mode === 'link' ? $('btn-link-test') : $('btn-json-test');
+    await withBusy(btn, 'Проверяю…', async () => {
+      try {
+        const d = await api('POST', '/config/test', body);
+        if (d.passed) showCfgResult('ok', 'Xray принял конфиг — можно применять.', d.warnings);
+        else showCfgResult('bad', 'Xray отклонил конфиг. Рабочий конфиг не изменён.', d.warnings, d.output);
+      } catch (e) {
+        handleActionError(e);
+      }
+    });
+  }
+
+  async function applyConfig() {
+    const body = buildBody();
+    if (!body) return;
+    if (S.mode === 'link' && !(await parseLink())) return;
+    const ok = await confirmBox('Применить новый конфиг?',
+      'Xray перезапустится, туннель прервётся на несколько секунд. Если новый конфиг не заработает, панель сама вернёт предыдущий.',
+      'Применить');
+    if (!ok) return;
+    try {
+      const d = await api('POST', '/config/apply', body);
+      if (d.warnings && d.warnings.length) showCfgResult('warn', 'Применяется с предупреждениями:', d.warnings);
+      else clear($('cfg-result'));
+      watchJob(d.job_id, 'apply');
+    } catch (e) {
+      handleActionError(e);
+    }
+  }
+
+  async function rollbackConfig() {
+    const ok = await confirmBox('Вернуть предыдущий конфиг?',
+      'Текущий и предыдущий конфиги поменяются местами, Xray перезапустится. Если предыдущий не заработает, панель оставит текущий.',
+      'Вернуть');
+    if (ok) startJob('/config/rollback', {}, 'rollback-config');
+  }
+
+  // ---------- Ядро ----------
+  async function loadCore() {
+    try {
+      const d = await api('GET', '/core');
+      S.core = d;
+      setKV($('core-kv'), [
+        ['Установлено', d.version || 'не определено'],
+        ['По данным opkg', d.opkg_version || 'нет данных'],
+        d.mismatch && ['Внимание', 'версия файла и запись opkg различаются (после отката ядра это нормально)', 'warn-text'],
+        ['Фрагментация', d.finalmask_supported ? 'поддерживается' : `нужна версия ${d.finalmask_min} или новее`,
+          d.finalmask_supported ? 'ok' : 'warn-text'],
+      ]);
+      const box = $('core-check');
+      const lc = d.last_check;
+      clear(box);
+      if (lc) {
+        box.append(lc.upgradable
+          ? notice('warn', `Доступна версия ${lc.available}`, null,
+            h('p', null, `Проверено ${fmtTime(lc.time)}. Установлена ${lc.installed || '?'}.`))
+          : notice('ok', 'Установлена последняя версия', null,
+            h('p', null, `Проверено ${fmtTime(lc.time)}: ${lc.installed || '?'}.`)));
+        box.hidden = false;
+      } else {
+        box.hidden = true;
+      }
+      const b = d.backup || {};
+      $('core-backup').textContent = b.exists
+        ? `Сохранена версия ${b.version || '?'} (${fmtTime(b.mtime)}). К ней можно вернуться, если новое ядро работает хуже.`
+        : 'Резервной копии ядра нет. Она создаётся автоматически перед обновлением.';
+      if (S.status && S.status.backups) S.status.backups.core = { exists: !!b.exists, mtime: b.mtime };
+      if (S.status) S.status.busy = d.busy;
+      updateLocks();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function coreUpgrade() {
+    const ok = await confirmBox('Обновить ядро Xray?',
+      'Панель обновит только пакет xray-core, сохранит копию текущего ядра и перезапустит Xray. Туннель прервётся примерно на полминуты. Если новое ядро не заработает, панель вернёт старое.',
+      'Обновить');
+    if (ok) startJob('/core/upgrade', {}, 'core-upgrade');
+  }
+
+  async function coreRollback() {
+    const ok = await confirmBox('Вернуться к резервному ядру?',
+      'Текущее и резервное ядра поменяются местами, Xray перезапустится.', 'Вернуться');
+    if (ok) startJob('/core/rollback', {}, 'core-rollback');
+  }
+
+  async function coreDeleteBackup() {
+    const ok = await confirmBox('Удалить резервную копию ядра?',
+      'Освободится место на накопителе, но вернуться к этой версии будет нельзя.', 'Удалить', true);
+    if (ok) startJob('/core/backup/delete', {}, 'core-delete-backup');
+  }
+
+  // ---------- Тема ----------
+  function updateThemeButton() {
+    const b = $('theme');
+    b.textContent = THEME_ICONS[theme];
+    b.title = 'Тема: ' + THEME_NAMES[theme];
+    b.setAttribute('aria-label', `Сменить тему (сейчас: ${THEME_NAMES[theme]})`);
+  }
+
+  function cycleTheme() {
+    theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+    try { localStorage.setItem('xp-theme', theme); } catch (e) { /* приватный режим */ }
+    applyTheme();
+    updateThemeButton();
+  }
+
+  // ---------- Запуск ----------
+  function init() {
+    updateThemeButton();
+    $('theme').addEventListener('click', cycleTheme);
+    for (const b of document.querySelectorAll('.tabs [data-tab]')) {
+      b.addEventListener('click', () => showTab(b.dataset.tab, true));
+    }
+    for (const b of document.querySelectorAll('.segmented [data-mode]')) {
+      b.addEventListener('click', () => setMode(b.dataset.mode));
+    }
+    const on = (id, fn) => $(id).addEventListener('click', fn);
+    on('btn-restart', restartXray);
+    on('btn-tunnel', tunnelCheck);
+    on('btn-status-rollback', rollbackConfig);
+    on('btn-cfg-rollback', rollbackConfig);
+    on('btn-log-refresh', refreshLog);
+    on('btn-log-clear', clearLog);
+    on('btn-parse', parseLink);
+    on('btn-link-test', testConfig);
+    on('btn-json-test', testConfig);
+    on('btn-link-apply', applyConfig);
+    on('btn-json-apply', applyConfig);
+    on('btn-json-load', () => loadJson(true));
+    on('btn-core-check', () => startJob('/core/check', {}, 'core-check'));
+    on('btn-core-upgrade', coreUpgrade);
+    on('btn-core-rollback', coreRollback);
+    on('btn-core-delete', coreDeleteBackup);
+    on('sheet-close', closeSheet);
+    for (const id of ['fm-enabled', 'fm-packets', 'fm-length', 'fm-delay']) {
+      $(id).addEventListener('input', () => { S.fmTouched = true; });
+      $(id).addEventListener('change', () => { S.fmTouched = true; });
+    }
+    $('json').addEventListener('input', () => { S.jsonDirty = true; });
+    $('link').addEventListener('paste', () => setTimeout(parseLink, 0));
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && S.sheetOpen && !S.job && $('confirm').hidden) closeSheet();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      refreshStatus();
+      if (S.job) pollJob();
+    });
+    window.addEventListener('hashchange', () => showTab(location.hash.slice(1), false));
+    refreshStatus();
+    showTab(location.hash.slice(1) || 'status', false);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

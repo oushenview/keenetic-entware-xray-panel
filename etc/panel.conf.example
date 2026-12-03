@@ -1,0 +1,72 @@
+# panel.conf — настройки xray-panel.
+#
+# Формат: КЛЮЧ=значение, по одному на строку. Файл читается как данные
+# (не исполняется). Закомментированные строки показывают значения
+# по умолчанию: чтобы изменить настройку, уберите «#» и поправьте значение.
+# После изменения адреса или порта запустите install.sh ещё раз — он
+# пересоберёт конфиг веб-сервера.
+
+# --- Веб-панель ---------------------------------------------------------
+# LAN-адрес роутера и порт панели (http://192.168.1.1:8088/).
+PANEL_HOST=192.168.1.1
+PANEL_PORT=8088
+# Realm для Digest-авторизации. При смене нужно заново задать пароль.
+# PANEL_REALM=xray-panel
+# Дополнительные имена, по которым открывается панель (через пробел).
+# PANEL_EXTRA_HOSTS=my.keenetic.net
+# Каталог с файлами панели.
+# SHARE_DIR=/opt/share/xray-panel
+
+# --- Xray ---------------------------------------------------------------
+# XRAY_BIN=/opt/sbin/xray
+# XRAY_CONFIG=/opt/etc/xray/config.json
+# XRAY_INIT=/opt/etc/init.d/S24xray
+# XRAY_PIDFILE=/var/run/opt-xray.pid
+# XRAY_LOG=/tmp/opt-xray.log
+# Журнал Xray живёт в оперативной памяти: больше XRAY_LOG_MAX_KB — обрезается
+# до последних XRAY_LOG_KEEP_KB (проверка раз в LOG_GUARD_INTERVAL секунд).
+# XRAY_LOG_MAX_KB=512
+# XRAY_LOG_KEEP_KB=64
+# LOG_GUARD_INTERVAL=300
+# Лимиты памяти Go для проверки конфига (как в S24xray).
+# XRAY_GOMEMLIMIT=24MiB
+# XRAY_GOGC=25
+# SOCKS-вход Xray, к которому подключается Proxy0.
+# SOCKS_HOST=127.0.0.1
+# SOCKS_PORT=1080
+
+# --- KeeneticOS ---------------------------------------------------------
+# NDMC_BIN=/bin/ndmc
+# PROXY_IFACE=Proxy0
+# PROXY_TUN_DEV=t2s0
+
+# --- Программы ----------------------------------------------------------
+# CURL_BIN=/opt/bin/curl
+# OPKG_BIN=/opt/bin/opkg
+# OPKG_STATUS=/opt/lib/opkg/status
+# OPKG_TMP_DIR=/opt/tmp
+# FLOCK_BIN=/opt/bin/flock
+# SH_BIN=/bin/sh
+
+# --- Проверка туннеля ---------------------------------------------------
+# CHECK_IP_URL=https://api.ipify.org
+# CHECK_URL=https://www.gstatic.com/generate_204
+# CHECK_TIMEOUT=6
+
+# --- Применение конфига и обновление ядра -------------------------------
+# Сколько секунд ждать запуска Xray после применения конфига.
+# APPLY_TIMEOUT=10
+# То же после обновления ядра, и сколько секунд наблюдать за новым ядром.
+# UPGRADE_TIMEOUT=15
+# UPGRADE_SOAK=15
+# Сколько секунд процесс должен прожить, чтобы считаться запущенным.
+# STABLE_SECONDS=2
+# Минимум свободного места на /opt для обновления ядра, МБ.
+# UPGRADE_MIN_FREE_MB=128
+
+# --- Служебные пути (только оперативная память!) ------------------------
+# RUN_DIR=/tmp
+# LOCK_FILE=/var/run/xray-panel.lock
+# PROC_DIR=/proc
+# Каталог резервных профилей (задел на будущее).
+# PROFILES_DIR=/opt/etc/xray-panel/profiles

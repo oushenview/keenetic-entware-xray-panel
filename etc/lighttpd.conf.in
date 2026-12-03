@@ -1,0 +1,76 @@
+# lighttpd.conf — отдельный экземпляр lighttpd только для xray-panel.
+#
+# Файл создаёт install.sh: правки вручную перезапишутся при переустановке.
+# Чтобы сменить адрес или порт, запустите install.sh с --host / --port.
+# Системный /opt/etc/lighttpd/lighttpd.conf этим экземпляром не используется.
+
+server.modules = (
+    "mod_auth",
+    "mod_authn_file",
+    "mod_setenv",
+    "mod_cgi",
+)
+
+# Только LAN-адрес роутера, никогда не 0.0.0.0.
+server.bind = "@PANEL_HOST@"
+server.port = @PANEL_PORT@
+server.document-root = "@SHARE_DIR@/www"
+server.pid-file = "@VAR_RUN@/xray-panel-httpd.pid"
+# Журнал ошибок — в оперативной памяти; журнал доступа выключен.
+server.errorlog = "@TMP_DIR@/xray-panel-httpd.log"
+server.upload-dirs = ( "@TMP_DIR@" )
+server.max-request-size = 64
+server.max-connections = 32
+server.tag = "xray-panel"
+server.feature-flags = ( "server.h2proto" => "disable", "server.h2c" => "disable" )
+
+index-file.names = ( "index.html" )
+static-file.exclude-extensions = ( ".lua", ".sh", ".conf", ".bak", "~" )
+
+mimetype.assign = (
+    ".html" => "text/html; charset=utf-8",
+    ".css" => "text/css; charset=utf-8",
+    ".js" => "text/javascript; charset=utf-8",
+    ".json" => "application/json; charset=utf-8",
+    ".webmanifest" => "application/manifest+json",
+    ".svg" => "image/svg+xml",
+    ".png" => "image/png",
+    "" => "application/octet-stream",
+)
+
+# HTTP Digest: пароль не передаётся по сети открытым текстом.
+auth.backend = "htdigest"
+auth.backend.htdigest.userfile = "@CONF_DIR@/htdigest"
+
+# Значки и манифест открыты без пароля: телефоны запрашивают их без
+# авторизации при добавлении панели на главный экран. Секретов в них нет.
+$HTTP["url"] !~ "^/(manifest\.webmanifest|icon\.svg|icon-(180|192|512)\.png|favicon\.ico)$" {
+    auth.require = ( "/" => (
+        "method" => "digest",
+        "realm" => "@PANEL_REALM@",
+        "require" => "valid-user",
+    ) )
+}
+
+setenv.set-response-header = (
+    "X-Content-Type-Options" => "nosniff",
+    "X-Frame-Options" => "DENY",
+    "Referrer-Policy" => "no-referrer",
+    "Content-Security-Policy" => "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Cache-Control" => "no-cache",
+)
+
+$HTTP["url"] =~ "^/cgi-bin/" {
+    cgi.assign = ( ".lua" => "@LUA_BIN@" )
+    setenv.add-environment = (
+        "XRAY_PANEL_CONF" => "@CONF_DIR@/panel.conf",
+        "PATH" => "/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    )
+    setenv.set-response-header = (
+        "X-Content-Type-Options" => "nosniff",
+        "X-Frame-Options" => "DENY",
+        "Referrer-Policy" => "no-referrer",
+        "Content-Security-Policy" => "default-src 'none'; frame-ancestors 'none'",
+        "Cache-Control" => "no-store",
+    )
+}

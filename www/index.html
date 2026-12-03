@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0e7490">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Xray">
+<title>Xray-панель</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+<script src="app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img src="icon.svg" alt="" width="28" height="28"><span>Xray-панель</span></div>
+  <span id="pill" class="pill">…</span>
+  <button id="theme" class="icon-btn" type="button" aria-label="Сменить тему" title="Тема: авто">◐</button>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Разделы">
+  <button type="button" role="tab" id="tabbtn-status" data-tab="status" aria-selected="true">Статус</button>
+  <button type="button" role="tab" id="tabbtn-config" data-tab="config" aria-selected="false">Конфиг</button>
+  <button type="button" role="tab" id="tabbtn-core" data-tab="core" aria-selected="false">Ядро</button>
+</nav>
+
+<main>
+  <!-- ============================ Статус ============================ -->
+  <section id="tab-status" class="tab" role="tabpanel" aria-labelledby="tabbtn-status">
+    <div id="warnings" class="stack"></div>
+    <div class="grid">
+      <article class="card">
+        <h2>Xray <span id="x-badge" class="badge"></span></h2>
+        <dl id="x-kv" class="kv"></dl>
+        <div class="actions">
+          <button type="button" id="btn-restart" class="btn" data-busy-lock>Перезапустить Xray</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>Туннель <span id="p-badge" class="badge"></span></h2>
+        <dl id="p-kv" class="kv"></dl>
+        <div id="tc-result" class="result" hidden></div>
+        <div class="actions">
+          <button type="button" id="btn-tunnel" class="btn primary">Проверить туннель</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>Сервер</h2>
+        <dl id="s-kv" class="kv"></dl>
+        <p id="s-backup" class="hint"></p>
+        <div class="actions">
+          <button type="button" id="btn-status-rollback" class="btn" data-busy-lock hidden>Вернуть предыдущий конфиг</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>Роутер</h2>
+        <div id="mem" class="stack"></div>
+        <dl id="r-kv" class="kv"></dl>
+      </article>
+
+      <article class="card wide">
+        <h2>Журнал Xray</h2>
+        <pre id="log" class="log" tabindex="0">…</pre>
+        <div class="actions">
+          <label class="check"><input type="checkbox" id="log-auto"> Обновлять автоматически</label>
+          <span class="spacer"></span>
+          <button type="button" id="btn-log-refresh" class="btn">Обновить</button>
+          <button type="button" id="btn-log-clear" class="btn">Очистить</button>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ============================ Конфиг ============================ -->
+  <section id="tab-config" class="tab" role="tabpanel" aria-labelledby="tabbtn-config" hidden>
+    <div class="segmented" role="group" aria-label="Способ задать конфиг">
+      <button type="button" data-mode="link" aria-pressed="true">По ссылке</button>
+      <button type="button" data-mode="json" aria-pressed="false">JSON</button>
+    </div>
+
+    <div id="mode-link" class="grid">
+      <article class="card">
+        <h2>Ссылка на сервер</h2>
+        <p class="hint">Вставьте ссылку <code>vless://…</code> от вашего сервера. Панель соберёт из неё конфиг Xray со всеми обязательными настройками для роутера.</p>
+        <label class="sr-only" for="link">Ссылка vless://</label>
+        <textarea id="link" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="vless://…"></textarea>
+        <div class="actions">
+          <button type="button" id="btn-parse" class="btn">Разобрать ссылку</button>
+        </div>
+        <div id="parsed" hidden>
+          <dl id="parsed-kv" class="kv"></dl>
+          <div id="parsed-warn" class="stack"></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>Фрагментация (finalmask)</h2>
+        <label class="check"><input type="checkbox" id="fm-enabled" checked> Дробить TLS ClientHello на части</label>
+        <div class="fields">
+          <label>Пакеты<input id="fm-packets" value="tlshello" spellcheck="false" autocomplete="off"></label>
+          <label>Длина частей<input id="fm-length" value="10-20" spellcheck="false" autocomplete="off" inputmode="numeric"></label>
+          <label>Задержка, мс<input id="fm-delay" placeholder="без задержки" spellcheck="false" autocomplete="off" inputmode="numeric"></label>
+        </div>
+        <p class="hint">Рекомендуется: <code>tlshello</code>, длина <code>10-20</code>. Помогает, когда провайдер блокирует соединение по имени сайта. Нужна версия ядра 26.3.27 или новее.</p>
+      </article>
+
+      <div id="replace-warn" class="notice warn wide" hidden></div>
+      <div class="actions wide">
+        <button type="button" id="btn-link-test" class="btn">Проверить</button>
+        <button type="button" id="btn-link-apply" class="btn primary" data-busy-lock>Применить</button>
+      </div>
+    </div>
+
+    <div id="mode-json" class="grid" hidden>
+      <article class="card wide">
+        <h2>config.json</h2>
+        <p class="hint">Полный конфиг Xray для тех, кто хочет править его руками. Перед применением панель проверит обязательные правила (вход SOCKS 127.0.0.1:1080 с UDP, блокировка локальных адресов, без geoip/geosite) и сам Xray.</p>
+        <label class="sr-only" for="json">Текст config.json</label>
+        <textarea id="json" class="code" rows="18" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+        <div class="actions">
+          <button type="button" id="btn-json-load" class="btn">Загрузить текущий</button>
+          <span class="spacer"></span>
+          <button type="button" id="btn-json-test" class="btn">Проверить</button>
+          <button type="button" id="btn-json-apply" class="btn primary" data-busy-lock>Применить</button>
+        </div>
+      </article>
+    </div>
+
+    <div id="cfg-result" class="stack"></div>
+
+    <article class="card">
+      <h2>Резервная копия конфига</h2>
+      <p id="cfg-backup" class="hint">…</p>
+      <div class="actions">
+        <button type="button" id="btn-cfg-rollback" class="btn" data-busy-lock>Вернуть предыдущий конфиг</button>
+      </div>
+    </article>
+  </section>
+
+  <!-- ============================= Ядро ============================= -->
+  <section id="tab-core" class="tab" role="tabpanel" aria-labelledby="tabbtn-core" hidden>
+    <div class="grid">
+      <article class="card">
+        <h2>Ядро xray-core</h2>
+        <dl id="core-kv" class="kv"></dl>
+        <div id="core-check" class="result" hidden></div>
+        <div class="actions">
+          <button type="button" id="btn-core-check" class="btn" data-busy-lock>Проверить обновления</button>
+          <button type="button" id="btn-core-upgrade" class="btn primary" data-busy-lock>Обновить ядро</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>Резервная копия ядра</h2>
+        <p id="core-backup" class="hint">…</p>
+        <div class="actions">
+          <button type="button" id="btn-core-rollback" class="btn" data-busy-lock>Вернуться к ней</button>
+          <button type="button" id="btn-core-delete" class="btn danger" data-busy-lock>Удалить копию</button>
+        </div>
+      </article>
+
+      <article class="card wide notice warn">
+        <h2>Важно: не обновляйте все пакеты разом</h2>
+        <p>Команда <code>opkg upgrade</code> без имени пакета перезапишет скрипт запуска <code>/opt/etc/init.d/S24xray</code> стандартной версией без лимитов памяти (GOMEMLIMIT/GOGC). На роутере со 128 МБ это грозит зависаниями. Ядро обновляйте этой кнопкой — панель обновит только пакет <code>xray-core</code>, сохранит копию старого ядра и сама откатится, если новое не заработает.</p>
+      </article>
+    </div>
+  </section>
+</main>
+
+<footer class="footer"><span id="footer-version"></span></footer>
+
+<!-- Ход фоновой операции -->
+<div id="sheet" class="overlay" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <h2 id="sheet-title">Операция</h2>
+    <ol id="sheet-steps" class="steps"></ol>
+    <p id="sheet-msg" class="sheet-msg"></p>
+    <details id="sheet-logbox">
+      <summary>Подробный журнал операции</summary>
+      <pre id="sheet-log" class="log"></pre>
+    </details>
+    <div class="actions">
+      <span id="sheet-hint" class="hint">Можно закрыть страницу — операция продолжится на роутере.</span>
+      <span class="spacer"></span>
+      <button type="button" id="sheet-close" class="btn primary" disabled>Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<!-- Подтверждение -->
+<div id="confirm" class="overlay" hidden>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" id="confirm-no" class="btn">Отмена</button>
+      <button type="button" id="confirm-yes" class="btn primary">Да</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p class="notice bad">Для работы панели нужен JavaScript.</p></noscript>
+</body>
+</html>

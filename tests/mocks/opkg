@@ -1,0 +1,77 @@
+#!/bin/sh
+# Мок opkg. Управление — файлами в @SB@/ctl:
+#   installed_version, available_version — версии пакета xray-core;
+#   opkg_update_fail, upgrade_fail, upgrade_lock — ошибки;
+#   new_broken — какой «поломкой» снабдить новое ядро (см. mocks/xray);
+#   clobber_init, clobber_config — пакет «затирает» S24xray / config.json;
+#   opkg_slow — задержка (с) в opkg update.
+CTL=@SB@/ctl
+XRAY_BIN=@SB@/opt/sbin/xray
+INIT=@SB@/opt/etc/init.d/S24xray
+CONFIG=@SB@/opt/etc/xray/config.json
+STATUS=@SB@/opt/lib/opkg/status
+
+echo "$*" >>"$CTL/opkg.calls"
+while [ $# -gt 0 ]; do
+    case $1 in
+        --tmp-dir) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+
+installed=$(cat "$CTL/installed_version" 2>/dev/null || echo 26.10.29-1)
+available=$(cat "$CTL/available_version" 2>/dev/null || echo "")
+[ "$available" = "$installed" ] && available=""
+
+case $cmd in
+    update)
+        [ -f "$CTL/opkg_slow" ] && sleep "$(cat "$CTL/opkg_slow")"
+        if [ -f "$CTL/opkg_update_fail" ]; then
+            echo "Failed to download the package list from http://bin.entware.net/mipselsf-k3.4/Packages.gz."
+            exit 1
+        fi
+        echo "Downloading http://bin.entware.net/mipselsf-k3.4/Packages.gz"
+        echo "Updated list of available packages in /opt/var/opkg-lists/entware"
+        ;;
+    list-installed)
+        echo "xray-core - $installed"
+        ;;
+    list-upgradable)
+        [ -n "$available" ] && echo "xray-core - $installed - $available"
+        ;;
+    upgrade)
+        if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then
+            echo "mock opkg: обновлять разрешено только xray-core, получено: $*"
+            exit 1
+        fi
+        if [ -f "$CTL/upgrade_lock" ]; then
+            echo "Could not lock /opt/tmp/opkg.lock: Resource temporarily unavailable."
+            exit 255
+        fi
+        if [ -f "$CTL/upgrade_fail" ]; then
+            echo " * opkg_download: Failed to download xray-core, wget returned 4."
+            exit 255
+        fi
+        [ -n "$available" ] || exit 0
+        new=${available%-*}
+        broken=$(cat "$CTL/new_broken" 2>/dev/null || echo none)
+        sed -e "s/^MOCK_VERSION=.*/MOCK_VERSION=$new/" -e "s/^MOCK_BROKEN=.*/MOCK_BROKEN=$broken/" \
+            "$XRAY_BIN" >"$XRAY_BIN.opkg" && chmod 755 "$XRAY_BIN.opkg" && mv -f "$XRAY_BIN.opkg" "$XRAY_BIN"
+        echo "$available" >"$CTL/installed_version"
+        sed "s/^Version: .*/Version: $available/" "$STATUS" >"$STATUS.opkg" && mv -f "$STATUS.opkg" "$STATUS"
+        if [ -f "$CTL/clobber_init" ]; then
+            grep -v 'GOMEMLIMIT\|GOGC' "$INIT" >"$INIT.opkg" && chmod 755 "$INIT.opkg" && mv -f "$INIT.opkg" "$INIT"
+        fi
+        [ -f "$CTL/clobber_config" ] && echo '{"clobbered": true}' >"$CONFIG"
+        echo "Upgrading xray-core on root from $installed to $available..."
+        echo "Configuring xray-core."
+        ;;
+    *)
+        echo "mock opkg: неизвестная команда $cmd"
+        exit 1
+        ;;
+esac
+exit 0

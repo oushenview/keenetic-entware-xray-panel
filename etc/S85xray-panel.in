@@ -1,0 +1,141 @@
+#!/bin/sh
+# S85xray-panel — автозапуск веб-панели keenetic-entware-xray-panel.
+#
+# Запускает отдельный экземпляр lighttpd (свой конфиг и PID-файл) и сторож
+# журнала Xray. rc.func здесь не используется: его pidof/killall задели бы
+# системный lighttpd. По той же причине веб-сервер запускается через жёсткую
+# ссылку xray-panel-httpd — так его процесс не путается с другими lighttpd.
+#
+# Использование: S85xray-panel start|stop|restart|status
+
+LIGHTTPD="@LIGHTTPD_BIN@"
+HTTPD_CONF="@CONF_DIR@/lighttpd.conf"
+HTTPD_LINK="@SHARE_DIR@/bin/xray-panel-httpd"
+HTTPD_PID="@VAR_RUN@/xray-panel-httpd.pid"
+GUARD="@SHARE_DIR@/bin/log-guard.sh"
+GUARD_PID="@VAR_RUN@/xray-panel-logguard.pid"
+SH_BIN="@SH_BIN@"
+XRAY_PANEL_CONF="@CONF_DIR@/panel.conf"
+export XRAY_PANEL_CONF
+
+PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+
+# Напечатать PID из файла $1, если процесс жив и среди его аргументов есть $2.
+pid_alive() {
+    [ -r "$1" ] || return 1
+    _pid=$(head -n 1 "$1" 2>/dev/null | tr -cd '0-9')
+    [ -n "$_pid" ] || return 1
+    [ -r "/proc/$_pid/cmdline" ] || return 1
+    tr '\000' '\n' <"/proc/$_pid/cmdline" 2>/dev/null | grep -qxF -- "$2" || return 1
+    echo "$_pid"
+}
+
+inode_of() {
+    if [ -e "$1" ]; then
+        # shellcheck disable=SC2012,SC2046
+        set -- $(ls -di "$1" 2>/dev/null)
+        echo "${1:-none}"
+    else
+        echo none
+    fi
+}
+
+# Путь для запуска веб-сервера: жёсткая ссылка на lighttpd под своим именем.
+httpd_bin() {
+    if [ -f "$LIGHTTPD" ] && [ ! -L "$LIGHTTPD" ]; then
+        if [ "$(inode_of "$LIGHTTPD")" = "$(inode_of "$HTTPD_LINK")" ]; then
+            echo "$HTTPD_LINK"
+            return 0
+        fi
+        rm -f "$HTTPD_LINK"
+        if ln "$LIGHTTPD" "$HTTPD_LINK" 2>/dev/null; then
+            echo "$HTTPD_LINK"
+            return 0
+        fi
+    fi
+    echo "$LIGHTTPD"
+}
+
+stop_one() {
+    if _p=$(pid_alive "$1" "$2"); then
+        kill "$_p" 2>/dev/null
+        _i=0
+        while [ "$_i" -lt 10 ] && kill -0 "$_p" 2>/dev/null; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        kill -0 "$_p" 2>/dev/null && kill -9 "$_p" 2>/dev/null
+    fi
+    rm -f "$1"
+}
+
+start() {
+    _rc=0
+    if _p=$(pid_alive "$HTTPD_PID" "$HTTPD_CONF"); then
+        echo "xray-panel: веб-сервер уже работает (PID $_p)"
+    else
+        rm -f "$HTTPD_PID"
+        _bin=$(httpd_bin)
+        if ! _err=$("$_bin" -tt -f "$HTTPD_CONF" 2>&1); then
+            echo "xray-panel: ошибка в $HTTPD_CONF:" >&2
+            echo "$_err" >&2
+            return 1
+        fi
+        "$_bin" -f "$HTTPD_CONF" </dev/null >/dev/null 2>&1
+        _i=0
+        while [ "$_i" -lt 10 ]; do
+            pid_alive "$HTTPD_PID" "$HTTPD_CONF" >/dev/null && break
+            sleep 1
+            _i=$((_i + 1))
+        done
+        if _p=$(pid_alive "$HTTPD_PID" "$HTTPD_CONF"); then
+            echo "xray-panel: веб-сервер запущен (PID $_p)"
+        else
+            echo "xray-panel: веб-сервер не запустился, подробности: @TMP_DIR@/xray-panel-httpd.log" >&2
+            _rc=1
+        fi
+    fi
+    if ! pid_alive "$GUARD_PID" "$GUARD" >/dev/null; then
+        "$SH_BIN" "$GUARD" </dev/null >/dev/null 2>&1 &
+        echo "$!" >"$GUARD_PID"
+    fi
+    return "$_rc"
+}
+
+stop() {
+    stop_one "$HTTPD_PID" "$HTTPD_CONF"
+    stop_one "$GUARD_PID" "$GUARD"
+    echo "xray-panel: остановлена"
+}
+
+status() {
+    if _p=$(pid_alive "$HTTPD_PID" "$HTTPD_CONF"); then
+        echo "xray-panel: веб-сервер работает (PID $_p)"
+        _rc=0
+    else
+        echo "xray-panel: веб-сервер остановлен"
+        _rc=1
+    fi
+    if _p=$(pid_alive "$GUARD_PID" "$GUARD"); then
+        echo "xray-panel: сторож журнала работает (PID $_p)"
+    else
+        echo "xray-panel: сторож журнала остановлен"
+    fi
+    return "$_rc"
+}
+
+case ${1:-} in
+    start) start ;;
+    stop | kill) stop ;;
+    restart | reconfigure)
+        stop
+        start
+        ;;
+    status | check) status ;;
+    *)
+        echo "Использование: $0 start|stop|restart|status" >&2
+        exit 1
+        ;;
+esac

@@ -1,0 +1,50 @@
+#!/bin/sh
+# Мок /opt/etc/init.d/S24xray: PID-файл и запуск с -confdir, как у пользователя.
+export GOMEMLIMIT="24MiB"
+export GOGC="25"
+XRAY=@SB@/opt/sbin/xray
+PIDFILE=@SB@/var/run/opt-xray.pid
+CONFDIR=@SB@/opt/etc/xray
+LOG=@SB@/tmp/opt-xray.log
+
+running() {
+    [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+start() {
+    if running; then
+        echo " Starting Xray...              already running."
+        return 0
+    fi
+    "$XRAY" run -confdir "$CONFDIR" >>"$LOG" 2>&1 &
+    echo $! >"$PIDFILE"
+    sleep 0.3
+    echo " Starting Xray...              done."
+}
+
+stop() {
+    if [ -f "$PIDFILE" ]; then
+        pid=$(cat "$PIDFILE")
+        kill "$pid" 2>/dev/null
+        i=0
+        while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+        rm -f "$PIDFILE"
+    fi
+    echo " Shutting down Xray...         done."
+}
+
+case ${1:-} in
+    start) start ;;
+    stop) stop ;;
+    restart)
+        stop
+        start
+        ;;
+    *)
+        echo "Usage: $0 start|stop|restart"
+        exit 1
+        ;;
+esac

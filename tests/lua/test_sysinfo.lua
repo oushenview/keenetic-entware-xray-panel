@@ -1,0 +1,82 @@
+local T = dofile((arg[0]:match("^(.*)/[^/]+$") or ".") .. "/t.lua")
+local sysinfo = require("sysinfo")
+
+local function fake_proc()
+  local d = T.tmpdir()
+  T.write(d .. "/meminfo", "MemTotal:         124000 kB\nMemFree:           8000 kB\nMemAvailable:      36000 kB\n"
+    .. "Buffers:            1000 kB\nCached:            9000 kB\nSwapTotal:       1048572 kB\nSwapFree:        1000000 kB\n")
+  T.write(d .. "/uptime", "5000.50 9000.00\n")
+  T.write(d .. "/net/tcp",
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    .. "   0: 0101A8C0:1F98 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 111 1\n"
+    .. "   1: 0100007F:0438 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 222 1\n"
+    .. "   2: 0100007F:0438 0100007F:9C40 01 00000000:00000000 00:00000000 00000000     0        0 333 1\n")
+  T.write(d .. "/net/udp",
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n"
+    .. "  10: 0100007F:0438 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 444 2 0 0\n")
+  -- 100: проверка конфига (не демон), 200: демон
+  T.write(d .. "/100/comm", "xray\n")
+  T.write(d .. "/100/cmdline", "/opt/sbin/xray\0run\0-test\0-c\0/tmp/x.json\0")
+  T.write(d .. "/200/comm", "xray\n")
+  T.write(d .. "/200/cmdline", "/opt/sbin/xray\0run\0-confdir\0/opt/etc/xray\0")
+  T.write(d .. "/200/status", "Name:\txray\nState:\tS (sleeping)\nVmHWM:\t   41000 kB\nVmRSS:\t   30500 kB\n")
+  -- starttime (поле 22) = 400000 тиков = 4000 с после загрузки
+  T.write(d .. "/200/stat", "200 (xray) S 1 200 200 0 -1 4194560 100 0 0 0 10 5 0 0 20 0 9 0 400000 99999 7000")
+  T.write(d .. "/300/comm", "sh\n")
+  T.write(d .. "/300/cmdline", "sh\0-c\0xray\0")
+  return d
+end
+
+T.test("hex_ipv4", function()
+  T.eq(sysinfo.hex_ipv4("127.0.0.1"), "0100007F")
+  T.eq(sysinfo.hex_ipv4("192.168.1.1"), "0101A8C0")
+  T.eq(sysinfo.hex_ipv4("bad"), nil)
+end)
+
+T.test("memory", function()
+  local d = fake_proc()
+  T.eq(sysinfo.memory(d), { ram_total_kb = 124000, ram_available_kb = 36000, swap_total_kb = 1048572, swap_used_kb = 48572 })
+  T.write(d .. "/meminfo", "MemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 10 kB\nCached: 20 kB\n")
+  T.eq(sysinfo.memory(d).ram_available_kb, 130, "старое ядро без MemAvailable")
+end)
+
+T.test("listening: LISTEN в tcp и сокет в udp", function()
+  local d = fake_proc()
+  local tcp, udp = sysinfo.listening(d, "127.0.0.1", 1080)
+  T.eq(tcp, true)
+  T.eq(udp, true)
+  tcp, udp = sysinfo.listening(d, "127.0.0.1", 1081)
+  T.eq(tcp, false)
+  T.eq(udp, false)
+  T.write(d .. "/net/tcp", "header\n   2: 0100007F:0438 0100007F:9C40 01 00000000:00000000 00:00000000 00000000 0 0 333 1\n")
+  T.eq((sysinfo.listening(d, "127.0.0.1", 1080)), false, "ESTABLISHED — не LISTEN")
+end)
+
+T.test("find_xray_pid пропускает xray run -test", function()
+  local d = fake_proc()
+  T.eq(sysinfo.find_xray_pid(d, d .. "/nope.pid"), 200)
+  T.write(d .. "/x.pid", "100\n")
+  T.eq(sysinfo.find_xray_pid(d, d .. "/x.pid"), 200, "PID-файл указывает на проверку конфига")
+  T.write(d .. "/x.pid", "200")
+  T.eq(sysinfo.find_xray_pid(d, d .. "/x.pid"), 200)
+  T.ok(sysinfo.is_xray_daemon(d, 200))
+  T.no(sysinfo.is_xray_daemon(d, 100))
+  T.no(sysinfo.is_xray_daemon(d, 300))
+end)
+
+T.test("status и uptime процесса", function()
+  local d = fake_proc()
+  local st = sysinfo.parse_status(T.read(d .. "/200/status"))
+  T.eq(st.vmrss_kb, 30500)
+  T.eq(st.vmhwm_kb, 41000)
+  T.eq(sysinfo.process_uptime(d, 200), 1000)
+  T.eq(sysinfo.parse_stat("12 (my proc) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777").comm, "my proc")
+end)
+
+T.test("нет xray", function()
+  local d = T.tmpdir()
+  T.eq(sysinfo.find_xray_pid(d, nil), nil)
+  T.eq(sysinfo.memory(d), nil)
+end)
+
+T.done()

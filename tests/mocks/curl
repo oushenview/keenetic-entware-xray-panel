@@ -1,0 +1,33 @@
+#!/bin/sh
+# Мок curl для проверки туннеля. Коды выхода задаются файлами
+# @SB@/ctl/curl_iface_rc и @SB@/ctl/curl_socks_rc (по умолчанию 0).
+CTL=@SB@/ctl
+mode=direct
+out=""
+fmt=""
+url=""
+while [ $# -gt 0 ]; do
+    case $1 in
+        --interface) mode=iface; shift ;;
+        --socks5-hostname) mode=socks; shift ;;
+        -o) out=$2; shift ;;
+        -w) fmt=$2; shift ;;
+        --max-time) shift ;;
+        -*) ;;
+        *) url=$1 ;;
+    esac
+    shift
+done
+echo "$mode $url" >>"$CTL/curl.calls"
+rc=$(cat "$CTL/curl_${mode}_rc" 2>/dev/null || echo 0)
+if [ "$rc" != 0 ]; then
+    echo "curl: ($rc) mock failure" >&2
+    exit "$rc"
+fi
+if [ -z "$out" ]; then
+    case $url in
+        *ipify*) printf '203.0.113.7' ;;
+    esac
+fi
+[ -n "$fmt" ] && printf '204 0.142'
+exit 0

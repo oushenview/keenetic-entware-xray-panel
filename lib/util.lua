@@ -1,0 +1,159 @@
+-- util.lua — файловые операции и запуск внешних команд.
+--
+-- ПРАВИЛО БЕЗОПАСНОСТИ: только этот модуль вызывает os.execute / io.popen.
+-- Команда всегда собирается из списка аргументов, каждый из которых
+-- экранируется для sh. Пользовательский ввод сюда не передаётся вообще:
+-- данные для воркеров идут через staging-файлы в /tmp (chmod 600).
+-- Тест tests/lua/test_security.lua проверяет, что os.execute/io.popen
+-- не встречаются в других модулях.
+
+local M = {}
+
+--- Экранировать строку для POSIX sh (одинарные кавычки).
+function M.shquote(s)
+  s = tostring(s)
+  return "'" .. s:gsub("'", "'\\''") .. "'"
+end
+
+--- Собрать командную строку из списка аргументов.
+function M.cmdline(argv)
+  local parts = {}
+  for i, a in ipairs(argv) do parts[i] = M.shquote(a) end
+  return table.concat(parts, " ")
+end
+
+--- Запустить команду и прочитать её stdout.
+--- opts.stderr = true — добавить stderr к выводу.
+--- Возвращает: вывод, успех (bool), код выхода.
+function M.capture(argv, opts)
+  opts = opts or {}
+  local cmd = M.cmdline(argv) .. " </dev/null"
+  cmd = cmd .. (opts.stderr and " 2>&1" or " 2>/dev/null")
+  local f = io.popen(cmd, "r")
+  if not f then return "", false, -1 end
+  local out = f:read("a") or ""
+  local ok, _, code = f:close()
+  return out, ok == true, code
+end
+
+--- Запустить команду, дождаться завершения; вывод отбрасывается.
+function M.run(argv)
+  local ok, _, code = os.execute(M.cmdline(argv) .. " </dev/null >/dev/null 2>&1")
+  return ok == true, code
+end
+
+function M.exists(path)
+  local f = io.open(path, "rb")
+  if f then
+    f:close()
+    return true
+  end
+  return false
+end
+
+--- Прочитать файл целиком (или не более max байт).
+function M.read_file(path, max)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local data = f:read(max or "a")
+  f:close()
+  return data
+end
+
+--- Размер файла в байтах без чтения содержимого.
+function M.file_size(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local size = f:seek("end")
+  f:close()
+  return size
+end
+
+--- Записать файл атомарно: временный файл рядом + rename.
+--- Права определяются umask (сервис панели запускается с umask 077).
+function M.write_file_atomic(path, data)
+  local tmp = path .. ".tmp" .. tostring(math.random(100000, 999999))
+  local f, err = io.open(tmp, "wb")
+  if not f then return nil, err end
+  local ok, werr = f:write(data)
+  f:close()
+  if not ok then
+    os.remove(tmp)
+    return nil, werr
+  end
+  local rok, rerr = os.rename(tmp, path)
+  if not rok then
+    os.remove(tmp)
+    return nil, rerr
+  end
+  return true
+end
+
+--- Время изменения файла (unix time) через `date -r` (есть в BusyBox).
+function M.mtime(path)
+  if not M.exists(path) then return nil end
+  local out = M.capture({ "date", "-r", path, "+%s" })
+  return tonumber((out:gsub("%s+", "")))
+end
+
+--- Список имён в каталоге (без скрытых). Lua не умеет читать каталоги.
+function M.list_dir(path)
+  local out, ok = M.capture({ "ls", "-1", path })
+  if not ok then return {} end
+  local names = {}
+  for line in out:gmatch("[^\n]+") do names[#names + 1] = line end
+  return names
+end
+
+--- Последние n строк файла; читается не более max_bytes с конца.
+function M.tail_lines(path, n, max_bytes)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  max_bytes = max_bytes or 65536
+  local size = f:seek("end")
+  local start = size > max_bytes and (size - max_bytes) or 0
+  f:seek("set", start)
+  local data = f:read("a") or ""
+  f:close()
+  data = data:gsub("\0", "")
+  local lines = {}
+  for line in (data .. "\n"):gmatch("(.-)\r?\n") do lines[#lines + 1] = line end
+  if data:sub(-1) == "\n" or data == "" then table.remove(lines) end
+  if start > 0 and #lines > 0 then table.remove(lines, 1) end
+  local from = #lines - n + 1
+  if from < 1 then from = 1 end
+  local out = {}
+  for i = from, #lines do out[#out + 1] = lines[i] end
+  return out, size
+end
+
+--- Обрезать пробелы по краям.
+function M.trim(s)
+  return (tostring(s):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+--- Случайный идентификатор задачи: только [a-z0-9-].
+function M.new_id()
+  local rnd
+  local f = io.open("/dev/urandom", "rb")
+  if f then
+    local b = f:read(4)
+    f:close()
+    if b and #b == 4 then
+      rnd = string.format("%02x%02x%02x%02x", b:byte(1, 4))
+    end
+  end
+  rnd = rnd or string.format("%08x", math.random(0, 0x7fffffff))
+  return string.format("j%d-%s", os.time(), rnd)
+end
+
+--- Каталог и имя файла.
+function M.dirname(path)
+  return path:match("^(.*)/[^/]*$") or "."
+end
+
+function M.basename(path)
+  return path:match("([^/]*)$")
+end
+
+return M

@@ -1,0 +1,21 @@
+# Local secrets & runtime files
+htdigest
+*.bak
+*.log
+*.pid
+panel.local.conf
+config.local.json
+.env
+.env.*
+
+# Test artifacts (tests/.cache — скачанный для тестов Xray)
+tmp/
+.tmp/
+*.tmp
+tests/.cache/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+*.swp
+*~
