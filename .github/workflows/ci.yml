@@ -1,0 +1,33 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            lua5.4 shellcheck busybox dash lighttpd unzip curl
+          # Системный lighttpd после установки сразу стартует на порту 80 — он не нужен.
+          sudo systemctl stop lighttpd || true
+          sudo systemctl disable lighttpd || true
+
+      - name: Cache Xray for tests
+        uses: actions/cache@v4
+        with:
+          path: tests/.cache
+          key: xray-${{ hashFiles('tests/tools/fetch-xray.sh') }}
+
+      - name: Run all checks
+        run: sh tests/run_all.sh
