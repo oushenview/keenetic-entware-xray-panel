@@ -115,6 +115,7 @@ setup_sandbox() {
     printf '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n' >"$SB/proc/net/udp"
 
     install_mock xray "$SB/opt/sbin/xray"
+    install_mock xray "$SB/ctl/xray.pkg"
     install_mock S24xray "$SB/opt/etc/init.d/S24xray"
     install_mock opkg "$SB/opt/bin/opkg"
     install_mock ndmc "$SB/bin/ndmc"

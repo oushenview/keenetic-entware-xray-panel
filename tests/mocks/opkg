@@ -4,7 +4,10 @@
 #   opkg_update_fail, upgrade_fail, upgrade_lock — ошибки;
 #   new_broken — какой «поломкой» снабдить новое ядро (см. mocks/xray);
 #   clobber_init, clobber_config — пакет «затирает» S24xray / config.json;
-#   opkg_slow — задержка (с) в opkg update.
+#   opkg_slow — задержка (с) в opkg update;
+#   install_fail — opkg install не может скачать пакет.
+# Пакет «установлен», если он записан в файле status (как у настоящего opkg).
+# opkg install берёт ядро из @SB@/ctl/xray.pkg (чистая копия мока xray).
 CTL=@SB@/ctl
 XRAY_BIN=@SB@/opt/sbin/xray
 INIT=@SB@/opt/etc/init.d/S24xray
@@ -25,6 +28,9 @@ cmd=${1:-}
 installed=$(cat "$CTL/installed_version" 2>/dev/null || echo 26.10.29-1)
 available=$(cat "$CTL/available_version" 2>/dev/null || echo "")
 [ "$available" = "$installed" ] && available=""
+is_installed() {
+    grep -qx 'Package: xray-core' "$STATUS" 2>/dev/null
+}
 
 case $cmd in
     update)
@@ -37,10 +43,49 @@ case $cmd in
         echo "Updated list of available packages in /opt/var/opkg-lists/entware"
         ;;
     list-installed)
-        echo "xray-core - $installed"
+        is_installed && echo "xray-core - $installed"
         ;;
     list-upgradable)
-        [ -n "$available" ] && echo "xray-core - $installed - $available"
+        is_installed && [ -n "$available" ] && echo "xray-core - $installed - $available"
+        ;;
+    list)
+        echo "xray-core - ${available:-$installed} - A unified platform for anti-censorship."
+        ;;
+    install)
+        if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then
+            echo "mock opkg: устанавливать разрешено только xray-core, получено: $*"
+            exit 1
+        fi
+        if [ -f "$CTL/upgrade_lock" ]; then
+            echo "Could not lock /opt/tmp/opkg.lock: Resource temporarily unavailable."
+            exit 255
+        fi
+        if [ -f "$CTL/install_fail" ]; then
+            echo " * opkg_download: Failed to download xray-core, wget returned 4."
+            exit 255
+        fi
+        if is_installed; then
+            echo "Package xray-core ($installed) installed in root is up to date."
+            exit 0
+        fi
+        new=${available:-$installed}
+        broken=$(cat "$CTL/new_broken" 2>/dev/null || echo none)
+        sed -e "s/^MOCK_VERSION=.*/MOCK_VERSION=${new%-*}/" -e "s/^MOCK_BROKEN=.*/MOCK_BROKEN=$broken/" \
+            "$CTL/xray.pkg" >"$XRAY_BIN" && chmod 755 "$XRAY_BIN"
+        echo "$new" >"$CTL/installed_version"
+        printf 'Package: xray-core\nVersion: %s\nStatus: install user installed\nArchitecture: mipsel-3.4\n\n' "$new" >>"$STATUS"
+        echo "Installing xray-core ($new) to root..."
+        echo "Configuring xray-core."
+        ;;
+    remove)
+        if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then
+            echo "mock opkg: удалять разрешено только xray-core, получено: $*"
+            exit 1
+        fi
+        rm -f "$XRAY_BIN"
+        # В песочнице в status только xray-core.
+        : >"$STATUS"
+        echo "Removing package xray-core from root..."
         ;;
     upgrade)
         if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then

@@ -1,0 +1,89 @@
+#!/bin/sh
+# S24xray — автозапуск Xray (пакет xray-core из Entware).
+#
+# Создан панелью keenetic-entware-xray-panel: в пакете xray-core своего
+# скрипта запуска нет. Лимиты памяти Go нужны роутеру со 128 МБ — без них
+# Xray со временем может занять почти всю память.
+#
+# Xray читает все *.json из каталога конфигов (-confdir). Журнал пишется в /tmp
+# (оперативная память, флешка не изнашивается), PID — в /var/run.
+#
+# Использование: S24xray start|stop|restart|status
+
+export GOMEMLIMIT="@XRAY_GOMEMLIMIT@"
+export GOGC="@XRAY_GOGC@"
+XRAY="@XRAY_BIN@"
+CONFDIR="@XRAY_CONFDIR@"
+PIDFILE="@XRAY_PIDFILE@"
+LOG="@XRAY_LOG@"
+PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+
+# PID нашего Xray: из PID-файла, если процесс жив и запущен из $XRAY.
+xray_pid() {
+    [ -r "$PIDFILE" ] || return 1
+    _pid=$(head -n 1 "$PIDFILE" 2>/dev/null | tr -cd '0-9')
+    case $_pid in '') return 1 ;; esac
+    [ -r "/proc/$_pid/cmdline" ] || return 1
+    tr '\000' '\n' <"/proc/$_pid/cmdline" 2>/dev/null | grep -qxF -- "$XRAY" || return 1
+    echo "$_pid"
+}
+
+start() {
+    if _pid=$(xray_pid); then
+        echo "Xray уже работает (PID $_pid)"
+        return 0
+    fi
+    if [ ! -x "$XRAY" ]; then
+        echo "Xray не запущен: нет файла $XRAY (пакет xray-core)" >&2
+        return 1
+    fi
+    "$XRAY" run -confdir "$CONFDIR" </dev/null >>"$LOG" 2>&1 &
+    echo "$!" >"$PIDFILE"
+    sleep 1
+    if _pid=$(xray_pid); then
+        echo "Xray запущен (PID $_pid)"
+        return 0
+    fi
+    rm -f "$PIDFILE"
+    echo "Xray не запустился — подробности в $LOG" >&2
+    return 1
+}
+
+stop() {
+    if _pid=$(xray_pid); then
+        kill "$_pid" 2>/dev/null
+        _i=0
+        while [ "$_i" -lt 10 ] && kill -0 "$_pid" 2>/dev/null; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        kill -0 "$_pid" 2>/dev/null && kill -9 "$_pid" 2>/dev/null
+        echo "Xray остановлен"
+    else
+        echo "Xray не запущен"
+    fi
+    rm -f "$PIDFILE"
+}
+
+case ${1:-} in
+    start) start ;;
+    stop | kill) stop ;;
+    restart)
+        stop
+        start
+        ;;
+    status | check)
+        if _pid=$(xray_pid); then
+            echo "Xray работает (PID $_pid)"
+        else
+            echo "Xray остановлен"
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Использование: $0 start|stop|restart|status" >&2
+        exit 1
+        ;;
+esac

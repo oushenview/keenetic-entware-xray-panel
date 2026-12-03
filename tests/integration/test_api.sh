@@ -525,6 +525,144 @@ expect_status 404
 mv "$SB/config.moved" "$SB/opt/etc/xray/config.json"
 
 ###########################################################################
+section "Ядро: установка с нуля (нет ни xray-core, ни S24xray)"
+xray_stop
+cp "$SB/opt/etc/init.d/S24xray" "$SB/S24xray.mock"
+rm -f "$SB/opt/sbin/xray" "$SB/opt/sbin/xray.bak" "$SB/opt/etc/init.d/S24xray"
+: >"$SB/opt/lib/opkg/status"
+cgi GET /status
+assert_contains "$(jget data.warnings)" "Ядро Xray не установлено" "статус: ядра нет"
+assert_contains "$(jget data.warnings)" "Нет скрипта автозапуска" "статус: нет S24xray"
+cgi GET /core
+expect_json data.binary_exists false
+expect_json data.init_exists false
+cgi POST /core/check '{}'
+wait_job
+assert_contains "$(jget data.job.message)" "Ядро Xray не установлено" "проверка обновлений: «ядра нет», а не «последняя версия»"
+cgi GET /core
+expect_json data.last_check.missing true
+expect_json data.last_check.available "$(cat "$SB/ctl/installed_version")" "версия, которую можно установить"
+cgi POST /core/upgrade '{}'
+wait_job
+assert_eq "$JOB_STATUS" failed "обновлять нечего — ядра нет"
+assert_contains "$(jget data.job.message)" "Установить ядро" "подсказка про установку"
+
+: >"$SB/ctl/opkg.calls"
+cgi POST /core/install '{}'
+expect_status 200
+wait_job
+assert_eq "$JOB_STATUS" ok "ядро установлено"
+[ "$JOB_STATUS" = ok ] || say "$(jget data.job.log)"
+assert_eq "$(jget data.job.steps)" '["prepare","install","check","init","test","restart","verify"]' "все шаги установки"
+check "xray-core установлен" test -x "$SB/opt/sbin/xray"
+assert_contains "$(cat "$SB/ctl/opkg.calls")" "--tmp-dir $SB/opt/tmp install xray-core" "только пакет xray-core, временные файлы — на /opt"
+check "S24xray создан и исполняемый" test -x "$SB/opt/etc/init.d/S24xray"
+assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" 'GOMEMLIMIT="24MiB"' "S24xray: лимит памяти"
+assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" 'GOGC="25"' "S24xray: GOGC"
+assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" "run -confdir" "S24xray: Xray читает каталог конфигов"
+check "в S24xray подставлены все значения" sh -c "! grep -q '@[A-Z_]*@' '$SB/opt/etc/init.d/S24xray'"
+check "S24xray разбирается проверяемой оболочкой" "$SH_UNDER_TEST" -n "$SB/opt/etc/init.d/S24xray"
+check "PID-файл записан" test -s "$SB/var/run/opt-xray.pid"
+cgi GET /status
+expect_json data.xray.running true "Xray запущен новым S24xray"
+expect_json data.xray.listen_tcp true
+assert_not_contains "$(jget data.warnings)" "не установлено" "предупреждение о ядре ушло"
+assert_not_contains "$(jget data.warnings)" "автозапуска" "предупреждение о S24xray ушло"
+
+section "Ядро: всё уже установлено — делать нечего"
+: >"$SB/ctl/opkg.calls"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" ok
+assert_contains "$(jget data.job.message)" "уже установлены" "сообщение"
+assert_eq "$(cat "$SB/ctl/opkg.calls")" "" "opkg не вызывался"
+
+section "Ядро есть, S24xray нет: создаётся только скрипт"
+"$SB/opt/etc/init.d/S24xray" stop >/dev/null 2>&1
+rm -f "$SB/opt/etc/init.d/S24xray"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" ok "скрипт создан, Xray запущен"
+assert_contains "$(jget data.job.message)" "Скрипт автозапуска создан" "сообщение"
+assert_eq "$(cat "$SB/ctl/opkg.calls")" "" "opkg не вызывался"
+check "Xray работает" test -n "$(xray_pid)" -a -d "$SB/proc/$(xray_pid)"
+
+section "Ядро: Xray запущен, а скрипта нет — S24xray не создаётся"
+mv "$SB/opt/etc/init.d/S24xray" "$SB/S24xray.gen"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" failed "отказ"
+assert_contains "$(jget data.job.message)" "уже работает" "причина: Xray уже запущен"
+check "S24xray не создан" test ! -e "$SB/opt/etc/init.d/S24xray"
+"$SH_UNDER_TEST" "$SB/S24xray.gen" stop >/dev/null 2>&1
+
+section "Ядро: Xray запускает другой скрипт — S24xray не создаётся"
+cp "$SB/S24xray.gen" "$SB/opt/etc/init.d/S99xray"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" failed "отказ"
+assert_contains "$(jget data.job.message)" "S99xray" "называет мешающий скрипт"
+check "S24xray не создан" test ! -e "$SB/opt/etc/init.d/S24xray"
+chmod a-x "$SB/opt/etc/init.d/S99xray"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" ok "выключенный (неисполняемый) скрипт не мешает"
+"$SB/opt/etc/init.d/S24xray" stop >/dev/null 2>&1
+rm -f "$SB/opt/etc/init.d/S99xray"
+
+section "Ядро: opkg не скачал пакет — ничего не меняется"
+rm -f "$SB/opt/sbin/xray"
+: >"$SB/opt/lib/opkg/status"
+touch "$SB/ctl/install_fail"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" failed
+expect_json data.job.step install
+check "ядро не появилось" test ! -e "$SB/opt/sbin/xray"
+rm -f "$SB/ctl/install_fail"
+
+section "Ядро: установленное ядро не запускается — пакет удаляется"
+echo version >"$SB/ctl/new_broken"
+: >"$SB/ctl/opkg.calls"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" rolled_back "откат: пакет удалён"
+expect_json data.job.failed_step check
+assert_contains "$(cat "$SB/ctl/opkg.calls")" "remove xray-core" "opkg remove xray-core"
+check "ядра нет, как и до установки" test ! -e "$SB/opt/sbin/xray"
+check "в базе opkg пакета нет" sh -c "! grep -q xray-core '$SB/opt/lib/opkg/status'"
+rm -f "$SB/ctl/new_broken"
+
+section "Чистый роутер: ни конфига, ни каталога /opt/etc/xray"
+mv "$SB/opt/etc/xray" "$SB/xray.moved"
+cgi POST /core/install '{}'
+wait_job
+assert_eq "$JOB_STATUS" ok "ядро установлено"
+assert_eq "$(jget data.job.steps)" '["prepare","install","check"]' "без шагов запуска"
+assert_contains "$(jget data.job.message)" "вставить ссылку" "подсказка: вставить ссылку vless://"
+check "Xray не запущен" test -z "$(xray_pid)"
+check "каталог конфигов создан" test -d "$SB/opt/etc/xray"
+
+section "Чистый роутер: первая ссылка создаёт конфиг и запускает Xray"
+rmdir "$SB/opt/etc/xray"
+cgi POST /config/apply "$(body mode=link link="$LINK_NEW")"
+expect_status 200
+wait_job
+assert_eq "$JOB_STATUS" ok "конфиг применён"
+[ "$JOB_STATUS" = ok ] || say "$(jget data.job.log)"
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" new.example.net "config.json создан"
+assert_eq "$(file_mode "$SB/opt/etc/xray/config.json")" "-rw-------" "config.json: права 600"
+check "резервной копии нет — сохранять было нечего" test ! -e "$SB/opt/etc/xray/config.json.bak"
+cgi GET /status
+expect_json data.xray.running true "Xray работает"
+expect_json data.xray.listen_tcp true
+"$SB/opt/etc/init.d/S24xray" stop >/dev/null 2>&1
+rm -rf "$SB/opt/etc/xray"
+mv "$SB/xray.moved" "$SB/opt/etc/xray"
+cp "$SB/S24xray.mock" "$SB/opt/etc/init.d/S24xray"
+xray_start
+
+###########################################################################
 section "Секреты не утекают"
 check "в журнале задач нет UUID" sh -c "! grep -q '$UUID_TEST' '$SB/tmp/xray-panel-job.log'"
 check "в журнале задач нет ключа" sh -c "! grep -q '$PBK_TEST' '$SB/tmp/xray-panel-job.log'"

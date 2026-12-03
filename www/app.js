@@ -33,6 +33,7 @@
     'core-upgrade': 'Обновление ядра Xray',
     'core-rollback': 'Возврат к резервному ядру',
     'core-delete-backup': 'Удаление резервной копии ядра',
+    'core-install': 'Установка ядра Xray',
   };
   const STEP_LABELS = {
     test: 'Проверка конфига (xray run -test)',
@@ -47,6 +48,7 @@
     install: 'Установка пакета xray-core',
     check: 'Проверка нового ядра',
     delete: 'Удаление файла',
+    init: 'Создание скрипта автозапуска S24xray',
   };
   const FINAL_TITLES = {
     ok: 'Готово',
@@ -61,6 +63,12 @@
     if (step === 'swap') return kind === 'core-rollback' ? 'Замена ядра на резервное' : 'Замена конфига на предыдущий';
     if (step === 'check' && kind === 'core-rollback') return 'Проверка резервного ядра';
     if (step === 'test' && kind === 'rollback-config') return 'Проверка предыдущего конфига';
+    if (kind === 'core-install') {
+      if (step === 'prepare') return 'Проверка, что уже установлено';
+      if (step === 'check') return 'Проверка ядра (xray version)';
+      if (step === 'test') return 'Проверка текущего конфига';
+      if (step === 'restart') return 'Запуск Xray';
+    }
     return STEP_LABELS[step] || step;
   }
 
@@ -337,7 +345,7 @@
     // Xray
     if (x.running) setBadge($('x-badge'), x.listen_tcp ? 'ok' : 'warn', x.listen_tcp ? 'работает' : 'порт не слушается');
     else setBadge($('x-badge'), 'bad', 'остановлен');
-    let version = x.version || (x.binary_exists ? 'не определена' : 'бинарник не найден');
+    let version = x.version || (x.binary_exists ? 'не определена' : 'ядро не установлено');
     if (x.version && !x.finalmask_supported) version += ' (без finalmask)';
     setKV($('x-kv'), [
       ['Версия', version],
@@ -787,17 +795,38 @@
     try {
       const d = await api('GET', '/core');
       S.core = d;
+      const needBin = !d.binary_exists;
+      const needInit = !d.init_exists;
+      $('core-install-card').hidden = !(needBin || needInit);
+      if (needBin) {
+        $('core-install-title').textContent = 'Ядро Xray не установлено';
+        $('core-install-text').textContent = 'Панель установит пакет xray-core из Entware'
+          + (needInit ? ' и создаст скрипт автозапуска S24xray с лимитами памяти для роутера со 128 МБ' : '')
+          + '. Нужен интернет на самом роутере. После установки вставьте ссылку vless:// на вкладке «Конфиг».';
+        $('btn-core-install').textContent = 'Установить ядро';
+      } else if (needInit) {
+        $('core-install-title').textContent = 'Нет скрипта автозапуска Xray';
+        $('core-install-text').textContent = `Без ${d.init} Xray не запустится после перезагрузки роутера. `
+          + 'Панель создаст его с лимитами памяти для роутера со 128 МБ.';
+        $('btn-core-install').textContent = 'Создать скрипт автозапуска';
+      }
+      $('btn-core-upgrade').hidden = needBin;
       setKV($('core-kv'), [
-        ['Установлено', d.version || 'не определено'],
+        ['Установлено', d.version || (needBin ? 'ядра нет' : 'не определено')],
         ['По данным opkg', d.opkg_version || 'нет данных'],
         d.mismatch && ['Внимание', 'версия файла и запись opkg различаются (после отката ядра это нормально)', 'warn-text'],
-        ['Фрагментация', d.finalmask_supported ? 'поддерживается' : `нужна версия ${d.finalmask_min} или новее`,
+        !needBin && ['Фрагментация', d.finalmask_supported ? 'поддерживается' : `нужна версия ${d.finalmask_min} или новее`,
           d.finalmask_supported ? 'ok' : 'warn-text'],
       ]);
       const box = $('core-check');
       const lc = d.last_check;
       clear(box);
-      if (lc) {
+      if (lc && lc.missing) {
+        box.append(notice('warn', 'Пакет xray-core не установлен', null, h('p', null, d.binary_exists
+          ? `Проверено ${fmtTime(lc.time)}. Ядро поставлено не из opkg — панель обновляет только пакет xray-core.`
+          : `Проверено ${fmtTime(lc.time)}. В Entware доступна версия ${lc.available || '?'} — установите её кнопкой «Установить ядро».`)));
+        box.hidden = false;
+      } else if (lc) {
         box.append(lc.upgradable
           ? notice('warn', `Доступна версия ${lc.available}`, null,
             h('p', null, `Проверено ${fmtTime(lc.time)}. Установлена ${lc.installed || '?'}.`))
@@ -817,6 +846,16 @@
     } catch (e) {
       showError(e);
     }
+  }
+
+  async function coreInstall() {
+    const c = S.core || {};
+    const ok = await confirmBox(c.binary_exists ? 'Создать скрипт автозапуска?' : 'Установить ядро Xray?',
+      c.binary_exists
+        ? `Панель создаст ${c.init || 'S24xray'} с лимитами памяти и, если конфиг уже есть, запустит Xray.`
+        : 'Панель скачает пакет xray-core (около 11 МБ) из Entware и, если нужно, создаст скрипт автозапуска с лимитами памяти. Если конфиг уже есть, Xray запустится. Ядро, которое не заработает на роутере, панель удалит сама.',
+      c.binary_exists ? 'Создать' : 'Установить');
+    if (ok) startJob('/core/install', {}, 'core-install');
   }
 
   async function coreUpgrade() {
@@ -878,6 +917,7 @@
     on('btn-json-load', () => loadJson(true));
     on('btn-core-check', () => startJob('/core/check', {}, 'core-check'));
     on('btn-core-upgrade', coreUpgrade);
+    on('btn-core-install', coreInstall);
     on('btn-core-rollback', coreRollback);
     on('btn-core-delete', coreDeleteBackup);
     on('sheet-close', closeSheet);

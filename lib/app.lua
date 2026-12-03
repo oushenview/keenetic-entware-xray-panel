@@ -19,7 +19,7 @@ local redact = require("redact")
 
 local M = {}
 
-M.VERSION = "1.0.1"
+M.VERSION = "1.1.0"
 
 local BUSY_MSG = "Сейчас выполняется другая операция. Дождитесь её завершения."
 
@@ -114,8 +114,13 @@ local function h_status(ctx)
   local warnings = json.array()
   local function W(m) warnings[#warnings + 1] = m end
   local init = xray.init_info(c)
+  if not xs.binary_exists then
+    W("Ядро Xray не установлено (нет " .. c.XRAY_BIN .. "). Установите его на вкладке «Ядро» "
+      .. "кнопкой «Установить ядро».")
+  end
   if not init.exists then
-    W("Не найден скрипт запуска Xray: " .. c.XRAY_INIT)
+    W("Нет скрипта автозапуска Xray " .. c.XRAY_INIT .. ": без него Xray не запустится после "
+      .. "перезагрузки роутера. Панель создаст его на вкладке «Ядро».")
   elseif not init.gomemlimit then
     W("В скрипте запуска " .. c.XRAY_INIT .. " не задан GOMEMLIMIT: на роутере со 128 МБ "
       .. "Xray может занять слишком много памяти. Не запускайте «opkg upgrade» для всех пакетов — "
@@ -179,6 +184,9 @@ local function h_core(ctx)
   return 200, {
     version = version,
     binary = c.XRAY_BIN,
+    binary_exists = util.exists(c.XRAY_BIN),
+    init = c.XRAY_INIT,
+    init_exists = xray.init_info(c).exists,
     opkg_version = opkg_ver,
     mismatch = (version ~= nil and opkg_ver ~= nil and xray.compare_versions(version, opkg_ver) ~= 0),
     backup = backup,
@@ -384,6 +392,11 @@ local function h_core_upgrade(ctx)
   return start_job(ctx.conf, "core-upgrade")
 end
 
+--- Установить пакет xray-core и/или скрипт автозапуска — только то, чего нет.
+local function h_core_install(ctx)
+  return start_job(ctx.conf, "core-install")
+end
+
 local function h_core_rollback(ctx)
   local c = ctx.conf
   if not util.exists(c.XRAY_BIN .. ".bak") then
@@ -424,6 +437,7 @@ M.routes = {
     ["/logs/clear"] = h_logs_clear,
     ["/core/check"] = h_core_check,
     ["/core/upgrade"] = h_core_upgrade,
+    ["/core/install"] = h_core_install,
     ["/core/rollback"] = h_core_rollback,
     ["/core/backup/delete"] = h_core_backup_delete,
   },

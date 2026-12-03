@@ -36,7 +36,7 @@ XP_ROLE=${3:-launch}
 XP_LOCK_WAIT=3
 
 case $JOB_KIND in
-    apply | rollback-config | restart | core-check | core-upgrade | core-rollback | core-delete-backup | test-sync) ;;
+    apply | rollback-config | restart | core-check | core-upgrade | core-rollback | core-delete-backup | core-install | test-sync) ;;
     *)
         echo "job.sh: неизвестная задача: $JOB_KIND" >&2
         exit 64
@@ -251,6 +251,16 @@ job_core_check() {
     xp_running compare "Сравниваю версии…"
     _inst=$(xp_opkg_installed)
     _avail=$(xp_opkg_available)
+    if [ -z "$_inst" ] && ! xp_pkg_listed xray-core; then
+        _cand=$(xp_opkg_candidate)
+        xp_write_core_check "" "$_cand" missing
+        if [ -f "$XRAY_BIN" ]; then
+            xp_finish ok compare "Пакета xray-core нет в opkg: ядро $XRAY_BIN поставлено другим способом. Панель обновляет только пакет xray-core${_cand:+ (в Entware сейчас версия $_cand)}."
+        else
+            xp_finish ok compare "Ядро Xray не установлено${_cand:+ — в Entware доступна версия $_cand}. Установите его кнопкой «Установить ядро»."
+        fi
+        return 0
+    fi
     xp_write_core_check "$_inst" "$_avail"
     if [ -n "$_avail" ]; then
         xp_finish ok compare "Доступна новая версия xray-core: $_avail (установлена ${_inst:-неизвестно})."
@@ -301,7 +311,7 @@ core_cleanup() {
 job_core_upgrade() {
     xp_steps "prepare install check restart verify"
     if [ ! -f "$XRAY_BIN" ]; then
-        xp_finish failed prepare "Не найден бинарник Xray: $XRAY_BIN"
+        xp_finish failed prepare "Ядро Xray не установлено ($XRAY_BIN нет) — установите его кнопкой «Установить ядро»."
         return 1
     fi
     xp_running prepare "Проверяю наличие обновления (opkg update)…"
@@ -311,6 +321,10 @@ job_core_upgrade() {
     fi
     _old=$(xp_opkg_installed)
     _new=$(xp_opkg_available)
+    if [ -z "$_old" ] && ! xp_pkg_listed xray-core; then
+        xp_finish failed prepare "Пакета xray-core нет в opkg: ядро $XRAY_BIN поставлено другим способом, и обновить его через opkg нельзя. Обновляйте его тем же способом, каким ставили."
+        return 1
+    fi
     if [ -z "$_new" ]; then
         xp_write_core_check "$_old" ""
         xp_finish ok prepare "Установлена последняя версия xray-core (${_old:-неизвестно}) — обновлять нечего."
@@ -460,6 +474,128 @@ job_core_delete_backup() {
 }
 
 ###########################################################################
+# Установка ядра с нуля: пакет xray-core и скрипт автозапуска
+###########################################################################
+
+# Ставится только то, чего нет. Существующий скрипт запуска не меняется.
+# Если Xray уже запускается другим способом, панель ничего не ставит, чтобы
+# не получилось два Xray. Откат: ядро, которое не запускается на роутере,
+# удаляется (возврат к состоянию «ядра нет»).
+job_core_install() {
+    _need_bin=0
+    _need_init=0
+    [ -f "$XRAY_BIN" ] || _need_bin=1
+    [ -f "$XRAY_INIT" ] || _need_init=1
+    _steps=prepare
+    [ "$_need_bin" = 1 ] && _steps="$_steps install check"
+    [ "$_need_init" = 1 ] && _steps="$_steps init"
+    [ -f "$XRAY_CONFIG" ] && _steps="$_steps test restart verify"
+    xp_steps "$_steps"
+    xp_running prepare "Проверяю, что уже установлено…"
+    if [ "$_need_bin" = 0 ] && [ "$_need_init" = 0 ]; then
+        xp_finish ok prepare "Ядро и скрипт автозапуска уже установлены — делать ничего не нужно."
+        return 0
+    fi
+    if _pid=$(xp_xray_pid); then
+        if [ "$_need_bin" = 1 ]; then
+            xp_finish failed prepare "Xray уже работает (PID $_pid), но не из $XRAY_BIN. Укажите правильный путь в XRAY_BIN в panel.conf панели — второе ядро панель ставить не будет."
+        else
+            xp_finish failed prepare "Xray уже работает (PID $_pid), но скрипта $XRAY_INIT нет — значит, его запускает что-то другое. Чтобы не получилось два Xray, панель не создаёт скрипт сама: укажите ваш скрипт в XRAY_INIT в panel.conf панели."
+        fi
+        return 1
+    fi
+    if [ "$_need_init" = 1 ]; then
+        _others=$(xp_other_xray_inits)
+        if [ -n "$_others" ]; then
+            xp_finish failed prepare "Xray уже запускается скриптом ${_others% } в ${XRAY_INIT%/*}. Чтобы не получилось два Xray, панель не создаёт ${XRAY_INIT##*/}: укажите этот скрипт в XRAY_INIT в panel.conf панели."
+            return 1
+        fi
+    fi
+
+    if [ "$_need_bin" = 1 ]; then
+        xp_running prepare "Обновляю списки пакетов (opkg update)…"
+        if ! xp_run "$OPKG_BIN" update; then
+            xp_finish failed prepare "opkg update завершился с ошибкой. Проверьте интернет на самом роутере."
+            return 1
+        fi
+        _free_kb=$(xp_free_kb "${XRAY_BIN%/*}")
+        case $_free_kb in '' | *[!0-9]*) _free_kb=0 ;; esac
+        if [ "$_free_kb" -lt $((UPGRADE_MIN_FREE_MB * 1024)) ]; then
+            xp_finish failed prepare "Недостаточно места на накопителе: свободно $((_free_kb / 1024)) МБ, нужно $UPGRADE_MIN_FREE_MB МБ."
+            return 1
+        fi
+
+        xp_running install "Скачиваю и устанавливаю xray-core (только этот пакет, около 11 МБ)…"
+        mkdir -p "$OPKG_TMP_DIR" 2>/dev/null
+        if ! xp_run "$OPKG_BIN" --tmp-dir "$OPKG_TMP_DIR" install xray-core; then
+            if tail -n 20 "$JOB_LOG" | grep -qi 'lock'; then
+                xp_finish failed install "opkg занят другим процессом — повторите через пару минут."
+            else
+                xp_finish failed install "opkg не смог установить xray-core. Причина — в журнале ниже; проверьте интернет на самом роутере."
+            fi
+            return 1
+        fi
+        xp_forget_versions
+
+        xp_running check "Проверяю ядро (xray version)…"
+        if [ ! -f "$XRAY_BIN" ]; then
+            xp_finish failed check "opkg завершился без ошибок, но $XRAY_BIN не появился. Проверьте XRAY_BIN в panel.conf панели."
+            return 1
+        fi
+        if ! xp_run "$XRAY_BIN" version; then
+            XP_FAILED_STEP=$XP_CUR_STEP
+            xp_steps_add rollback
+            xp_running rollback "Ядро не запускается на этом роутере — удаляю пакет…"
+            if xp_run "$OPKG_BIN" remove xray-core; then
+                xp_forget_versions
+                xp_finish rolled_back rollback "Установленное ядро не запускается на этом роутере, поэтому пакет удалён — всё как было. Причина — в журнале ниже."
+            else
+                xp_finish failed rollback "Установленное ядро не запускается на этом роутере, а удалить пакет не получилось. Удалите вручную: opkg remove xray-core"
+            fi
+            return 1
+        fi
+    fi
+
+    [ -d "${XRAY_CONFIG%/*}" ] || mkdir -p "${XRAY_CONFIG%/*}"
+    if [ "$_need_init" = 1 ]; then
+        xp_running init "Создаю скрипт автозапуска $XRAY_INIT (с лимитами памяти)…"
+        if ! xp_write_init; then
+            xp_finish failed init "Не удалось создать скрипт автозапуска $XRAY_INIT. Причина — в журнале ниже."
+            return 1
+        fi
+        xp_log "Создан $XRAY_INIT: GOMEMLIMIT=$XRAY_GOMEMLIMIT, GOGC=$XRAY_GOGC, конфиги из ${XRAY_CONFIG%/*}"
+    fi
+
+    if [ "$_need_bin" = 1 ] && [ "$_need_init" = 1 ]; then
+        _done="Ядро и скрипт автозапуска установлены"
+    elif [ "$_need_bin" = 1 ]; then
+        _done="Ядро установлено"
+    else
+        _done="Скрипт автозапуска создан"
+    fi
+    if [ ! -f "$XRAY_CONFIG" ]; then
+        xp_finish ok "$XP_CUR_STEP" "$_done. Осталось вставить ссылку vless:// на вкладке «Конфиг» — панель соберёт конфиг и запустит Xray. Затем настройте Proxy0 в Keenetic (инструкция — в README)."
+        return 0
+    fi
+
+    xp_running test "Проверяю текущий конфиг (xray run -test)…"
+    if ! xp_xray_test "$XRAY_CONFIG"; then
+        xp_finish failed test "$_done, но текущий конфиг не проходит проверку Xray, поэтому Xray не запускался. Вставьте ссылку заново на вкладке «Конфиг» или исправьте конфиг — причина в журнале ниже."
+        return 1
+    fi
+    xp_running restart "Запускаю Xray с текущим конфигом…"
+    xp_service restart
+    xp_running verify "Проверяю, что Xray запустился и слушает $SOCKS_HOST:$SOCKS_PORT…"
+    if xp_wait_healthy "$APPLY_TIMEOUT"; then
+        xp_finish ok verify "Готово! $_done, Xray работает с текущим конфигом."
+        return 0
+    fi
+    xp_service stop
+    xp_finish failed verify "$_done, но Xray не заработал с текущим конфигом и остановлен. Причина — в журнале ниже и в разделе «Логи Xray»."
+    return 1
+}
+
+###########################################################################
 
 # Вызывается только через trap — линтер 0.9 считает её недостижимой.
 # shellcheck disable=SC2317
@@ -505,5 +641,6 @@ case $JOB_KIND in
     core-upgrade) job_core_upgrade ;;
     core-rollback) job_core_rollback ;;
     core-delete-backup) job_core_delete_backup ;;
+    core-install) job_core_install ;;
 esac
 exit $?

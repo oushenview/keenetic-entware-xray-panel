@@ -65,6 +65,33 @@ assert_eq "$?" 0 "повторный install.sh (запуск из катало�
 assert_eq "$(md5sum <"$ROOT/opt/etc/xray-panel/htdigest")" "$HT_MD5" "пароль не сброшен"
 assert_contains "$(cat "$PCONF")" "XRAY_BIN=$SB/opt/sbin/xray" "panel.conf не перезаписан"
 
+section "Установщик ставит ядро, если его нет (--with-xray)"
+xray_stop
+rm -f "$SB/opt/sbin/xray" "$SB/opt/etc/init.d/S24xray"
+: >"$SB/opt/lib/opkg/status"
+: >"$SB/ctl/opkg.calls"
+(cd "$REPO" && sh install.sh --root "$ROOT" --skip-packages --no-start --yes \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD") >"$SB/install2b.log" 2>&1
+assert_eq "$?" 0 "install.sh --yes без --with-xray"
+assert_contains "$(cat "$SB/install2b.log")" "Ядро Xray не установлено" "без --with-xray — только подсказка"
+assert_contains "$(cat "$SB/install2b.log")" "--with-xray" "подсказка называет --with-xray"
+check "ядро не ставилось" test ! -e "$SB/opt/sbin/xray"
+assert_not_contains "$(cat "$SB/ctl/opkg.calls")" "install" "opkg install не вызывался"
+(cd "$REPO" && sh install.sh --root "$ROOT" --skip-packages --no-start --yes --with-xray \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD") >"$SB/install3.log" 2>&1
+assert_eq "$?" 0 "install.sh --with-xray"
+assert_contains "$(cat "$SB/install3.log")" "Ядро Xray и скрипт автозапуска на месте" "установщик сообщает об успехе"
+assert_contains "$(cat "$SB/install3.log")" "ИТОГ" "журнал установки показан"
+check "шаблон S24xray установлен вместе с панелью" test -f "$ROOT/opt/share/xray-panel/etc/S24xray.in"
+check "xray-core установлен" test -x "$SB/opt/sbin/xray"
+check "S24xray создан" test -x "$SB/opt/etc/init.d/S24xray"
+assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" 'GOMEMLIMIT="24MiB"' "S24xray с лимитом памяти"
+check "Xray запущен" test -n "$(xray_pid)" -a -d "$SB/proc/$(xray_pid)"
+(cd "$REPO" && sh install.sh --root "$ROOT" --skip-packages --no-start --yes \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD") >"$SB/install4.log" 2>&1
+assert_not_contains "$(cat "$SB/install4.log")" "Ядро Xray не установлено" "повторная установка про ядро молчит"
+assert_not_contains "$(cat "$SB/install4.log")" "Нет скрипта автозапуска" "и про скрипт автозапуска тоже"
+
 ###########################################################################
 section "Запуск сервиса"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" start >"$SB/s85.log" 2>&1

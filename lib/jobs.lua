@@ -25,6 +25,7 @@ M.KINDS = {
   ["core-upgrade"] = true,
   ["core-rollback"] = true,
   ["core-delete-backup"] = true,
+  ["core-install"] = true,
 }
 
 M.FINAL = { ok = true, failed = true, rolled_back = true, critical = true, interrupted = true }

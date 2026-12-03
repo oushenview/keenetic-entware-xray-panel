@@ -5,7 +5,9 @@
 #   sh install.sh --help          — все параметры
 #
 # Повторный запуск обновляет файлы панели и сохраняет настройки и пароль.
-# Xray, его конфиг и скрипт запуска S24xray установщик не меняет.
+# Установленный Xray, его конфиг и скрипт запуска S24xray установщик не меняет.
+# Если ядра нет, он предложит поставить пакет xray-core и скрипт автозапуска
+# (или сделает это сразу с --with-xray) — той же задачей, что кнопка в панели.
 
 umask 022
 PATH="${PATH:+$PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -21,6 +23,7 @@ PASS_STDIN=0
 ASSUME_YES=0
 SKIP_PACKAGES=0
 NO_START=0
+WITH_XRAY=0
 LUA_BIN=/opt/bin/lua5.4
 LIGHTTPD_BIN=/opt/sbin/lighttpd
 SH_BIN=/bin/sh
@@ -47,6 +50,8 @@ usage() {
   --yes                не задавать вопросов
   --skip-packages      не устанавливать пакеты через opkg
   --no-start           не запускать панель после установки
+  --with-xray          если ядра Xray нет — установить пакет xray-core и скрипт
+                       автозапуска S24xray с лимитами памяти (без вопроса)
   --root КАТАЛОГ       установить в другой корень (для тестов)
   --lua-bin ПУТЬ       интерпретатор Lua 5.4 (по умолчанию /opt/bin/lua5.4)
   --lighttpd-bin ПУТЬ  lighttpd (по умолчанию /opt/sbin/lighttpd)
@@ -65,6 +70,7 @@ while [ $# -gt 0 ]; do
         --yes | -y) ASSUME_YES=1 ;;
         --skip-packages) SKIP_PACKAGES=1 ;;
         --no-start) NO_START=1 ;;
+        --with-xray) WITH_XRAY=1 ;;
         -h | --help) usage; exit 0 ;;
         *) usage >&2; die "неизвестный параметр: $1" ;;
     esac
@@ -77,7 +83,7 @@ case $0 in
     *) SRC_DIR=$(pwd) ;;
 esac
 for f in lib/app.lua www/index.html www/cgi-bin/api.lua bin/job.sh bin/common.sh \
-    etc/lighttpd.conf.in etc/S85xray-panel.in etc/panel.conf.example scripts/set-password.sh VERSION; do
+    etc/lighttpd.conf.in etc/S85xray-panel.in etc/S24xray.in etc/panel.conf.example scripts/set-password.sh VERSION; do
     [ -f "$SRC_DIR/$f" ] || die "не найден файл $f — запускайте install.sh из распакованного архива панели"
 done
 VERSION=$(head -n 1 "$SRC_DIR/VERSION")
@@ -268,7 +274,8 @@ STAGE=$SHARE_DIR.new.$$
 rm -rf "$STAGE"
 mkdir -p "$STAGE" || die "не удалось создать $STAGE"
 if ! cp -R "$SRC_DIR/lib" "$SRC_DIR/bin" "$SRC_DIR/www" "$SRC_DIR/scripts" "$STAGE/" ||
-    ! cp "$SRC_DIR/VERSION" "$SRC_DIR/uninstall.sh" "$SRC_DIR/etc/panel.conf.example" "$STAGE/"; then
+    ! cp "$SRC_DIR/VERSION" "$SRC_DIR/uninstall.sh" "$SRC_DIR/etc/panel.conf.example" "$STAGE/" ||
+    ! mkdir -p "$STAGE/etc" || ! cp "$SRC_DIR/etc/S24xray.in" "$STAGE/etc/"; then
     rm -rf "$STAGE"
     die "не удалось скопировать файлы"
 fi
@@ -328,23 +335,26 @@ render "$SRC_DIR/etc/S85xray-panel.in" "$S85" || die "не удалось соз
 chmod 755 "$S85"
 
 # --- Xray: проверки без изменений -----------------------------------------
+# Копия скрипта запуска Xray на случай, если его затрёт «opkg upgrade».
+backup_init() {
+    if [ -n "$ROOT" ] || [ ! -f "$INIT_DIR/S24xray" ] || [ -f /opt/root/S24xray.backup ]; then
+        return 0
+    fi
+    mkdir -p /opt/root && cp -p "$INIT_DIR/S24xray" /opt/root/S24xray.backup &&
+        say "== Резервная копия скрипта запуска Xray: /opt/root/S24xray.backup"
+}
+
 XRAY_DIR=$OPT/etc/xray
 if [ -z "$ROOT" ]; then
-    [ -x /opt/sbin/xray ] || say "ВНИМАНИЕ: не найден /opt/sbin/xray — установите xray-core: opkg install xray-core"
     if [ -f "$XRAY_DIR/config.json" ]; then
         chmod 600 "$XRAY_DIR/config.json"
     else
         say "ВНИМАНИЕ: нет $XRAY_DIR/config.json — его можно создать в панели (вкладка «Конфиг»)"
     fi
     if [ -f "$INIT_DIR/S24xray" ]; then
-        if [ ! -f /opt/root/S24xray.backup ]; then
-            mkdir -p /opt/root && cp -p "$INIT_DIR/S24xray" /opt/root/S24xray.backup &&
-                say "== Резервная копия скрипта запуска Xray: /opt/root/S24xray.backup"
-        fi
+        backup_init
         grep -q GOMEMLIMIT "$INIT_DIR/S24xray" ||
             say "ВНИМАНИЕ: в $INIT_DIR/S24xray нет GOMEMLIMIT — на роутере со 128 МБ задайте GOMEMLIMIT=\"24MiB\" и GOGC=\"25\""
-    else
-        say "ВНИМАНИЕ: не найден $INIT_DIR/S24xray"
     fi
     for _j in "$XRAY_DIR"/*.json; do
         [ -f "$_j" ] || continue
@@ -358,7 +368,61 @@ if [ "$NO_START" = 0 ]; then
     "$SH_BIN" "$S85" start || die "панель не запустилась — см. $TMP_DIR/xray-panel-httpd.log"
 fi
 
+# --- Ядро Xray, если его нет ------------------------------------------------
+# Та же задача, что кнопка «Установить ядро» в панели (bin/job.sh core-install):
+# ставит только недостающее, а ядро, которое не запускается, сама удаляет.
+install_core() {
+    _lock=$(conf_get LOCK_FILE)
+    _flock=$(conf_get FLOCK_BIN)
+    _run=$(conf_get RUN_DIR)
+    if [ -f "$XRAY_BIN_C" ]; then
+        say "== Создаю скрипт автозапуска Xray…"
+    else
+        say "== Устанавливаю ядро Xray — обычно 1–3 минуты…"
+    fi
+    if ! XRAY_PANEL_CONF=$PANEL_CONF "$SH_BIN" "$SHARE_DIR/bin/job.sh" core-install "install-$(date +%s)"; then
+        say "ВНИМАНИЕ: установку ядра запустить не удалось (идёт другая операция?) — повторите в панели"
+        return 1
+    fi
+    # Задача держит блокировку до конца: общий режим flock дождётся её.
+    "${_flock:-/opt/bin/flock}" -w 1800 -s "${_lock:-/var/run/xray-panel.lock}" true
+    sed 's/^/   /' "${_run:-/tmp}/xray-panel-job.log" 2>/dev/null
+    grep -q '"status":"ok"' "${_run:-/tmp}/xray-panel-job.json" 2>/dev/null
+}
+
+XRAY_BIN_C=$(conf_get XRAY_BIN)
+XRAY_BIN_C=${XRAY_BIN_C:-/opt/sbin/xray}
+XRAY_INIT_C=$(conf_get XRAY_INIT)
+XRAY_INIT_C=${XRAY_INIT_C:-/opt/etc/init.d/S24xray}
+CORE_NOTE=""
+if [ ! -f "$XRAY_BIN_C" ] || [ ! -f "$XRAY_INIT_C" ]; then
+    if [ -f "$XRAY_BIN_C" ]; then
+        _missing="Нет скрипта автозапуска Xray ($XRAY_INIT_C): без него Xray не запустится после перезагрузки роутера."
+        _question="Создать его с лимитами памяти? (да/нет)"
+    else
+        _missing="Ядро Xray не установлено."
+        _question="Установить пакет xray-core и скрипт автозапуска? (да/нет)"
+    fi
+    if [ "$WITH_XRAY" = 0 ] && [ -n "$TTY" ]; then
+        ask "$_missing $_question" "да"
+        case $REPLY_VALUE in
+            да | Да | ДА | д | Д | y | Y | yes | Yes | YES) WITH_XRAY=1 ;;
+        esac
+    fi
+    if [ "$WITH_XRAY" = 1 ]; then
+        if install_core; then
+            say "== Ядро Xray и скрипт автозапуска на месте"
+            backup_init
+        else
+            CORE_NOTE="Установка ядра не удалась — подробности выше. Повторить: в панели (вкладка «Ядро») или sh install.sh --with-xray"
+        fi
+    else
+        CORE_NOTE="$_missing Это можно сделать в панели (вкладка «Ядро») или командой: sh install.sh --with-xray"
+    fi
+fi
+
 _user=$(head -n 1 "$HTDIGEST" | cut -d: -f1)
+[ -z "$CORE_NOTE" ] || printf '\nВНИМАНИЕ: %s\n' "$CORE_NOTE"
 cat <<EOF
 
 Готово! Панель: http://$PANEL_HOST:$PANEL_PORT/   (логин: $_user)
@@ -372,6 +436,6 @@ cat <<EOF
  памяти (GOMEMLIMIT/GOGC) — на роутере со 128 МБ это грозит зависаниями.
  Ядро Xray обновляйте кнопкой в панели (или: opkg upgrade xray-core),
  остальные пакеты — по одному, по имени.
- Копия скрипта запуска: /opt/root/S24xray.backup
-======================================================================
 EOF
+[ -f "$ROOT/opt/root/S24xray.backup" ] && say " Копия скрипта запуска: /opt/root/S24xray.backup"
+say "======================================================================"

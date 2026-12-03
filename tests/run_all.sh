@@ -56,7 +56,7 @@ step() {
 
 # Все sh-скрипты проекта (моки тоже: они запускаются под sh).
 SH_FILES="bin/common.sh bin/job.sh bin/log-guard.sh bin/tunnel-check.sh
-scripts/set-password.sh install.sh uninstall.sh etc/S85xray-panel.in
+scripts/set-password.sh install.sh uninstall.sh etc/S85xray-panel.in etc/S24xray.in
 tests/lib.sh tests/run_all.sh tests/tools/fetch-xray.sh
 tests/integration/test_api.sh tests/integration/test_real_xray.sh tests/e2e/test_lighttpd.sh
 tests/mocks/xray tests/mocks/S24xray tests/mocks/opkg tests/mocks/ndmc tests/mocks/curl"

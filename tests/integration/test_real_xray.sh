@@ -207,4 +207,33 @@ APPLY_TIMEOUT=20"
     xray_stop
 fi
 
+###########################################################################
+section "Скрипт автозапуска из шаблона запускает настоящий Xray"
+if grep -qi ':0438 ' /proc/net/tcp /proc/net/udp 2>/dev/null; then
+    say "  порт 1080 на этой машине занят — проверка пропущена"
+else
+    ln -sf "$XRAY_REAL" "$SB/opt/sbin/xray"
+    rm -f "$SB/opt/etc/init.d/S24xray"
+    write_panel_conf "$REPO" "PROC_DIR=/proc
+APPLY_TIMEOUT=20"
+    cgi POST /core/install '{}'
+    expect_status 200
+    wait_job 150
+    assert_eq "$JOB_STATUS" ok "панель создала S24xray и запустила с ним настоящий Xray"
+    [ "$JOB_STATUS" = ok ] || say "$(jget data.job.log)"
+    assert_eq "$(jget data.job.steps)" '["prepare","init","test","restart","verify"]' "ядро не ставилось — только скрипт"
+    cgi GET /status
+    expect_json data.xray.running true "Xray работает"
+    expect_json data.xray.listen_tcp true
+    expect_json data.xray.version 26.10.31
+    XPID=$(cat "$SB/var/run/opt-xray.pid" 2>/dev/null)
+    assert_contains "$(tr '\000' ' ' <"/proc/$XPID/cmdline" 2>/dev/null)" "run -confdir $SB/opt/etc/xray" "Xray запущен с -confdir"
+    check "GOMEMLIMIT=24MiB дошёл до процесса Xray" sh -c "tr '\\000' '\\n' </proc/$XPID/environ | grep -qx GOMEMLIMIT=24MiB"
+    check "GOGC=25 дошёл до процесса Xray" sh -c "tr '\\000' '\\n' </proc/$XPID/environ | grep -qx GOGC=25"
+    "$SB/opt/etc/init.d/S24xray" stop >/dev/null 2>&1
+    check "после stop процесса нет" test ! -d "/proc/$XPID"
+    check "после stop порт закрыт" sh -c "! grep -qi '0100007F:0438 00000000:0000 0A' /proc/net/tcp"
+    check "PID-файл убран" test ! -e "$SB/var/run/opt-xray.pid"
+fi
+
 finish

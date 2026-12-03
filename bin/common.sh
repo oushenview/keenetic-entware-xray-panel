@@ -404,6 +404,10 @@ xp_copy_bin() {
 # xray -confdir его не подхватил) и rename на месте.
 xp_install_config() {
     _dst_tmp="${2%/*}/.${2##*/}.new"
+    # Пакет xray-core каталога конфигов не создаёт.
+    if [ ! -d "${2%/*}" ] && mkdir -p "${2%/*}" 2>>"$JOB_LOG"; then
+        xp_log "Создан каталог ${2%/*}"
+    fi
     if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
         return 0
     fi
@@ -451,12 +455,77 @@ xp_opkg_available() {
     xp_clean_version "$_v"
 }
 
+# xp_write_core_check УСТАНОВЛЕНА ДОСТУПНА [missing] — missing: пакета xray-core
+# нет в opkg (тогда ДОСТУПНА — версия, которую можно установить).
 xp_write_core_check() {
     _tmp=$CORE_CHECK.tmp.$$
     _upg=false
-    [ -n "$2" ] && _upg=true
-    printf '{"time":%s,"installed":"%s","available":"%s","upgradable":%s}\n' \
-        "$(xp_now)" "$1" "$2" "$_upg" >"$_tmp" && mv -f "$_tmp" "$CORE_CHECK"
+    _missing=false
+    if [ "${3:-}" = missing ]; then
+        _missing=true
+    elif [ -n "$2" ]; then
+        _upg=true
+    fi
+    printf '{"time":%s,"installed":"%s","available":"%s","upgradable":%s,"missing":%s}\n' \
+        "$(xp_now)" "$1" "$2" "$_upg" "$_missing" >"$_tmp" && mv -f "$_tmp" "$CORE_CHECK"
+}
+
+# Есть ли пакет в базе opkg. Файл status читается напрямую: без блокировки
+# opkg, которую может держать другой процесс.
+xp_pkg_listed() {
+    grep -qx "Package: $1" "$OPKG_STATUS" 2>/dev/null
+}
+
+# Версия xray-core, которую opkg может установить (после opkg update).
+xp_opkg_candidate() {
+    _v=$("$OPKG_BIN" list xray-core 2>/dev/null 9>&- | sed -n 's/^xray-core - \([^ ]*\).*/\1/p' | head -n 1)
+    xp_clean_version "$_v"
+}
+
+# Другие скрипты автозапуска, которые запускают Xray (S99xray, XKeen…): с ними
+# свой S24xray запустил бы второй Xray.
+xp_other_xray_inits() {
+    for _f in "${XRAY_INIT%/*}"/S*; do
+        # rc.unslung запускает только исполняемые файлы.
+        if [ ! -f "$_f" ] || [ ! -x "$_f" ]; then continue; fi
+        [ "$_f" = "$XRAY_INIT" ] && continue
+        case ${_f##*/} in S85xray-panel) continue ;; esac
+        if grep -qi xray "$_f" 2>/dev/null && grep -q -e '-confdir' -e '-config' -e 'run -c' "$_f" 2>/dev/null; then
+            printf '%s ' "${_f##*/}"
+        fi
+    done
+}
+
+# Создать скрипт автозапуска Xray из шаблона etc/S24xray.in. Значения берутся
+# из panel.conf (их задаёт администратор) и проверяются, чтобы не испортить
+# скрипт. Временное имя начинается с точки — rc.unslung его не запустит.
+xp_write_init() {
+    _it_tpl=$SHARE_DIR/etc/S24xray.in
+    if [ ! -f "$_it_tpl" ]; then
+        xp_log "Не найден шаблон $_it_tpl — переустановите панель"
+        return 1
+    fi
+    _it_confdir=${XRAY_CONFIG%/*}
+    for _it_v in "$XRAY_BIN" "$_it_confdir" "$XRAY_PIDFILE" "$XRAY_LOG" "$XRAY_GOMEMLIMIT" "$XRAY_GOGC"; do
+        case $_it_v in
+            '' | *[!A-Za-z0-9_./-]*)
+                xp_log "Недопустимое значение для скрипта запуска (panel.conf): $_it_v"
+                return 1
+                ;;
+        esac
+    done
+    mkdir -p "${XRAY_INIT%/*}" 2>/dev/null
+    _it_tmp=${XRAY_INIT%/*}/.${XRAY_INIT##*/}.tmp.$$
+    if sed -e "s|@XRAY_BIN@|$XRAY_BIN|g" -e "s|@XRAY_CONFDIR@|$_it_confdir|g" \
+        -e "s|@XRAY_PIDFILE@|$XRAY_PIDFILE|g" -e "s|@XRAY_LOG@|$XRAY_LOG|g" \
+        -e "s|@XRAY_GOMEMLIMIT@|$XRAY_GOMEMLIMIT|g" -e "s|@XRAY_GOGC@|$XRAY_GOGC|g" \
+        "$_it_tpl" >"$_it_tmp" 2>>"$JOB_LOG" && ! grep -q '@[A-Z_]*@' "$_it_tmp" &&
+        chmod 755 "$_it_tmp" && mv -f "$_it_tmp" "$XRAY_INIT"; then
+        return 0
+    fi
+    rm -f "$_it_tmp"
+    xp_log "Не удалось записать $XRAY_INIT"
+    return 1
 }
 
 xp_forget_versions() {
