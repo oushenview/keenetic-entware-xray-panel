@@ -33,6 +33,20 @@ local function looks_like_error(text)
     or text:find("no such", 1, true) ~= nil
 end
 
+--- Модель роутера и версия KeeneticOS (`show version`); nil — не Keenetic.
+function M.version(conf)
+  if not util.exists(conf.NDMC_BIN) then return nil end
+  local out = util.capture({ conf.NDMC_BIN, "-c", "show version" })
+  if out == "" or looks_like_error(out) then return nil end
+  local kv = M.parse(out)
+  local res = {}
+  for _, k in ipairs({ "model", "device", "title", "release", "hw_id" }) do
+    local v = kv[k] or kv[k:gsub("_", "-")]
+    if v and v ~= "" then res[k] = v:sub(1, 80) end
+  end
+  return next(res) and res or nil
+end
+
 --- Статус Proxy0. Если ndmc нет (не Keenetic) — available = false.
 function M.proxy_status(conf)
   local iface = conf.PROXY_IFACE or "Proxy0"

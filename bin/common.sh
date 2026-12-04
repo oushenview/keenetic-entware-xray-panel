@@ -10,7 +10,7 @@
 
 XP_KEYS="PANEL_HOST PANEL_PORT PANEL_REALM PANEL_EXTRA_HOSTS SHARE_DIR \
 XRAY_BIN XRAY_CONFIG XRAY_INIT XRAY_PIDFILE XRAY_LOG \
-XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL \
+XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL WATCHDOG_INTERVAL \
 XRAY_GOMEMLIMIT XRAY_GOGC SOCKS_HOST SOCKS_PORT \
 NDMC_BIN PROXY_IFACE PROXY_TUN_DEV CURL_BIN \
 OPKG_BIN OPKG_STATUS OPKG_TMP_DIR FLOCK_BIN SH_BIN \
@@ -32,8 +32,9 @@ xp_defaults() {
     XRAY_LOG_MAX_KB=512
     XRAY_LOG_KEEP_KB=64
     LOG_GUARD_INTERVAL=300
-    XRAY_GOMEMLIMIT=24MiB
-    XRAY_GOGC=25
+    WATCHDOG_INTERVAL=60
+    XRAY_GOMEMLIMIT=auto
+    XRAY_GOGC=auto
     SOCKS_HOST=127.0.0.1
     SOCKS_PORT=1080
     NDMC_BIN=/bin/ndmc
@@ -97,17 +98,56 @@ xp_print_conf() {
     done
 }
 
-# 127.0.0.1 1080 -> 0100007F:0438 (формат /proc/net/tcp).
+# 127.0.0.1 1080 -> 0100007F:0438 (формат /proc/net/tcp). Ядро печатает
+# адрес как число в порядке байтов процессора: на little-endian (mipsel,
+# aarch64) — 0100007F, на big-endian MIPS — 7F000001; порт — всегда 0438.
+# Третий аргумент be — вариант для big-endian.
 xp_hex_endpoint() {
     _ip=$1
     _port=$2
+    _he_order=${3:-le}
     _old_ifs=$IFS
     IFS=.
     # shellcheck disable=SC2086
     set -- $_ip
     IFS=$_old_ifs
     [ $# -eq 4 ] || return 1
-    printf '%02X%02X%02X%02X:%04X' "$4" "$3" "$2" "$1" "$_port"
+    if [ "$_he_order" = be ]; then
+        printf '%02X%02X%02X%02X:%04X' "$1" "$2" "$3" "$4" "$_port"
+    else
+        printf '%02X%02X%02X%02X:%04X' "$4" "$3" "$2" "$1" "$_port"
+    fi
+}
+
+# Объём оперативной памяти роутера, КБ (MemTotal; 0 — не удалось прочитать).
+xp_mem_total_kb() {
+    _mt=$(sed -n 's/^MemTotal:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$PROC_DIR/meminfo" 2>/dev/null | head -n 1)
+    case $_mt in '' | *[!0-9]*) _mt=0 ;; esac
+    echo "$_mt"
+}
+
+# Лимиты памяти Go для Xray по объёму памяти роутера (как sysinfo.mem_profile
+# в Lua). Ядро и KeeneticOS забирают часть памяти, поэтому MemTotal меньше
+# номинала: у роутера на 128 МБ — около 120 МБ.
+#   до 192 МБ — «128 МБ»: GOMEMLIMIT=24MiB,  GOGC=25
+#   до 384 МБ — «256 МБ»: GOMEMLIMIT=64MiB,  GOGC=50
+#   больше    — «512 МБ»: GOMEMLIMIT=128MiB, GOGC=100
+# Если объём прочитать не удалось — самые осторожные значения.
+xp_mem_profile() {
+    _mp_kb=$(xp_mem_total_kb)
+    if [ "$_mp_kb" -gt 393216 ]; then
+        XP_MEM_CLASS=512
+        XP_AUTO_GOMEMLIMIT=128MiB
+        XP_AUTO_GOGC=100
+    elif [ "$_mp_kb" -gt 196608 ]; then
+        XP_MEM_CLASS=256
+        XP_AUTO_GOMEMLIMIT=64MiB
+        XP_AUTO_GOGC=50
+    else
+        XP_MEM_CLASS=128
+        XP_AUTO_GOMEMLIMIT=24MiB
+        XP_AUTO_GOGC=25
+    fi
 }
 
 xp_init() {
@@ -117,18 +157,25 @@ xp_init() {
     XP_CR=$(printf '\r')
     XP_ESC=$(printf '\033')
     xp_load_conf
-    for _k in XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL SOCKS_PORT CHECK_TIMEOUT \
-        APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB; do
+    for _k in XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL WATCHDOG_INTERVAL SOCKS_PORT \
+        CHECK_TIMEOUT APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB; do
         eval "_d=\$(xp_defaults; echo \"\${$_k}\")"
         xp_num "$_k" "$_d"
     done
     # Иначе обрезанный журнал сразу снова «больше лимита».
     [ "$XRAY_LOG_KEEP_KB" -lt "$XRAY_LOG_MAX_KB" ] || XRAY_LOG_KEEP_KB=$((XRAY_LOG_MAX_KB / 2))
+    # auto — лимиты памяти Xray по объёму памяти роутера.
+    xp_mem_profile
+    case $XRAY_GOMEMLIMIT in '' | auto) XRAY_GOMEMLIMIT=$XP_AUTO_GOMEMLIMIT ;; esac
+    case $XRAY_GOGC in '' | auto) XRAY_GOGC=$XP_AUTO_GOGC ;; esac
     JOB_STATE=$RUN_DIR/xray-panel-job.json
     JOB_LOG=$RUN_DIR/xray-panel-job.log
     CORE_CHECK=$RUN_DIR/xray-panel-core-check.json
     VERSION_CACHE=$RUN_DIR/xray-panel-version.cache
     SOCKS_HEX=$(xp_hex_endpoint "$SOCKS_HOST" "$SOCKS_PORT") || SOCKS_HEX=
+    SOCKS_HEX_BE=$(xp_hex_endpoint "$SOCKS_HOST" "$SOCKS_PORT" be) || SOCKS_HEX_BE=
+    WATCHDOG_STATE=$RUN_DIR/xray-panel-watchdog.state
+    WATCHDOG_LOG=$RUN_DIR/xray-panel-watchdog.log
     JOB_ID=${JOB_ID:-}
     JOB_KIND=${JOB_KIND:-}
     JOB_STEPS=""
@@ -275,10 +322,11 @@ xp_xray_pid() {
     return 1
 }
 
-# Слушает ли кто-то SOCKS-порт (LISTEN = 0A в /proc/net/tcp).
+# Слушает ли кто-то SOCKS-порт (LISTEN = 0A в /proc/net/tcp). Адрес — в обоих
+# порядках байтов (см. xp_hex_endpoint).
 xp_listening() {
     [ -n "$SOCKS_HEX" ] || return 1
-    grep -qiE "^ *[0-9]+: $SOCKS_HEX [0-9A-Fa-f]{8}:[0-9A-Fa-f]{4} 0A " "$PROC_DIR/net/tcp" 2>/dev/null
+    grep -qiE "^ *[0-9]+: ($SOCKS_HEX|$SOCKS_HEX_BE) [0-9A-Fa-f]{8}:[0-9A-Fa-f]{4} 0A " "$PROC_DIR/net/tcp" 2>/dev/null
 }
 
 # Шаг ожидания: 0.5 с, если sleep понимает дроби (не POSIX), иначе 1 с.

@@ -220,6 +220,7 @@ textarea, input:not([type]), input[type="text"] {
   background: var(--bg); color: var(--text); font: inherit; padding: 10px 12px;
 }
 textarea { resize: vertical; min-height: 96px; }
+textarea.code.report { min-height: 220px; font-size: 12px; }
 textarea.code { min-height: 320px; line-height: 1.4; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
 textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
 
@@ -321,3 +322,4 @@ details summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
 }
 .toast.bad { background: #7f1d1d; }
 .toast.ok { background: #14532d; }
+.toast.warn { background: #78350f; }

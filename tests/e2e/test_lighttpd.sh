@@ -65,6 +65,41 @@ assert_eq "$?" 0 "повторный install.sh (запуск из катало�
 assert_eq "$(md5sum <"$ROOT/opt/etc/xray-panel/htdigest")" "$HT_MD5" "пароль не сброшен"
 assert_contains "$(cat "$PCONF")" "XRAY_BIN=$SB/opt/sbin/xray" "panel.conf не перезаписан"
 
+section "Установщик ставит только недостающие пакеты"
+# opkg install для уже стоящего пакета может его обновить — при обновлении
+# панели установщик opkg не трогает, если всё на месте.
+PKG_STATUS=$ROOT/opt/lib/opkg/status
+mkdir -p "$ROOT/opt/lib/opkg"
+[ -f "$PKG_STATUS" ] && cp "$PKG_STATUS" "$SB/status.saved"
+PANEL_PKGS="lighttpd lighttpd-mod-cgi lighttpd-mod-auth lighttpd-mod-authn_file lighttpd-mod-setenv lua5.4 flock curl"
+pkg_status() {
+    : >"$PKG_STATUS"
+    for _p in "$@"; do
+        printf 'Package: %s\nVersion: 1.0-1\nStatus: install user installed\n\n' "$_p" >>"$PKG_STATUS"
+    done
+}
+# shellcheck disable=SC2086
+pkg_status $PANEL_PKGS
+: >"$SB/ctl/opkg.calls"
+(cd "$REPO" && PATH="$SB/opt/bin:$PATH" sh install.sh --root "$ROOT" --no-start --yes \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD") >"$SB/install-pkg1.log" 2>&1
+assert_eq "$?" 0 "обновление, когда все пакеты уже стоят"
+assert_contains "$(cat "$SB/install-pkg1.log")" "Нужные пакеты уже установлены" "установщик так и пишет"
+assert_eq "$(cat "$SB/ctl/opkg.calls")" "" "opkg не вызывался: ни update, ни install"
+# shellcheck disable=SC2046,SC2086
+pkg_status $(printf '%s\n' $PANEL_PKGS | grep -vx curl)
+: >"$SB/ctl/opkg.calls"
+(cd "$REPO" && PATH="$SB/opt/bin:$PATH" sh install.sh --root "$ROOT" --no-start --yes \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD") >"$SB/install-pkg2.log" 2>&1
+assert_eq "$?" 0 "обновление, когда не хватает curl"
+assert_eq "$(cat "$SB/ctl/opkg.calls")" "update
+install curl" "opkg ставит только curl"
+assert_eq "$(cat "$ROOT/opt/etc/xray-panel/.installed-packages" 2>/dev/null)" "curl" \
+    "в списке «поставлено установщиком» — только curl"
+# Как было: следующие разделы списка пакетов не ждут.
+rm -f "$ROOT/opt/etc/xray-panel/.installed-packages" "$PKG_STATUS"
+[ -f "$SB/status.saved" ] && mv "$SB/status.saved" "$PKG_STATUS"
+
 section "Установщик ставит ядро, если его нет (--with-xray)"
 xray_stop
 rm -f "$SB/opt/sbin/xray" "$SB/opt/etc/init.d/S24xray"
@@ -203,14 +238,18 @@ for p in /lib/app.lua /bin/job.sh /../../opt/etc/xray-panel/htdigest /cgi-bin/..
 done
 
 ###########################################################################
-section "Сторож журнала: LOG_GUARD_INTERVAL=0 — без фонового процесса"
+section "Сторож: обе проверки выключены — без фонового процесса"
 OLD_GUARD=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
 echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
+sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-logonly.log" 2>&1
+GUARD_PID=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
+check "без проверки журнала сторож нужен для Xray — работает" kill -0 "$GUARD_PID"
+echo "WATCHDOG_INTERVAL=0" >>"$PCONF"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-noguard.log" 2>&1
-assert_contains "$(cat "$SB/s85-noguard.log")" "сторож журнала отключён" "restart: сторож отключён"
-check "прежний сторож остановлен" sh -c "[ -n '$OLD_GUARD' ] && ! kill -0 '$OLD_GUARD' 2>/dev/null"
+assert_contains "$(cat "$SB/s85-noguard.log")" "сторож отключён" "restart: сторож отключён"
+check "прежний сторож остановлен" sh -c "[ -n '$OLD_GUARD' ] && ! kill -0 '$OLD_GUARD' 2>/dev/null && ! kill -0 '$GUARD_PID' 2>/dev/null"
 check "PID-файла сторожа нет" test ! -e "$ROOT/var/run/xray-panel-logguard.pid"
-assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "отключён (LOG_GUARD_INTERVAL=0)" "status: сторож отключён"
+assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "отключён (LOG_GUARD_INTERVAL=0 и WATCHDOG_INTERVAL=0)" "status: сторож отключён"
 write_panel_conf "$ROOT/opt/share/xray-panel" "PANEL_HOST=127.0.0.1
 PANEL_PORT=$PORT"
 chmod 600 "$PCONF"
@@ -246,5 +285,123 @@ check "файлы панели удалены" test ! -e "$ROOT/opt/share/xray-p
 check "настройки удалены" test ! -e "$ROOT/opt/etc/xray-panel"
 check "автозапуск удалён" test ! -e "$ROOT/opt/etc/init.d/S85xray-panel"
 check "конфиг Xray не тронут" test -f "$SB/opt/etc/xray/config.json"
+check "ядро Xray не тронуто" test -x "$SB/opt/sbin/xray"
+
+# Поставить панель в песочницу заново (панель управляет моками).
+reinstall_panel() {
+    printf '%s\n' "${1:-$PASS}" | sh "$REPO/install.sh" --root "$ROOT" --skip-packages --no-start --yes \
+        --host 127.0.0.1 --port "$PORT" --user admin --password-stdin \
+        --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD" >"$SB/reinstall.log" 2>&1 || return 1
+    write_panel_conf "$ROOT/opt/share/xray-panel" "PANEL_HOST=127.0.0.1
+PANEL_PORT=$PORT"
+    chmod 600 "$PCONF"
+}
+
+# Вернуть Xray в песочницу: пакет xray-core, конфиг, мок S24xray (не панели).
+restore_xray() {
+    "$SB/opt/bin/opkg" install xray-core >/dev/null 2>&1
+    mkdir -p "$SB/opt/etc/xray"
+    "$LUA" "$TESTS_DIR/tools/mkconfig.lua" "$LINK_OLD" >"$SB/opt/etc/xray/config.json"
+    install_mock S24xray "$SB/opt/etc/init.d/S24xray"
+    xray_start
+}
+
+add_pkg() {
+    printf 'Package: %s\nVersion: 1.0-1\nStatus: install user installed\n\n' "$1" >>"$SB/opt/lib/opkg/status"
+}
+
+###########################################################################
+section "Полное удаление: uninstall.sh --all (скрипт запуска создала панель)"
+check "панель поставлена заново" reinstall_panel
+assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" "Создан панелью keenetic-entware-xray-panel" \
+    "S24xray из шаблона панели (с пометкой)"
+cp "$SB/opt/etc/xray/config.json" "$SB/opt/etc/xray/config.json.bak"
+: >"$SB/opt/sbin/xray.bak"
+printf 'lighttpd\nlua5.4\nbad;name\n' >"$ROOT/opt/etc/xray-panel/.installed-packages"
+add_pkg lighttpd
+add_pkg lua5.4
+add_pkg curl
+xray_start
+XPID=$(xray_pid)
+check "Xray работает до удаления" kill -0 "$XPID"
+: >"$SB/ctl/opkg.calls"
+sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --all --yes >"$SB/uninstall-all.log" 2>&1
+assert_eq "$?" 0 "uninstall.sh --all"
+check "Xray остановлен" sh -c "! kill -0 '$XPID' 2>/dev/null"
+check "пакет xray-core удалён" sh -c "! grep -qx 'Package: xray-core' '$SB/opt/lib/opkg/status'"
+check "бинарник Xray удалён" test ! -e "$SB/opt/sbin/xray"
+check "резервная копия ядра удалена" test ! -e "$SB/opt/sbin/xray.bak"
+check "S24xray панели удалён" test ! -e "$SB/opt/etc/init.d/S24xray"
+check "конфиг и его копия удалены" test ! -e "$SB/opt/etc/xray/config.json" -a ! -e "$SB/opt/etc/xray/config.json.bak"
+check "пустой каталог конфигов удалён" test ! -e "$SB/opt/etc/xray"
+check "PID-файл Xray удалён" test ! -e "$SB/var/run/opt-xray.pid"
+check "пакеты, поставленные установщиком, удалены" \
+    sh -c "! grep -qx 'Package: lighttpd' '$SB/opt/lib/opkg/status' && ! grep -qx 'Package: lua5.4' '$SB/opt/lib/opkg/status'"
+check "чужой пакет curl остался" grep -qx 'Package: curl' "$SB/opt/lib/opkg/status"
+assert_contains "$(cat "$SB/ctl/opkg.calls")" "--autoremove remove lua5.4" "пакеты удаляются с --autoremove"
+assert_not_contains "$(cat "$SB/ctl/opkg.calls")" "bad;name" "имя пакета с недопустимыми символами пропущено"
+assert_contains "$(cat "$SB/uninstall-all.log")" "осталось подключение Proxy0" "напоминание про Proxy0"
+assert_contains "$(cat "$SB/uninstall-all.log")" "панель и Xray удалены" "итог"
+check "файлы и настройки панели удалены" test ! -e "$ROOT/opt/share/xray-panel" -a ! -e "$ROOT/opt/etc/xray-panel"
+
+section "uninstall.sh --all: чужой скрипт запуска и --keep-xray-config"
+restore_xray
+check "панель поставлена заново" reinstall_panel
+XPID=$(xray_pid)
+sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --all --keep-xray-config --yes >"$SB/uninstall-all2.log" 2>&1
+assert_eq "$?" 0 "uninstall.sh --all --keep-xray-config"
+check "Xray остановлен" sh -c "! kill -0 '$XPID' 2>/dev/null"
+check "пакет xray-core удалён" test ! -e "$SB/opt/sbin/xray"
+check "чужой S24xray оставлен" test -f "$SB/opt/etc/init.d/S24xray"
+assert_contains "$(cat "$SB/uninstall-all2.log")" "создан не панелью" "объяснение, почему скрипт оставлен"
+check "конфиг Xray сохранён" test -f "$SB/opt/etc/xray/config.json"
+
+section "uninstall.sh --all: opkg занят — понятная ошибка, остальное удаляется"
+restore_xray
+check "панель поставлена заново" reinstall_panel
+touch "$SB/ctl/remove_fail"
+sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --all --yes >"$SB/uninstall-all3.log" 2>&1
+assert_eq "$?" 0 "uninstall.sh --all при занятом opkg"
+rm -f "$SB/ctl/remove_fail"
+assert_contains "$(cat "$SB/uninstall-all3.log")" "Не удалось удалить пакеты: xray-core" "называет неудалённый пакет"
+assert_contains "$(cat "$SB/uninstall-all3.log")" "opkg remove xray-core" "подсказывает команду"
+check "конфиг всё равно удалён" test ! -e "$SB/opt/etc/xray/config.json"
+check "панель всё равно удалена" test ! -e "$ROOT/opt/share/xray-panel"
+"$SB/opt/bin/opkg" remove xray-core >/dev/null 2>&1
+
+###########################################################################
+section "Чистая переустановка: install.sh --clean"
+restore_xray
+add_pkg xray
+add_pkg lighttpd
+check "панель поставлена заново" reinstall_panel
+echo "lighttpd" >"$ROOT/opt/etc/xray-panel/.installed-packages"
+(cd "$REPO" && sh install.sh --root "$ROOT" --clean --skip-packages --no-start --yes \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD" </dev/null) >"$SB/clean-nopass.log" 2>&1
+assert_eq "$?" 1 "--clean без пароля и терминала — отказ"
+assert_contains "$(cat "$SB/clean-nopass.log")" "нужен пароль" "причина отказа"
+check "…и ничего не удалено" test -f "$ROOT/opt/share/xray-panel/lib/app.lua" -a -f "$SB/opt/etc/xray/config.json"
+(cd "$REPO" && sh install.sh --root "$ROOT" --keep-xray-config --skip-packages --no-start --yes \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD" </dev/null) >"$SB/clean-keep.log" 2>&1
+assert_eq "$?" 1 "--keep-xray-config без --clean — ошибка"
+
+XPID=$(xray_pid)
+NEWPASS=clean-pass-2
+printf '%s\n' "$NEWPASS" | (cd "$REPO" && sh install.sh --root "$ROOT" --clean --skip-packages --no-start --yes \
+    --password-stdin --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD") >"$SB/clean.log" 2>&1
+assert_eq "$?" 0 "install.sh --clean"
+assert_contains "$(cat "$SB/clean.log")" "Удаляю панель и Xray" "сначала удаление"
+assert_contains "$(cat "$SB/clean.log")" "Ставлю заново" "затем установка"
+check "Xray остановлен" sh -c "! kill -0 '$XPID' 2>/dev/null"
+check "мета-пакет xray удалён" sh -c "! grep -qx 'Package: xray' '$SB/opt/lib/opkg/status'"
+check "…вместе со своим S24xray" test ! -e "$SB/opt/etc/init.d/S24xray"
+check "ядро удалено" test ! -e "$SB/opt/sbin/xray"
+check "конфиг Xray удалён" test ! -e "$SB/opt/etc/xray/config.json"
+check "панель поставлена" test -f "$ROOT/opt/share/xray-panel/lib/app.lua" -a -x "$ROOT/opt/etc/init.d/S85xray-panel"
+assert_eq "$(cut -d: -f3 "$ROOT/opt/etc/xray-panel/htdigest")" \
+    "$(printf 'admin:xray-panel:%s' "$NEWPASS" | md5sum | cut -d' ' -f1)" "новый пароль"
+assert_contains "$(cat "$ROOT/opt/etc/xray-panel/panel.conf")" "PANEL_PORT=$PORT" "порт прежней установки сохранён"
+assert_eq "$(cat "$ROOT/opt/etc/xray-panel/.installed-packages")" "lighttpd" "список пакетов панели пережил переустановку"
+check "lighttpd при --clean не удалялся" grep -qx 'Package: lighttpd' "$SB/opt/lib/opkg/status"
 
 finish

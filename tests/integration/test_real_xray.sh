@@ -228,8 +228,14 @@ APPLY_TIMEOUT=20"
     expect_json data.xray.version 26.10.31
     XPID=$(cat "$SB/var/run/opt-xray.pid" 2>/dev/null)
     assert_contains "$(tr '\000' ' ' <"/proc/$XPID/cmdline" 2>/dev/null)" "run -confdir $SB/opt/etc/xray" "Xray запущен с -confdir"
-    check "GOMEMLIMIT=24MiB дошёл до процесса Xray" sh -c "tr '\\000' '\\n' </proc/$XPID/environ | grep -qx GOMEMLIMIT=24MiB"
-    check "GOGC=25 дошёл до процесса Xray" sh -c "tr '\\000' '\\n' </proc/$XPID/environ | grep -qx GOGC=25"
+    # PROC_DIR=/proc: лимиты подобраны по памяти этой машины (xp_mem_profile).
+    # shellcheck disable=SC2016
+    EXP=$(PROC_DIR=/proc sh -c '. "$1/bin/common.sh"; xp_mem_profile; echo "$XP_AUTO_GOMEMLIMIT $XP_AUTO_GOGC"' sh "$REPO")
+    EXP_GM=${EXP% *}
+    EXP_GC=${EXP#* }
+    assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" "GOMEMLIMIT=\"$EXP_GM\"" "в S24xray лимит по объёму памяти ($EXP_GM)"
+    check "GOMEMLIMIT=$EXP_GM дошёл до процесса Xray" sh -c "tr '\\000' '\\n' </proc/$XPID/environ | grep -qx GOMEMLIMIT=$EXP_GM"
+    check "GOGC=$EXP_GC дошёл до процесса Xray" sh -c "tr '\\000' '\\n' </proc/$XPID/environ | grep -qx GOGC=$EXP_GC"
     "$SB/opt/etc/init.d/S24xray" stop >/dev/null 2>&1
     check "после stop процесса нет" test ! -d "/proc/$XPID"
     check "после stop порт закрыт" sh -c "! grep -qi '0100007F:0438 00000000:0000 0A' /proc/net/tcp"

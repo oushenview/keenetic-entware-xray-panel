@@ -480,7 +480,7 @@ function M.validate(cfg, opts)
     table.sort(found)
     local shown = {}
     for i = 1, math.min(3, #found) do shown[i] = found[i] end
-    E(("Найдены правила geoip:/geosite: (%s%s) — на роутере со 128 МБ памяти они вызывают её нехватку. "
+    E(("Найдены правила geoip:/geosite: (%s%s) — базы geoip/geosite занимают десятки мегабайт, и роутеру со 128–256 МБ не хватает памяти. "
       .. "Используйте явные IP-адреса и домены."):format(table.concat(shown, ", "), #found > 3 and ", …" or ""))
   end
 

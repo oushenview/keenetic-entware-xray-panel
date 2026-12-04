@@ -16,10 +16,11 @@ local xray = require("xray")
 local ndm = require("ndm")
 local jobs = require("jobs")
 local redact = require("redact")
+local report = require("report")
 
 local M = {}
 
-M.VERSION = "1.1.0"
+M.VERSION = "1.2.0"
 
 local BUSY_MSG = "Сейчас выполняется другая операция. Дождитесь её завершения."
 
@@ -84,6 +85,18 @@ local function trim_xray_log(c)
   end
 end
 
+--- Лимиты памяти Xray, которые панель пишет в новый S24xray и использует
+--- при проверке конфига: из panel.conf или (auto) по объёму памяти роутера.
+local function effective_limits(c, memory)
+  local p = sysinfo.mem_profile(memory and memory.ram_total_kb)
+  local auto = true
+  local gm, gc = c.XRAY_GOMEMLIMIT, c.XRAY_GOGC
+  if gm ~= nil and gm ~= "" and gm ~= "auto" then p.gomemlimit = gm; auto = false end
+  if gc ~= nil and gc ~= "" and gc ~= "auto" then p.gogc = gc; auto = false end
+  p.auto = auto
+  return p
+end
+
 local function h_status(ctx)
   local c = ctx.conf
   trim_xray_log(c)
@@ -113,7 +126,19 @@ local function h_status(ctx)
 
   local warnings = json.array()
   local function W(m) warnings[#warnings + 1] = m end
+  local memory = sysinfo.memory(c.PROC_DIR)
+  local profile = effective_limits(c, memory)
   local init = xray.init_info(c)
+  xs.init_limits = init.exists and {
+    gomemlimit = init.gomemlimit_value, gogc = init.gogc_value, by_panel = init.by_panel,
+  } or json.null
+  local watchdog = xray.watchdog_status(c)
+  watchdog.pidfile = init.exists and init.pidfile or false
+  if watchdog.enabled and watchdog.gave_up then
+    W("Xray падает снова и снова: сторож за последний час уже перезапускал его и больше не "
+      .. "перезапускает. Причину ищите в журнале Xray ниже; когда исправите — нажмите "
+      .. "«Перезапустить Xray», и сторож снова начнёт следить.")
+  end
   if not xs.binary_exists then
     W("Ядро Xray не установлено (нет " .. c.XRAY_BIN .. "). Установите его на вкладке «Ядро» "
       .. "кнопкой «Установить ядро».")
@@ -122,9 +147,10 @@ local function h_status(ctx)
     W("Нет скрипта автозапуска Xray " .. c.XRAY_INIT .. ": без него Xray не запустится после "
       .. "перезагрузки роутера. Панель создаст его на вкладке «Ядро».")
   elseif not init.gomemlimit then
-    W("В скрипте запуска " .. c.XRAY_INIT .. " не задан GOMEMLIMIT: на роутере со 128 МБ "
-      .. "Xray может занять слишком много памяти. Не запускайте «opkg upgrade» для всех пакетов — "
-      .. "он заменяет этот скрипт стандартным.")
+    W(("В скрипте запуска %s не задан GOMEMLIMIT: без лимита Xray со временем может занять "
+      .. "слишком много памяти. Для этого роутера (%d МБ) подойдут GOMEMLIMIT=\"%s\" и GOGC=\"%s\". "
+      .. "Не запускайте «opkg upgrade» для всех пакетов — он заменяет этот скрипт стандартным.")
+      :format(c.XRAY_INIT, profile.class, profile.gomemlimit, profile.gogc))
   end
   if init.mode ~= "config" then
     local extras = xray.confdir_extras(c)
@@ -146,11 +172,22 @@ local function h_status(ctx)
     proxy = ndm.proxy_status(c),
     server = server or json.null,
     config_error = cfg_err,
-    memory = sysinfo.memory(c.PROC_DIR) or json.null,
+    memory = memory or json.null,
+    mem_profile = profile,
     backups = { config = cfg_backup, core = core_backup },
     log = { size = util.file_size(c.XRAY_LOG) or 0, max_kb = c:num("XRAY_LOG_MAX_KB") },
+    watchdog = watchdog,
     job = job_summary(jobs.read(c, false)),
     warnings = warnings,
+  }
+end
+
+--- Отчёт для диагностики: текст без секретов (lib/report.lua).
+local function h_report(ctx)
+  local _, st = h_status(ctx)
+  return 200, {
+    text = report.build(ctx.conf, st),
+    filename = os.date("xray-panel-report-%Y%m%d-%H%M.txt"),
   }
 end
 
@@ -418,7 +455,7 @@ end
 ---------------------------------------------------------------------------
 
 -- Точка расширения v2 (резервные профили): маршруты /profiles* добавятся
--- сюда, данные — в PROFILES_DIR (см. README, раздел «План развития»).
+-- сюда, данные — в PROFILES_DIR (см. docs/development.md, раздел «Планы»).
 M.routes = {
   GET = {
     ["/status"] = h_status,
@@ -426,6 +463,7 @@ M.routes = {
     ["/config"] = h_config_get,
     ["/core"] = h_core,
     ["/job"] = h_job,
+    ["/report"] = h_report,
   },
   POST = {
     ["/tunnel-check"] = h_tunnel_check,

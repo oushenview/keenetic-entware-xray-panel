@@ -32,9 +32,17 @@ PANEL_PORT=8088
 # XRAY_LOG_MAX_KB=512
 # XRAY_LOG_KEEP_KB=64
 # LOG_GUARD_INTERVAL=300
-# Лимиты памяти Go для проверки конфига (как в S24xray).
-# XRAY_GOMEMLIMIT=24MiB
-# XRAY_GOGC=25
+# Сторож Xray: раз в WATCHDOG_INTERVAL секунд проверяет, что Xray жив и слушает
+# SOCKS-порт. Если Xray упал (а не остановлен командой stop) — перезапускает
+# его, не больше 3 раз в час. 0 — сторож Xray выключен.
+# После изменения: /opt/etc/init.d/S85xray-panel restart
+# WATCHDOG_INTERVAL=60
+# Лимиты памяти Go для Xray: их панель пишет в новый скрипт запуска S24xray
+# (уже существующий не меняет) и использует при проверке конфига.
+# auto — по объёму памяти роутера: 128 МБ — 24MiB и 25, 256 МБ — 64MiB и 50,
+# 512 МБ и больше — 128MiB и 100. Можно задать своё, например XRAY_GOMEMLIMIT=48MiB.
+# XRAY_GOMEMLIMIT=auto
+# XRAY_GOGC=auto
 # SOCKS-вход Xray, к которому подключается Proxy0.
 # SOCKS_HOST=127.0.0.1
 # SOCKS_PORT=1080

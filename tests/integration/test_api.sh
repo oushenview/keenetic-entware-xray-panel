@@ -332,8 +332,9 @@ cgi POST /logs/clear '{}'
 expect_status 200
 assert_eq "$(wc -c <"$SB/tmp/opt-xray.log" | tr -d ' ')" 0 "журнал пуст"
 
-section "Журнал Xray обрезается и без фонового сторожа (LOG_GUARD_INTERVAL=0)"
+section "Журнал Xray обрезается и без фонового сторожа (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0)"
 write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=0
+WATCHDOG_INTERVAL=0
 XRAY_LOG_MAX_KB=8
 XRAY_LOG_KEEP_KB=2"
 GUARD="$SH_UNDER_TEST $REPO/bin/log-guard.sh"
@@ -368,7 +369,7 @@ write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=3"
 assert_eq "$(XRAY_PANEL_CONF=$PCONF $GUARD --interval)" 10 "интервал меньше 10 с поднимается до 10"
 write_panel_conf "$REPO"
 # shellcheck disable=SC2086
-assert_eq "$(XRAY_PANEL_CONF=$PCONF $GUARD --interval)" 300 "по умолчанию — раз в 300 с"
+assert_eq "$(XRAY_PANEL_CONF=$PCONF $GUARD --interval)" 60 "по умолчанию — раз в 60 с (сторож Xray)"
 
 ###########################################################################
 section "Проверка туннеля"
@@ -661,6 +662,161 @@ rm -rf "$SB/opt/etc/xray"
 mv "$SB/xray.moved" "$SB/opt/etc/xray"
 cp "$SB/S24xray.mock" "$SB/opt/etc/init.d/S24xray"
 xray_start
+
+###########################################################################
+section "Сторож Xray"
+WD_STATE=$SB/tmp/xray-panel-watchdog.state
+WD_LOG=$SB/tmp/xray-panel-watchdog.log
+# Одна проверка сторожа — как в фоновом цикле log-guard.sh.
+wd() {
+    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --watchdog
+}
+wd_state() {
+    sed -n "s/^$1=//p" "$WD_STATE" 2>/dev/null
+}
+# «Падение»: процесс завершается сам, PID-файл остаётся (stop его удаляет).
+xray_crash() {
+    kill "$(xray_pid)" 2>/dev/null
+    _i=0
+    while [ "$_i" -lt 30 ] && [ -d "$SB/proc/$(xray_pid)" ]; do sleep 0.1; _i=$((_i + 1)); done
+}
+rm -f "$WD_STATE" "$WD_LOG"
+wait_lock_free
+xray_start
+wd
+assert_eq "$(wd_state state)" ok "Xray работает — сторож доволен"
+cgi GET /status
+expect_json data.watchdog.enabled true "сторож включён"
+expect_json data.watchdog.interval 60
+expect_json data.watchdog.state ok
+expect_json data.watchdog.stale false "сторож отмечается"
+expect_json data.watchdog.pidfile true "скрипт запуска пишет PID-файл — сторож может следить"
+
+OLD_XPID=$(xray_pid)
+xray_crash
+check "PID-файл остался после падения" test -f "$SB/var/run/opt-xray.pid"
+wd
+assert_eq "$(wd_state state)" suspect "первая неудачная проверка — только подозрение"
+check "после первой проверки Xray не перезапускался" test ! -d "$SB/proc/$(xray_pid)"
+wd
+assert_eq "$(wd_state state)" restarted "вторая подряд — перезапуск"
+wait_job
+assert_eq "$JOB_STATUS" ok "задача сторожа завершилась успешно"
+expect_json data.job.kind watchdog "задача — от сторожа"
+check "Xray снова работает" test -n "$(xray_pid)" -a -d "$SB/proc/$(xray_pid)" -a "$(xray_pid)" != "$OLD_XPID"
+assert_contains "$(cat "$WD_LOG")" "процесс Xray завершился — перезапускаю Xray" "событие в журнале сторожа"
+assert_contains "$(cat "$SB/tmp/opt-xray.log")" "сторож: процесс Xray завершился" "событие видно и в журнале Xray"
+assert_eq "$(wd_state last_reason)" dead "причина: процесс завершился"
+cgi GET /status
+expect_json data.watchdog.restarts_hour 1 "один перезапуск за час"
+assert_contains "$(jget data.watchdog.events)" "перезапускаю Xray" "события сторожа в статусе"
+
+section "Сторож: остановка командой stop — не падение"
+wait_lock_free
+xray_stop
+wd
+wd
+assert_eq "$(wd_state state)" stopped "остановлен вручную — сторож не вмешивается"
+check "Xray не запускался" test -z "$(xray_pid)"
+xray_start
+
+section "Сторож: во время операции панели Xray не трогает"
+wait_lock_free
+"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 2 &
+LOCK_HOLDER=$!
+sleep 0.3
+xray_crash
+wd
+wd
+assert_eq "$(wd_state state)" busy "идёт операция — сторож ждёт"
+check "Xray не перезапускался во время операции" test ! -d "$SB/proc/$(xray_pid)"
+wait "$LOCK_HOLDER"
+wd
+wd
+assert_eq "$(wd_state state)" restarted "операция закончилась — перезапуск"
+wait_job
+
+section "Сторож: не больше 3 перезапусков за час"
+wait_lock_free
+NOW=$(date +%s)
+printf 'state=ok\nchecked=%s\nfails=0\nrestarts=%s %s %s\ngave_up=0\nlast_restart=%s\nlast_reason=dead\n' \
+    "$NOW" "$((NOW - 100))" "$((NOW - 50))" "$((NOW - 10))" "$((NOW - 10))" >"$WD_STATE"
+xray_crash
+wd
+wd
+assert_eq "$(wd_state state)" gave_up "после 3 перезапусков за час — сдаётся"
+check "Xray не перезапускался" test ! -d "$SB/proc/$(xray_pid)"
+assert_contains "$(cat "$WD_LOG")" "больше не перезапускает" "объяснение в журнале сторожа"
+cgi GET /status
+assert_contains "$(jget data.warnings)" "падает снова и снова" "предупреждение в статусе"
+expect_json data.watchdog.gave_up true
+wd
+assert_eq "$(wd_state state)" gave_up "и дальше не перезапускает"
+xray_start
+wd
+assert_eq "$(wd_state state)" ok "Xray запустили вручную — сторож снова следит"
+assert_eq "$(wd_state gave_up)" 0 "флаг «сдался» сброшен"
+assert_contains "$(cat "$WD_LOG")" "снова работает" "событие «снова работает»"
+# Перезапуски старше часа не считаются.
+printf 'state=ok\nchecked=%s\nfails=0\nrestarts=%s %s %s\ngave_up=0\nlast_restart=0\nlast_reason=\n' \
+    "$NOW" "$((NOW - 7300))" "$((NOW - 7200))" "$((NOW - 3700))" >"$WD_STATE"
+wd
+assert_eq "$(wd_state restarts)" "" "старые перезапуски забыты"
+
+section "Сторож: процесс жив, но порт не слушается"
+wait_lock_free
+xray_stop
+touch "$SB/ctl/nolisten"
+xray_start
+wd
+wd
+assert_eq "$(wd_state state)" restarted "порт не слушается две проверки — перезапуск"
+assert_eq "$(wd_state last_reason)" port "причина: порт"
+wait_job
+rm -f "$SB/ctl/nolisten"
+wait_lock_free
+xray_stop
+xray_start
+
+section "Сторож: интервал и выключение"
+guard_interval() {
+    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --interval
+}
+assert_eq "$(guard_interval)" 60 "по умолчанию — меньший из интервалов (60 с сторожа Xray)"
+echo "WATCHDOG_INTERVAL=0" >>"$PCONF"
+assert_eq "$(guard_interval)" 300 "сторож Xray выключен — интервал журнала"
+cgi GET /status
+expect_json data.watchdog.enabled false "статус: сторож выключен"
+echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
+assert_eq "$(guard_interval)" 0 "оба выключены — без фонового процесса"
+write_panel_conf "$REPO"
+echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
+assert_eq "$(guard_interval)" 60 "журнал без сторожа, но сторож Xray включён — процесс нужен"
+echo "WATCHDOG_INTERVAL=3" >>"$PCONF"
+assert_eq "$(guard_interval)" 10 "не чаще раза в 10 секунд"
+write_panel_conf "$REPO"
+
+###########################################################################
+section "Отчёт для диагностики"
+printf '2026/12/04 10:00:00 [Warning] failed to dial old.example.com:443 > vless://%s@old.example.com:443?pbk=%s\n' \
+    "$UUID_TEST" "$PBK_TEST" >>"$SB/tmp/opt-xray.log"
+cgi GET /report
+expect_status 200
+REPORT=$(jget data.text)
+assert_contains "$REPORT" "Модель: Viva (KN-1910), KeeneticOS 5.1.10" "модель и версия KeeneticOS"
+assert_contains "$REPORT" "Ядро: 26." "версия ядра"
+assert_contains "$REPORT" "SOCKS-порт слушается: да" "порт"
+assert_contains "$REPORT" "Лимиты для Xray (класс 128 МБ): GOMEMLIMIT=24MiB, GOGC=25" "класс памяти"
+assert_contains "$REPORT" "Адрес: o***.com:443" "адрес сервера замаскирован"
+assert_contains "$REPORT" "Proxy0: up" "Proxy0"
+assert_contains "$REPORT" "== Журнал Xray" "журнал Xray"
+assert_not_contains "$REPORT" "$UUID_TEST" "в отчёте нет UUID"
+assert_not_contains "$REPORT" "$PBK_TEST" "в отчёте нет ключа REALITY"
+assert_not_contains "$REPORT" "old.example.com" "в отчёте нет адреса сервера — даже из журнала"
+assert_not_contains "$REPORT" "6ba8" "в отчёте нет shortId"
+assert_contains "$(jget data.filename)" "xray-panel-report-" "имя файла"
+CT=text/plain cgi POST /report '{}'
+expect_status 405 "отчёт — только GET"
 
 ###########################################################################
 section "Секреты не утекают"

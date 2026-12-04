@@ -30,7 +30,39 @@ end
 T.test("hex_ipv4", function()
   T.eq(sysinfo.hex_ipv4("127.0.0.1"), "0100007F")
   T.eq(sysinfo.hex_ipv4("192.168.1.1"), "0101A8C0")
+  T.eq(sysinfo.hex_ipv4("127.0.0.1", true), "7F000001", "big-endian")
   T.eq(sysinfo.hex_ipv4("bad"), nil)
+end)
+
+T.test("listening: big-endian MIPS печатает адрес в другом порядке байтов", function()
+  local d = T.tmpdir()
+  T.write(d .. "/net/tcp",
+    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    .. "   0: 7F000001:0438 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 222 1\n")
+  T.eq(sysinfo.listening(d, "127.0.0.1", 1080), true)
+  T.eq(sysinfo.listening(d, "127.0.0.1", 1081), false)
+end)
+
+T.test("mem_profile: лимиты Xray по объёму памяти", function()
+  T.eq(sysinfo.mem_profile(124000), { class = 128, gomemlimit = "24MiB", gogc = "25" }, "128 МБ")
+  T.eq(sysinfo.mem_profile(196608).class, 128, "граница 192 МБ")
+  T.eq(sysinfo.mem_profile(249000), { class = 256, gomemlimit = "64MiB", gogc = "50" }, "256 МБ")
+  T.eq(sysinfo.mem_profile(500000), { class = 512, gomemlimit = "128MiB", gogc = "100" }, "512 МБ")
+  T.eq(sysinfo.mem_profile(1000000).class, 512, "1 ГБ")
+  T.eq(sysinfo.mem_profile(nil).class, 128, "не удалось прочитать — самые осторожные значения")
+end)
+
+T.test("mem_profile совпадает с xp_mem_profile в bin/common.sh", function()
+  for _, kb in ipairs({ 0, 124000, 196608, 196609, 249000, 393216, 393217, 1000000 }) do
+    local d = T.tmpdir()
+    T.write(d .. "/meminfo", ("MemTotal:  %d kB\nMemFree: 1000 kB\n"):format(kb))
+    local p = io.popen("cd '" .. T.root .. "' && PROC_DIR='" .. d .. "' sh -c '. bin/common.sh; "
+      .. "PROC_DIR=\"$PROC_DIR\" xp_mem_profile; echo \"$XP_MEM_CLASS $XP_AUTO_GOMEMLIMIT $XP_AUTO_GOGC\"'")
+    local out = p:read("a")
+    p:close()
+    local lp = sysinfo.mem_profile(kb)
+    T.eq(out, ("%d %s %s\n"):format(lp.class, lp.gomemlimit, lp.gogc), "MemTotal " .. kb)
+  end
 end)
 
 T.test("memory", function()

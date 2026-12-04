@@ -4,7 +4,9 @@
 # Запускается только из api.lua с фиксированными аргументами:
 #     job.sh <тип> <id>        — запустить фоновую задачу (состояние —
 #                                 в /tmp/xray-panel-job.json);
-#     job.sh test-sync <id>    — синхронная проверка /tmp/xray-panel-test.<id>.json.
+#     job.sh test-sync <id>    — синхронная проверка /tmp/xray-panel-test.<id>.json;
+#     job.sh watchdog <id>     — перезапуск упавшего Xray (вызывает сторож
+#                                 log-guard.sh, а не api.lua).
 # <id> формирует api.lua (только [a-z0-9-]). Пользовательские данные сюда
 # не передаются: кандидат конфига лежит в /tmp/xray-panel-candidate.<id>.json
 # (права 600), свой файл у каждого запроса.
@@ -36,7 +38,7 @@ XP_ROLE=${3:-launch}
 XP_LOCK_WAIT=3
 
 case $JOB_KIND in
-    apply | rollback-config | restart | core-check | core-upgrade | core-rollback | core-delete-backup | core-install | test-sync) ;;
+    apply | rollback-config | restart | watchdog | core-check | core-upgrade | core-rollback | core-delete-backup | core-install | test-sync) ;;
     *)
         echo "job.sh: неизвестная задача: $JOB_KIND" >&2
         exit 64
@@ -234,6 +236,20 @@ job_restart() {
         return 0
     fi
     xp_finish failed verify "Xray не запустился после перезапуска. Посмотрите журнал ниже и раздел «Логи Xray»."
+    return 1
+}
+
+# Перезапуск от сторожа (log-guard.sh): Xray упал или не слушает порт.
+job_watchdog() {
+    xp_steps "restart verify"
+    xp_running restart "Сторож: Xray не работал — перезапускаю…"
+    xp_service restart
+    xp_running verify "Проверяю работу Xray…"
+    if xp_wait_healthy "$APPLY_TIMEOUT"; then
+        xp_finish ok verify "Сторож перезапустил Xray — он снова работает."
+        return 0
+    fi
+    xp_finish failed verify "Сторож перезапустил Xray, но он не заработал. Причина — в журнале ниже и в разделе «Журнал Xray»."
     return 1
 }
 
@@ -637,6 +653,7 @@ case $JOB_KIND in
     apply) job_apply ;;
     rollback-config) job_rollback_config ;;
     restart) job_restart ;;
+    watchdog) job_watchdog ;;
     core-check) job_core_check ;;
     core-upgrade) job_core_upgrade ;;
     core-rollback) job_core_rollback ;;

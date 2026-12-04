@@ -98,6 +98,22 @@ function M.log_tail(conf, n)
   return lines, size, true
 end
 
+-- Пометка в S24xray, созданном панелью из etc/S24xray.in: такой скрипт
+-- uninstall.sh --all удаляет, а чужой — нет.
+M.INIT_MARKER = "Создан панелью keenetic-entware-xray-panel"
+
+--- Значение переменной из скрипта запуска: GOMEMLIMIT="24MiB" -> "24MiB".
+--- Только безопасные символы — значение показывается в интерфейсе.
+local function init_value(text, name)
+  for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+    if not line:match("^%s*#") then
+      local v = line:match("%f[%w_]" .. name .. "=[\"']?([%w%.]+)")
+      if v then return v end
+    end
+  end
+  return nil
+end
+
 --- Особенности скрипта запуска: режим (-confdir / -c) и лимиты памяти.
 function M.init_info(conf)
   local text = util.read_file(conf.XRAY_INIT, 65536)
@@ -113,7 +129,46 @@ function M.init_info(conf)
     mode = mode,
     gomemlimit = text:find("GOMEMLIMIT", 1, true) ~= nil,
     gogc = text:find("GOGC", 1, true) ~= nil,
+    gomemlimit_value = init_value(text, "GOMEMLIMIT"),
+    gogc_value = init_value(text, "GOGC"),
+    by_panel = text:find(M.INIT_MARKER, 1, true) ~= nil,
+    -- Без PID-файла сторож не отличит падение Xray от остановки командой stop.
+    pidfile = (conf.XRAY_PIDFILE ~= nil and text:find(conf.XRAY_PIDFILE, 1, true) ~= nil)
+      or text:find("PIDFILE", 1, true) ~= nil,
   }
+end
+
+local WD_STATES = {
+  ok = true, busy = true, idle = true, stopped = true, suspect = true, gave_up = true, restarted = true,
+}
+
+--- Состояние сторожа Xray (bin/log-guard.sh) из /tmp/xray-panel-watchdog.state.
+function M.watchdog_status(conf, now)
+  now = now or os.time()
+  local interval = math.tointeger(tonumber(conf.WATCHDOG_INTERVAL)) or 60
+  if interval < 0 then interval = 0 end
+  if interval > 0 and interval < 10 then interval = 10 end
+  local res = { enabled = interval > 0, interval = interval }
+  if not res.enabled then return res end
+  local text = util.read_file(conf.RUN_DIR .. "/xray-panel-watchdog.state", 4096) or ""
+  local st = {}
+  for k, v in text:gmatch("([%w_]+)=([^\n]*)") do st[k] = v end
+  res.state = WD_STATES[st.state] and st.state or nil
+  res.checked = math.tointeger(tonumber(st.checked))
+  local last = math.tointeger(tonumber(st.last_restart))
+  res.last_restart = (last and last > 0) and last or nil
+  if st.last_reason == "dead" or st.last_reason == "port" then res.last_reason = st.last_reason end
+  local n = 0
+  for t in (st.restarts or ""):gmatch("%d+") do
+    if now - tonumber(t) < 3600 then n = n + 1 end
+  end
+  res.restarts_hour = n
+  res.gave_up = st.gave_up == "1"
+  -- Не отмечался дольше трёх интервалов — фоновый процесс не работает.
+  res.stale = res.checked == nil or now - res.checked > interval * 3 + 30
+  local lines = util.tail_lines(conf.RUN_DIR .. "/xray-panel-watchdog.log", 5, 8192)
+  res.events = redact.lines(lines or {})
+  return res
 end
 
 --- Посторонние *.json рядом с config.json: при запуске с -confdir Xray

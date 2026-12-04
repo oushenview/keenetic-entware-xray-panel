@@ -31,22 +31,49 @@ function M.memory(proc_dir)
   }
 end
 
---- "127.0.0.1" -> "0100007F" (формат /proc/net/tcp, little-endian).
-function M.hex_ipv4(ip)
+--- Лимиты памяти Go для Xray по объёму памяти роутера (MemTotal, КБ) —
+--- так же, как xp_mem_profile в bin/common.sh. MemTotal меньше номинала:
+--- у роутера на 128 МБ — около 120 МБ.
+M.MEM_PROFILES = {
+  { max_kb = 196608, class = 128, gomemlimit = "24MiB", gogc = "25" },
+  { max_kb = 393216, class = 256, gomemlimit = "64MiB", gogc = "50" },
+  { max_kb = math.huge, class = 512, gomemlimit = "128MiB", gogc = "100" },
+}
+
+function M.mem_profile(total_kb)
+  total_kb = tonumber(total_kb) or 0
+  for _, p in ipairs(M.MEM_PROFILES) do
+    if total_kb <= p.max_kb then
+      return { class = p.class, gomemlimit = p.gomemlimit, gogc = p.gogc }
+    end
+  end
+end
+
+--- "127.0.0.1" -> "0100007F" (формат /proc/net/tcp). Ядро печатает адрес
+--- числом в порядке байтов процессора: little-endian (mipsel, aarch64) —
+--- "0100007F", big-endian MIPS — "7F000001" (be = true).
+function M.hex_ipv4(ip, be)
   local a, b, c, d = tostring(ip):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
   if not a then return nil end
+  if be then
+    return string.format("%02X%02X%02X%02X", tonumber(a), tonumber(b), tonumber(c), tonumber(d))
+  end
   return string.format("%02X%02X%02X%02X", tonumber(d), tonumber(c), tonumber(b), tonumber(a))
 end
 
 --- Есть ли в тексте /proc/net/{tcp,udp} сокет ip:port в состоянии state.
+--- Адрес сравнивается в обоих порядках байтов (порт печатается одинаково).
 function M.socket_in_state(text, ip, port, state)
-  local hip = M.hex_ipv4(ip)
+  local hip, hip_be = M.hex_ipv4(ip), M.hex_ipv4(ip, true)
   if not hip then return false end
   local hport = string.format("%04X", tonumber(port) or 0)
   for line in (text or ""):gmatch("[^\n]+") do
     local lip, lport, st = line:match("^%s*%d+:%s+(%x+):(%x+)%s+%x+:%x+%s+(%x%x)")
-    if lip and lip:upper() == hip and lport:upper() == hport and st:upper() == state then
-      return true
+    if lip then
+      lip = lip:upper()
+      if (lip == hip or lip == hip_be) and lport:upper() == hport and st:upper() == state then
+        return true
+      end
     end
   end
   return false

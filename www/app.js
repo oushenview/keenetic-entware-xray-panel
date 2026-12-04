@@ -34,6 +34,7 @@
     'core-rollback': 'Возврат к резервному ядру',
     'core-delete-backup': 'Удаление резервной копии ядра',
     'core-install': 'Установка ядра Xray',
+    watchdog: 'Сторож: перезапуск Xray',
   };
   const STEP_LABELS = {
     test: 'Проверка конфига (xray run -test)',
@@ -221,7 +222,7 @@
     t.className = 'toast' + (kind ? ' ' + kind : '');
     t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.hidden = true; }, kind === 'bad' ? 8000 : 3500);
+    toastTimer = setTimeout(() => { t.hidden = true; }, kind === 'bad' || kind === 'warn' ? 8000 : 3500);
   }
 
   function showError(e) {
@@ -330,6 +331,34 @@
       h('div', { class: 'bar' + (cls ? ' ' + cls : '') }, fill));
   }
 
+  // Лимиты памяти Go из скрипта запуска; если они не те, что панель советует
+  // для этого объёма памяти, — подсказка.
+  function limitsRow(lim, prof) {
+    if (!lim) return null;
+    if (!lim.gomemlimit) return ['Лимит памяти', 'не задан в скрипте запуска', 'warn-text'];
+    let text = `${lim.gomemlimit}, GOGC ${lim.gogc || '—'}`;
+    if (prof && (prof.gomemlimit !== lim.gomemlimit || (lim.gogc && prof.gogc !== lim.gogc))) {
+      text += ` (для этого роутера советуем ${prof.gomemlimit} и ${prof.gogc})`;
+    }
+    return ['Лимит памяти', text];
+  }
+
+  const WD_REASONS = { dead: 'процесс завершился', port: 'не слушал порт' };
+
+  function watchdogRow(w) {
+    if (!w) return null;
+    if (!w.enabled) return ['Сторож', 'выключен (WATCHDOG_INTERVAL=0)'];
+    if (!w.pidfile) return ['Сторож', 'не следит: скрипт запуска не пишет PID-файл', 'warn-text'];
+    if (w.stale) return ['Сторож', 'не отвечает — перезапустите панель: S85xray-panel restart', 'warn-text'];
+    if (w.gave_up) return ['Сторож', 'перестал перезапускать Xray — см. предупреждение выше', 'bad'];
+    let text = `следит, проверка раз в ${w.interval} с`;
+    if (w.last_restart) {
+      text += `; перезапускал Xray ${fmtTime(w.last_restart)}`
+        + (WD_REASONS[w.last_reason] ? ` (${WD_REASONS[w.last_reason]})` : '');
+    }
+    return ['Сторож', text];
+  }
+
   function renderStatus(d) {
     const x = d.xray || {};
     if (x.running && x.listen_tcp) setPill('ok', 'Xray работает');
@@ -355,6 +384,8 @@
       // Только TCP: UDP-сокет Xray 26+ открывает на время UDP ASSOCIATE.
       ['SOCKS-порт', x.listen_tcp ? 'слушает' : 'не слушается',
         x.listen_tcp ? 'ok' : (x.running ? 'warn-text' : 'bad')],
+      limitsRow(x.init_limits, d.mem_profile),
+      watchdogRow(d.watchdog),
     ]);
 
     // Proxy0
@@ -417,7 +448,10 @@
           m.swap_used_kb / m.swap_total_kb, m.swap_used_kb > 65536 ? 'warn' : ''));
       }
     }
+    const prof = d.mem_profile;
     setKV($('r-kv'), [
+      prof && ['Класс памяти', `${prof.class === 512 ? '512 МБ и больше' : prof.class + ' МБ'}`
+        + ` — лимиты для Xray ${prof.gomemlimit} и GOGC ${prof.gogc}${prof.auto ? '' : ' (из panel.conf)'}`],
       ['Журнал Xray', d.log ? `${fmtBytes(d.log.size)} (обрезается после ${d.log.max_kb} КБ)` : ''],
       ['Панель', d.panel ? `версия ${d.panel.version}` : ''],
     ]);
@@ -457,6 +491,52 @@
     } catch (e) {
       pre.textContent = 'Не удалось загрузить журнал: ' + e.message;
     }
+  }
+
+  // ---------- Отчёт для диагностики ----------
+  async function makeReport() {
+    await withBusy($('btn-report'), 'Собираю…', async () => {
+      try {
+        const d = await api('GET', '/report');
+        S.report = d;
+        $('report-text').value = d.text;
+        $('report').hidden = false;
+      } catch (e) {
+        showError(e);
+      }
+    });
+  }
+
+  async function copyReport() {
+    const ta = $('report-text');
+    // navigator.clipboard работает только на https; панель открывается по http —
+    // запасной путь: выделить текст и execCommand('copy').
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(ta.value);
+      } else {
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+        if (!document.execCommand('copy')) throw new Error('copy');
+      }
+      toast('Отчёт скопирован', 'ok');
+    } catch (e) {
+      ta.focus();
+      ta.select();
+      toast('Не удалось скопировать автоматически — текст выделен, скопируйте его вручную', 'warn');
+    }
+  }
+
+  function saveReport() {
+    if (!S.report) return;
+    const blob = new Blob([S.report.text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: S.report.filename || 'xray-panel-report.txt' });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
   async function clearLog() {
@@ -801,13 +881,13 @@
       if (needBin) {
         $('core-install-title').textContent = 'Ядро Xray не установлено';
         $('core-install-text').textContent = 'Панель установит пакет xray-core из Entware'
-          + (needInit ? ' и создаст скрипт автозапуска S24xray с лимитами памяти для роутера со 128 МБ' : '')
+          + (needInit ? ' и создаст скрипт автозапуска S24xray с лимитами памяти под объём памяти этого роутера' : '')
           + '. Нужен интернет на самом роутере. После установки вставьте ссылку vless:// на вкладке «Конфиг».';
         $('btn-core-install').textContent = 'Установить ядро';
       } else if (needInit) {
         $('core-install-title').textContent = 'Нет скрипта автозапуска Xray';
         $('core-install-text').textContent = `Без ${d.init} Xray не запустится после перезагрузки роутера. `
-          + 'Панель создаст его с лимитами памяти для роутера со 128 МБ.';
+          + 'Панель создаст его с лимитами памяти под объём памяти этого роутера.';
         $('btn-core-install').textContent = 'Создать скрипт автозапуска';
       }
       $('btn-core-upgrade').hidden = needBin;
@@ -909,6 +989,9 @@
     on('btn-cfg-rollback', rollbackConfig);
     on('btn-log-refresh', refreshLog);
     on('btn-log-clear', clearLog);
+    on('btn-report', makeReport);
+    on('btn-report-copy', copyReport);
+    on('btn-report-save', saveReport);
     on('btn-parse', parseLink);
     on('btn-link-test', testConfig);
     on('btn-json-test', testConfig);

@@ -38,6 +38,19 @@ function M.mask_id(u)
   return u:sub(1, 4) .. "…" .. u:sub(-4)
 end
 
+--- Маска адреса сервера для отчёта, который пересылают в чаты поддержки:
+--- 203.0.113.7 -> 203.0.x.x, vpn.example.com -> v***.com, IPv6 -> 2001:…
+function M.mask_host(host)
+  if type(host) ~= "string" or host == "" then return "" end
+  local a, b = host:match("^(%d+)%.(%d+)%.%d+%.%d+$")
+  if a then return a .. "." .. b .. ".x.x" end
+  if host:find(":", 1, true) then
+    return (host:match("^%[?([%x]+):") or "") .. ":…"
+  end
+  local tld = host:match("%.([%a][%w-]*)%.?$")
+  return host:sub(1, 1) .. "***" .. (tld and ("." .. tld) or "")
+end
+
 --- Замаскировать секреты в произвольном тексте.
 function M.text(s)
   if type(s) ~= "string" or s == "" then return s end

@@ -8,6 +8,11 @@
 # Установленный Xray, его конфиг и скрипт запуска S24xray установщик не меняет.
 # Если ядра нет, он предложит поставить пакет xray-core и скрипт автозапуска
 # (или сделает это сразу с --with-xray) — той же задачей, что кнопка в панели.
+#
+#   sh install.sh --clean         — чистая переустановка: удалить панель (с
+#                                   настройками и паролем) и Xray (uninstall.sh
+#                                   --all), затем поставить панель заново и
+#                                   предложить поставить ядро (--with-xray — сразу)
 
 umask 022
 PATH="${PATH:+$PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -24,6 +29,8 @@ ASSUME_YES=0
 SKIP_PACKAGES=0
 NO_START=0
 WITH_XRAY=0
+CLEAN=0
+KEEP_XRAY_CONFIG=0
 LUA_BIN=/opt/bin/lua5.4
 LIGHTTPD_BIN=/opt/sbin/lighttpd
 SH_BIN=/bin/sh
@@ -52,6 +59,9 @@ usage() {
   --no-start           не запускать панель после установки
   --with-xray          если ядра Xray нет — установить пакет xray-core и скрипт
                        автозапуска S24xray с лимитами памяти (без вопроса)
+  --clean              чистая переустановка: удалить панель (с настройками
+                       и паролем) и Xray с его конфигом, затем поставить заново
+  --keep-xray-config   с --clean: сохранить конфиг Xray (ссылку на сервер)
   --root КАТАЛОГ       установить в другой корень (для тестов)
   --lua-bin ПУТЬ       интерпретатор Lua 5.4 (по умолчанию /opt/bin/lua5.4)
   --lighttpd-bin ПУТЬ  lighttpd (по умолчанию /opt/sbin/lighttpd)
@@ -71,6 +81,8 @@ while [ $# -gt 0 ]; do
         --skip-packages) SKIP_PACKAGES=1 ;;
         --no-start) NO_START=1 ;;
         --with-xray) WITH_XRAY=1 ;;
+        --clean) CLEAN=1 ;;
+        --keep-xray-config) KEEP_XRAY_CONFIG=1 ;;
         -h | --help) usage; exit 0 ;;
         *) usage >&2; die "неизвестный параметр: $1" ;;
     esac
@@ -83,10 +95,15 @@ case $0 in
     *) SRC_DIR=$(pwd) ;;
 esac
 for f in lib/app.lua www/index.html www/cgi-bin/api.lua bin/job.sh bin/common.sh \
-    etc/lighttpd.conf.in etc/S85xray-panel.in etc/S24xray.in etc/panel.conf.example scripts/set-password.sh VERSION; do
+    etc/lighttpd.conf.in etc/S85xray-panel.in etc/S24xray.in etc/panel.conf.example scripts/set-password.sh \
+    uninstall.sh VERSION; do
     [ -f "$SRC_DIR/$f" ] || die "не найден файл $f — запускайте install.sh из распакованного архива панели"
 done
 VERSION=$(head -n 1 "$SRC_DIR/VERSION")
+# Общие функции воркеров: лимиты памяти Xray по объёму памяти (xp_mem_profile)
+# и формат адресов /proc/net/tcp (xp_hex_endpoint). Файл только объявляет функции.
+# shellcheck source=bin/common.sh
+. "$SRC_DIR/bin/common.sh"
 
 case $ROOT in
     '' | /*) ;;
@@ -175,15 +192,19 @@ detect_lan_ip() {
 }
 
 # Занят ли TCP-порт (LISTEN в /proc/net/tcp) на адресе или на 0.0.0.0.
+# Адрес — в обоих порядках байтов (см. xp_hex_endpoint в bin/common.sh).
 port_busy() {
-    _old_ifs=$IFS
-    IFS=.
-    # shellcheck disable=SC2086
-    set -- $1 "$2"
-    IFS=$_old_ifs
-    _hex=$(printf '%02X%02X%02X%02X' "$4" "$3" "$2" "$1")
-    _port=$(printf '%04X' "$5")
-    grep -qE "^ *[0-9]+: ($_hex|00000000):$_port [0-9A-F]{8}:[0-9A-F]{4} 0A " /proc/net/tcp 2>/dev/null
+    _le=$(xp_hex_endpoint "$1" "$2") || return 1
+    _be=$(xp_hex_endpoint "$1" "$2" be) || return 1
+    _port=${_le#*:}
+    grep -qE "^ *[0-9]+: (${_le%:*}|${_be%:*}|00000000):$_port [0-9A-F]{8}:[0-9A-F]{4} 0A " /proc/net/tcp 2>/dev/null
+}
+
+# Какие из пакетов $PKGS ещё не установлены (их потом удалит uninstall.sh --all).
+missing_packages() {
+    for _p in $PKGS; do
+        grep -qx "Package: $_p" "$OPT/lib/opkg/status" 2>/dev/null || printf '%s\n' "$_p"
+    done
 }
 
 sed_escape() {
@@ -211,6 +232,10 @@ render() {
 }
 
 say "== keenetic-entware-xray-panel $VERSION"
+PROC_DIR=/proc
+xp_mem_profile
+_mem_kb=$(xp_mem_total_kb)
+[ "$_mem_kb" -gt 0 ] && say "== Память роутера: $((_mem_kb / 1024)) МБ — лимиты для Xray: GOMEMLIMIT=$XP_AUTO_GOMEMLIMIT, GOGC=$XP_AUTO_GOGC"
 
 # --- Проверки -------------------------------------------------------------
 if [ -z "$ROOT" ]; then
@@ -220,15 +245,65 @@ fi
 [ -z "$USER_ARG" ] || case $USER_ARG in
     *[!A-Za-z0-9._-]*) die "логин может содержать только латиницу, цифры и . _ -" ;;
 esac
+[ "$KEEP_XRAY_CONFIG" = 0 ] || [ "$CLEAN" = 1 ] || die "--keep-xray-config работает только вместе с --clean"
+
+# --- Чистая переустановка -------------------------------------------------
+if [ "$CLEAN" = 1 ]; then
+    # Пароль понадобится после удаления: проверить заранее, а не на полпути.
+    [ "$PASS_STDIN" = 1 ] || [ -n "$TTY" ] ||
+        die "для --clean нужен пароль: запустите в терминале или с --password-stdin"
+    # Адрес и порт прежней установки — значения по умолчанию для новой.
+    [ -n "$HOST_ARG" ] || HOST_ARG=$(conf_get PANEL_HOST)
+    [ -n "$PORT_ARG" ] || PORT_ARG=$(conf_get PANEL_PORT)
+    # Список пакетов, поставленных панелью, переживает переустановку.
+    PKGS_RECORDED=$(grep -xE '[A-Za-z0-9._+-]+' "$CONF_DIR/.installed-packages" 2>/dev/null)
+    if [ "$ASSUME_YES" = 0 ]; then
+        [ -n "$TTY" ] || die "нет терминала для подтверждения: запустите с --yes"
+        say "Чистая переустановка удалит:"
+        say "  - панель вместе с настройками и паролем;"
+        say "  - Xray: пакет xray-core и скрипт автозапуска S24xray, если его создала панель;"
+        if [ "$KEEP_XRAY_CONFIG" = 1 ]; then
+            say "  конфиг Xray (ссылка на сервер) сохранится;"
+        else
+            say "  - конфиг Xray — ссылку vless:// на сервер потом нужно будет вставить заново;"
+        fi
+        say "затем поставит панель заново и предложит поставить ядро Xray (с --with-xray —"
+        say "без вопроса). Пока идёт переустановка, интернет у устройств, которые ходят"
+        say "через Proxy0, работать не будет."
+        printf 'Продолжить? [y/N]: ' >&2
+        _a=""
+        read -r _a <"$TTY" || _a=""
+        case $_a in
+            y | Y | yes | д | Д | да) ;;
+            *) say "Отменено."; exit 0 ;;
+        esac
+    fi
+    say "== Удаляю панель и Xray"
+    set -- --all --yes --keep-packages --for-reinstall
+    [ "$KEEP_XRAY_CONFIG" = 1 ] && set -- "$@" --keep-xray-config
+    [ -n "$ROOT" ] && set -- "$@" --root "$ROOT"
+    "$SH_BIN" "$SRC_DIR/uninstall.sh" "$@" </dev/null || die "удаление не удалось — подробности выше"
+    say "== Ставлю заново"
+fi
 
 # --- Пакеты ---------------------------------------------------------------
 S80_EXISTED=0
 [ -e "$S80" ] && S80_EXISTED=1
+PKGS_NEW=${PKGS_RECORDED:-}
 if [ "$SKIP_PACKAGES" = 0 ]; then
-    say "== Устанавливаю пакеты: $PKGS"
-    opkg update || die "opkg update не удался — проверьте интернет на роутере"
-    # shellcheck disable=SC2086
-    opkg install $PKGS || die "не удалось установить пакеты"
+    # Только недостающие: opkg install для уже стоящего пакета может его
+    # обновить (а пакеты обновляют по одному и осознанно), и обновлению
+    # панели тогда не нужен интернет.
+    PKGS_MISSING=$(missing_packages | tr '\n' ' ' | sed 's/ *$//')
+    if [ -n "$PKGS_MISSING" ]; then
+        PKGS_NEW="$PKGS_NEW $PKGS_MISSING"
+        say "== Устанавливаю пакеты: $PKGS_MISSING"
+        opkg update || die "opkg update не удался — проверьте интернет на роутере"
+        # shellcheck disable=SC2086
+        opkg install $PKGS_MISSING || die "не удалось установить пакеты"
+    else
+        say "== Нужные пакеты уже установлены"
+    fi
 fi
 
 [ -x "$LUA_BIN" ] || die "не найден $LUA_BIN (пакет lua5.4)"
@@ -289,6 +364,15 @@ rm -rf "$SHARE_DIR.old"
 # --- Настройки ------------------------------------------------------------
 mkdir -p "$CONF_DIR" || die "не удалось создать $CONF_DIR"
 chmod 700 "$CONF_DIR"
+# Пакеты, которые поставил этот установщик (а не были до него): их удалит
+# uninstall.sh --all. Уже записанные не дублируются.
+if [ -n "$(printf '%s' "$PKGS_NEW" | tr -d ' \n')" ]; then
+    for _p in $PKGS_NEW; do
+        grep -qx "$_p" "$CONF_DIR/.installed-packages" 2>/dev/null ||
+            printf '%s\n' "$_p" >>"$CONF_DIR/.installed-packages"
+    done
+    chmod 600 "$CONF_DIR/.installed-packages"
+fi
 if [ ! -f "$PANEL_CONF" ]; then
     (umask 077 && cp "$SRC_DIR/etc/panel.conf.example" "$PANEL_CONF") || die "не удалось создать $PANEL_CONF"
     if [ -n "$ROOT" ]; then
@@ -354,7 +438,7 @@ if [ -z "$ROOT" ]; then
     if [ -f "$INIT_DIR/S24xray" ]; then
         backup_init
         grep -q GOMEMLIMIT "$INIT_DIR/S24xray" ||
-            say "ВНИМАНИЕ: в $INIT_DIR/S24xray нет GOMEMLIMIT — на роутере со 128 МБ задайте GOMEMLIMIT=\"24MiB\" и GOGC=\"25\""
+            say "ВНИМАНИЕ: в $INIT_DIR/S24xray нет GOMEMLIMIT — для этого роутера задайте GOMEMLIMIT=\"$XP_AUTO_GOMEMLIMIT\" и GOGC=\"$XP_AUTO_GOGC\""
     fi
     for _j in "$XRAY_DIR"/*.json; do
         [ -f "$_j" ] || continue
@@ -428,12 +512,13 @@ cat <<EOF
 Готово! Панель: http://$PANEL_HOST:$PANEL_PORT/   (логин: $_user)
 Открывайте с телефона или компьютера в домашней сети.
 Сменить пароль:  sh $SHARE_DIR/scripts/set-password.sh
-Удалить панель:  sh $SHARE_DIR/uninstall.sh
+Удалить панель:  sh $SHARE_DIR/uninstall.sh   (вместе с Xray: --all)
 
 ======================================================================
  ВАЖНО: не обновляйте все пакеты разом командой «opkg upgrade».
  Она перезапишет $INIT_DIR/S24xray стандартной версией без лимитов
- памяти (GOMEMLIMIT/GOGC) — на роутере со 128 МБ это грозит зависаниями.
+ памяти (GOMEMLIMIT/GOGC) — роутеру с небольшой памятью это грозит
+ зависаниями.
  Ядро Xray обновляйте кнопкой в панели (или: opkg upgrade xray-core),
  остальные пакеты — по одному, по имени.
 EOF

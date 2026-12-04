@@ -63,6 +63,18 @@
         <h2>Роутер</h2>
         <div id="mem" class="stack"></div>
         <dl id="r-kv" class="kv"></dl>
+        <div class="actions">
+          <button type="button" id="btn-report" class="btn">Отчёт для диагностики</button>
+        </div>
+        <div id="report" hidden>
+          <p class="hint">Версии, память, состояние Xray и Proxy0, концы журналов. UUID, ключи, ссылки и адрес сервера скрыты — отчёт можно отправить в чат поддержки.</p>
+          <label class="sr-only" for="report-text">Текст отчёта</label>
+          <textarea id="report-text" class="code report" rows="10" readonly spellcheck="false"></textarea>
+          <div class="actions">
+            <button type="button" id="btn-report-copy" class="btn">Скопировать</button>
+            <button type="button" id="btn-report-save" class="btn">Скачать файл</button>
+          </div>
+        </div>
       </article>
 
       <article class="card wide">
@@ -177,7 +189,7 @@
 
       <article class="card wide notice warn">
         <h2>Важно: не обновляйте все пакеты разом</h2>
-        <p>Команда <code>opkg upgrade</code> без имени пакета перезапишет скрипт запуска <code>/opt/etc/init.d/S24xray</code> стандартной версией без лимитов памяти (GOMEMLIMIT/GOGC). На роутере со 128 МБ это грозит зависаниями. Ядро обновляйте этой кнопкой — панель обновит только пакет <code>xray-core</code>, сохранит копию старого ядра и сама откатится, если новое не заработает.</p>
+        <p>Команда <code>opkg upgrade</code> без имени пакета перезапишет скрипт запуска <code>/opt/etc/init.d/S24xray</code> стандартной версией без лимитов памяти (GOMEMLIMIT/GOGC). Роутеру с небольшой памятью это грозит зависаниями. Ядро обновляйте этой кнопкой — панель обновит только пакет <code>xray-core</code>, сохранит копию старого ядра и сама откатится, если новое не заработает.</p>
       </article>
     </div>
   </section>

@@ -5,8 +5,11 @@
 #   new_broken — какой «поломкой» снабдить новое ядро (см. mocks/xray);
 #   clobber_init, clobber_config — пакет «затирает» S24xray / config.json;
 #   opkg_slow — задержка (с) в opkg update;
-#   install_fail — opkg install не может скачать пакет.
+#   install_fail — opkg install не может скачать пакет;
+#   remove_fail — opkg remove не может удалить пакет (занят).
 # Пакет «установлен», если он записан в файле status (как у настоящего opkg).
+# opkg remove убирает запись пакета из status; xray-core — и бинарник,
+# мета-пакет xray — и свой скрипт запуска S24xray.
 # opkg install берёт ядро из @SB@/ctl/xray.pkg (чистая копия мока xray).
 CTL=@SB@/ctl
 XRAY_BIN=@SB@/opt/sbin/xray
@@ -32,6 +35,18 @@ is_installed() {
     grep -qx 'Package: xray-core' "$STATUS" 2>/dev/null
 }
 
+# Убрать из status запись пакета $1 (до следующей строки «Package:»).
+remove_stanza() {
+    _skip=0
+    while IFS= read -r _l || [ -n "$_l" ]; do
+        case $_l in
+            "Package: "*) if [ "$_l" = "Package: $1" ]; then _skip=1; else _skip=0; fi ;;
+        esac
+        [ "$_skip" = 1 ] || printf '%s\n' "$_l"
+    done <"$STATUS" >"$STATUS.mock"
+    mv -f "$STATUS.mock" "$STATUS"
+}
+
 case $cmd in
     update)
         [ -f "$CTL/opkg_slow" ] && sleep "$(cat "$CTL/opkg_slow")"
@@ -52,6 +67,21 @@ case $cmd in
         echo "xray-core - ${available:-$installed} - A unified platform for anti-censorship."
         ;;
     install)
+        # Пакеты самой панели (их ставит install.sh) — только из её списка.
+        if [ "$#" -ge 1 ] && [ "$1" != xray-core ]; then
+            for _p in "$@"; do
+                case $_p in
+                    lighttpd | lighttpd-mod-cgi | lighttpd-mod-auth | lighttpd-mod-authn_file | \
+                        lighttpd-mod-setenv | lua5.4 | flock | curl) ;;
+                    *)
+                        echo "mock opkg: устанавливать разрешено только xray-core, получено: $*"
+                        exit 1
+                        ;;
+                esac
+            done
+            for _p in "$@"; do echo "Installing $_p (1.0-1) to root..."; done
+            exit 0
+        fi
         if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then
             echo "mock opkg: устанавливать разрешено только xray-core, получено: $*"
             exit 1
@@ -78,14 +108,26 @@ case $cmd in
         echo "Configuring xray-core."
         ;;
     remove)
-        if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then
-            echo "mock opkg: удалять разрешено только xray-core, получено: $*"
+        if [ "$#" -lt 1 ]; then
+            echo "mock opkg: не указан пакет"
             exit 1
         fi
-        rm -f "$XRAY_BIN"
-        # В песочнице в status только xray-core.
-        : >"$STATUS"
-        echo "Removing package xray-core from root..."
+        if [ -f "$CTL/remove_fail" ]; then
+            echo "Could not lock /opt/tmp/opkg.lock: Resource temporarily unavailable."
+            exit 255
+        fi
+        for p in "$@"; do
+            if ! grep -qx "Package: $p" "$STATUS" 2>/dev/null; then
+                echo "No packages removed."
+                continue
+            fi
+            case $p in
+                xray-core) rm -f "$XRAY_BIN" ;;
+                xray) rm -f "$INIT" ;;
+            esac
+            remove_stanza "$p"
+            echo "Removing package $p from root..."
+        done
         ;;
     upgrade)
         if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then

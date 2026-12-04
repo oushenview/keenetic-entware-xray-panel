@@ -31,6 +31,21 @@ case ${2:-} in
          upstream: 127.0.0.1:1080
 OUT
         ;;
+    "show version")
+        cat <<'OUT'
+          release: 5.01.C.10.0-0
+          sandbox: stable
+            title: 5.1.10
+             arch: mips
+              ndm:
+            exact: 0-86e8376
+            cdate: 19 Nov 2026
+     manufacturer: Keenetic Ltd.
+            model: Viva (KN-1910)
+            hw_id: KN-1910
+           device: Viva
+OUT
+        ;;
     *)
         echo "Command::Base error[7405600]: no such command: ${2:-}"
         exit 1
