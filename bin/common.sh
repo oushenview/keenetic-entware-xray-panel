@@ -16,7 +16,8 @@ NDMC_BIN PROXY_IFACE PROXY_TUN_DEV CURL_BIN \
 OPKG_BIN OPKG_STATUS OPKG_TMP_DIR FLOCK_BIN SH_BIN \
 CHECK_IP_URL CHECK_URL CHECK_TIMEOUT \
 APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS \
-UPGRADE_MIN_FREE_MB RUN_DIR LOCK_FILE PROC_DIR PROFILES_DIR"
+UPGRADE_MIN_FREE_MB RUN_DIR LOCK_FILE PROC_DIR PROFILES_DIR \
+SUB_FILE SUB_USER_AGENT LUA_BIN FAILOVER_INTERVAL DIRECT_CHECK_URL"
 
 xp_defaults() {
     PANEL_HOST=192.168.1.1
@@ -58,6 +59,11 @@ xp_defaults() {
     LOCK_FILE=/var/run/xray-panel.lock
     PROC_DIR=/proc
     PROFILES_DIR=/opt/etc/xray-panel/profiles
+    SUB_FILE=/opt/etc/xray-panel/subscription.json
+    SUB_USER_AGENT=xray-panel
+    LUA_BIN=/opt/bin/lua5.4
+    FAILOVER_INTERVAL=120
+    DIRECT_CHECK_URL=https://ya.ru
 }
 
 # Разобрать panel.conf как данные (файл не исполняется).
@@ -158,7 +164,8 @@ xp_init() {
     XP_ESC=$(printf '\033')
     xp_load_conf
     for _k in XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL WATCHDOG_INTERVAL SOCKS_PORT \
-        CHECK_TIMEOUT APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB; do
+        CHECK_TIMEOUT APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB \
+        FAILOVER_INTERVAL; do
         eval "_d=\$(xp_defaults; echo \"\${$_k}\")"
         xp_num "$_k" "$_d"
     done
@@ -176,6 +183,13 @@ xp_init() {
     SOCKS_HEX_BE=$(xp_hex_endpoint "$SOCKS_HOST" "$SOCKS_PORT" be) || SOCKS_HEX_BE=
     WATCHDOG_STATE=$RUN_DIR/xray-panel-watchdog.state
     WATCHDOG_LOG=$RUN_DIR/xray-panel-watchdog.log
+    # Подписка (lib/sub.lua): выбор пользователя рядом с файлом подписки,
+    # состояние обновления и автопереключения — в оперативной памяти.
+    SUB_PREFS=${SUB_FILE%/*}/subscription.prefs
+    SUB_ACTIVE=${SUB_FILE%/*}/subscription.active
+    SUB_STATE=$RUN_DIR/xray-panel-sub.state
+    FAILOVER_STATE=$RUN_DIR/xray-panel-failover.state
+    XP_TAB=$(printf '\t')
     JOB_ID=${JOB_ID:-}
     JOB_KIND=${JOB_KIND:-}
     JOB_STEPS=""
@@ -578,4 +592,49 @@ xp_write_init() {
 
 xp_forget_versions() {
     rm -f "$VERSION_CACHE"
+}
+
+# --- Сторож и подписка --------------------------------------------------------
+
+# Событие сторожа: в его журнал (последние 50 строк) и в журнал Xray, чтобы
+# событие было видно рядом с причиной (падением Xray, ошибками сервера).
+xp_guard_event() {
+    _ge_ts=$(date '+%Y-%m-%d %H:%M:%S')
+    printf '[%s] %s\n' "$_ge_ts" "$*" >>"$WATCHDOG_LOG"
+    [ -f "$XRAY_LOG" ] && printf '[xray-panel] %s: сторож: %s\n' "$_ge_ts" "$*" >>"$XRAY_LOG"
+    _ge_n=$(wc -l <"$WATCHDOG_LOG" 2>/dev/null | tr -d ' ')
+    case $_ge_n in '' | *[!0-9]*) _ge_n=0 ;; esac
+    if [ "$_ge_n" -gt 100 ]; then
+        tail -n 50 "$WATCHDOG_LOG" >"$WATCHDOG_LOG.tmp.$$" && mv -f "$WATCHDOG_LOG.tmp.$$" "$WATCHDOG_LOG"
+    fi
+}
+
+# Значение из файла key=value (состояния в /tmp, выбор пользователя).
+xp_kv_get() {
+    sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1
+}
+
+# Записать key=value, сохранив остальные строки (атомарно).
+xp_kv_set() {
+    _kv_tmp=$1.tmp.$$
+    { grep -v "^$2=" "$1" 2>/dev/null; printf '%s=%s\n' "$2" "$3"; } >"$_kv_tmp" && mv -f "$_kv_tmp" "$1"
+}
+
+# Работает ли туннель через Xray и сервер: хоть один из двух проверочных
+# адресов отвечает через SOCKS (любой HTTP-ответ — туннель работает).
+xp_probe_socks() {
+    for _pr_url in "$CHECK_URL" "$CHECK_IP_URL"; do
+        "$CURL_BIN" -s -o /dev/null --max-time "$CHECK_TIMEOUT" \
+            --socks5-hostname "$SOCKS_HOST:$SOCKS_PORT" "$_pr_url" </dev/null 2>/dev/null 9>&- && return 0
+    done
+    return 1
+}
+
+# Есть ли интернет у самого роутера (напрямую, мимо Xray): без него
+# переключать серверы бесполезно. Запрос HEAD: страница не скачивается.
+xp_probe_direct() {
+    for _pr_url in "$DIRECT_CHECK_URL" "$CHECK_URL"; do
+        "$CURL_BIN" -s -I -o /dev/null --max-time "$CHECK_TIMEOUT" "$_pr_url" </dev/null 2>/dev/null 9>&- && return 0
+    done
+    return 1
 }

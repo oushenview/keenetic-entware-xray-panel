@@ -238,18 +238,21 @@ for p in /lib/app.lua /bin/job.sh /../../opt/etc/xray-panel/htdigest /cgi-bin/..
 done
 
 ###########################################################################
-section "Сторож: обе проверки выключены — без фонового процесса"
+section "Сторож: все проверки выключены — без фонового процесса"
 OLD_GUARD=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
 echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-logonly.log" 2>&1
 GUARD_PID=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
 check "без проверки журнала сторож нужен для Xray — работает" kill -0 "$GUARD_PID"
 echo "WATCHDOG_INTERVAL=0" >>"$PCONF"
+sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-nowd.log" 2>&1
+check "без сторожа Xray процесс нужен для проверки туннеля (подписка)" kill -0 "$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)"
+echo "FAILOVER_INTERVAL=0" >>"$PCONF"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-noguard.log" 2>&1
 assert_contains "$(cat "$SB/s85-noguard.log")" "сторож отключён" "restart: сторож отключён"
 check "прежний сторож остановлен" sh -c "[ -n '$OLD_GUARD' ] && ! kill -0 '$OLD_GUARD' 2>/dev/null && ! kill -0 '$GUARD_PID' 2>/dev/null"
 check "PID-файла сторожа нет" test ! -e "$ROOT/var/run/xray-panel-logguard.pid"
-assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "отключён (LOG_GUARD_INTERVAL=0 и WATCHDOG_INTERVAL=0)" "status: сторож отключён"
+assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)" "status: сторож отключён"
 write_panel_conf "$ROOT/opt/share/xray-panel" "PANEL_HOST=127.0.0.1
 PANEL_PORT=$PORT"
 chmod 600 "$PCONF"

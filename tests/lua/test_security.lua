@@ -20,7 +20,7 @@ local function lua_code(path)
 end
 
 T.test("os.execute / io.popen / load — только в lib/util.lua", function()
-  local files = list("ls lib/*.lua www/cgi-bin/*.lua")
+  local files = list("ls lib/*.lua bin/*.lua www/cgi-bin/*.lua")
   T.ok(#files >= 10, "не найдены файлы lib/*.lua")
   for _, f in ipairs(files) do
     local code = lua_code(f)
@@ -85,7 +85,7 @@ T.test("все элементы, которые ищет app.js, есть в ind
   for list_ in js:gmatch("for %(const id of %[([^%]]+)%]") do
     for id in list_:gmatch("'([%w%-]+)'") do used[id] = true end
   end
-  for _, t in ipairs({ "status", "config", "core" }) do used["tab-" .. t] = true end
+  for _, t in ipairs({ "status", "servers", "config", "core" }) do used["tab-" .. t] = true end
   local n = 0
   for id in pairs(used) do
     n = n + 1

@@ -17,10 +17,11 @@ local ndm = require("ndm")
 local jobs = require("jobs")
 local redact = require("redact")
 local report = require("report")
+local sub = require("sub")
 
 local M = {}
 
-M.VERSION = "1.2.0"
+M.VERSION = "1.3.0"
 
 local BUSY_MSG = "Сейчас выполняется другая операция. Дождитесь её завершения."
 
@@ -108,6 +109,8 @@ local function h_status(ctx)
 
   local cfg, _, cfg_err = read_current_config(c)
   local server = cfg and builder.summary(cfg) or nil
+  local subinfo = sub.status_info(c, cfg)
+  if server and subinfo and subinfo.server_name then server.sub_name = subinfo.server_name end
 
   local bak = c.XRAY_CONFIG .. ".bak"
   local cfg_backup = { exists = util.exists(bak) }
@@ -163,6 +166,7 @@ local function h_status(ctx)
     W(("Ядро Xray %s не поддерживает фрагментацию finalmask (нужна версия %s или новее) — "
       .. "сейчас она не работает."):format(xs.version, xray.FINALMASK_FRAGMENT_MIN))
   end
+  for _, msg in ipairs(subinfo and subinfo.warnings or {}) do W(msg) end
 
   return 200, {
     panel = { version = panel_version(c) },
@@ -242,23 +246,7 @@ end
 -- POST: проверка туннеля
 ---------------------------------------------------------------------------
 
-local CURL_ERRORS = {
-  [5] = "не удалось найти прокси",
-  [6] = "не удалось определить адрес сайта (DNS)",
-  [7] = "не удалось подключиться",
-  [28] = "превышено время ожидания",
-  [35] = "ошибка TLS-рукопожатия",
-  [45] = "интерфейс туннеля недоступен (Proxy0 выключен?)",
-  [52] = "сервер не прислал ответ",
-  [56] = "соединение оборвалось",
-  [97] = "ошибка SOCKS5 — Xray не отвечает или сервер недоступен",
-  [127] = "curl не установлен (opkg install curl)",
-}
-
-local function curl_error(rc)
-  if rc == nil then return "проверка не выполнялась" end
-  return CURL_ERRORS[rc] or ("ошибка curl, код " .. tostring(rc))
-end
+local curl_error = util.curl_error
 
 local function probe_result(kv, prefix)
   local ip_rc = tonumber(kv[prefix .. "_ip_rc"])
@@ -451,11 +439,90 @@ local function h_core_backup_delete(ctx)
 end
 
 ---------------------------------------------------------------------------
+-- Подписка (lib/sub.lua)
+---------------------------------------------------------------------------
+
+local function h_sub(ctx)
+  local data = sub.summary(ctx.conf, (read_current_config(ctx.conf)))
+  data.busy = jobs.busy(ctx.conf)
+  return 200, data
+end
+
+--- Подключить подписку или сменить её адрес. Адрес передаётся задаче через
+--- файл (xray-panel-candidate.<id>.json, 600) — не через аргументы.
+local function h_sub_set(ctx)
+  local url, err = sub.validate_url(ctx.body.url)
+  if not url then fail(400, "bad_url", err) end
+  return start_job(ctx.conf, "sub-set", json.encode(json.obj("url", url)))
+end
+
+local function need_sub(c)
+  local d, err = sub.load(c)
+  if not d then fail(409, "no_sub", err or "Подписка не подключена") end
+  return d
+end
+
+local function h_sub_update(ctx)
+  need_sub(ctx.conf)
+  return start_job(ctx.conf, "sub-update")
+end
+
+local function h_sub_delete(ctx)
+  if not sub.exists(ctx.conf) then fail(409, "no_sub", "Подписка не подключена") end
+  return start_job(ctx.conf, "sub-delete")
+end
+
+--- Переключиться на сервер подписки: тот же путь, что применение по ссылке
+--- (задача apply с проверкой и автооткатом). Фрагментация — как сейчас.
+local function h_sub_apply(ctx)
+  local c = ctx.conf
+  local d = need_sub(c)
+  local key = ctx.body.key
+  if not sub.valid_key(key) then fail(400, "bad_key", "Не выбран сервер") end
+  local server = sub.find(d, key)
+  if not server then fail(404, "no_server", "Этого сервера в подписке уже нет — обновите страницу") end
+  local fragment = ctx.body.fragment
+  if fragment ~= nil and type(fragment) ~= "boolean" then
+    fail(400, "bad_fragment", "Поле fragment должно быть true или false")
+  end
+  local cfg = read_current_config(c)
+  local text, fp = sub.build_config(c, server, cfg, fragment)
+  if not text then fail(422, "bad_server", "Не удалось собрать конфиг для сервера «" .. server.name .. "»", { fp }) end
+  local _, data = start_job(c, "apply", text)
+  sub.save_active(c, server.key, fp, server.name)
+  data.name = server.name
+  return 200, data
+end
+
+local function h_sub_prefs(ctx)
+  local c, b = ctx.conf, ctx.body
+  local p = sub.load_prefs(c)
+  for _, k in ipairs({ "auto_update", "auto_switch" }) do
+    if b[k] ~= nil then
+      if type(b[k]) ~= "boolean" then fail(400, "bad_prefs", "Поле " .. k .. " должно быть true или false") end
+      p[k] = b[k]
+    end
+  end
+  if b.exclude ~= nil then
+    if not json.is_array(b.exclude) and not (json.is_object(b.exclude) and next(b.exclude) == nil) then
+      fail(400, "bad_prefs", "Список исключённых серверов передан в неверном формате")
+    end
+    local ex = {}
+    for _, k in ipairs(b.exclude) do
+      if not sub.valid_key(k) then fail(400, "bad_prefs", "Неверный ключ сервера в списке исключённых") end
+      ex[k] = true
+    end
+    p.exclude = ex
+  end
+  local ok, err = sub.save_prefs(c, p)
+  if not ok then fail(500, "prefs", "Не удалось сохранить настройки подписки: " .. tostring(err)) end
+  return 200, { prefs = { auto_update = p.auto_update, auto_switch = p.auto_switch } }
+end
+
+---------------------------------------------------------------------------
 -- Маршруты
 ---------------------------------------------------------------------------
 
--- Точка расширения v2 (резервные профили): маршруты /profiles* добавятся
--- сюда, данные — в PROFILES_DIR (см. docs/development.md, раздел «Планы»).
 M.routes = {
   GET = {
     ["/status"] = h_status,
@@ -464,6 +531,7 @@ M.routes = {
     ["/core"] = h_core,
     ["/job"] = h_job,
     ["/report"] = h_report,
+    ["/sub"] = h_sub,
   },
   POST = {
     ["/tunnel-check"] = h_tunnel_check,
@@ -478,6 +546,11 @@ M.routes = {
     ["/core/install"] = h_core_install,
     ["/core/rollback"] = h_core_rollback,
     ["/core/backup/delete"] = h_core_backup_delete,
+    ["/sub/set"] = h_sub_set,
+    ["/sub/update"] = h_sub_update,
+    ["/sub/delete"] = h_sub_delete,
+    ["/sub/apply"] = h_sub_apply,
+    ["/sub/prefs"] = h_sub_prefs,
   },
 }
 

@@ -2,14 +2,16 @@
 --
 -- Отчёт пересылают в чаты поддержки, поэтому в нём нет секретов: UUID,
 -- ключей REALITY, shortId, паролей и ссылок vless:// (весь текст в конце
--- проходит через redact.text), а адрес сервера и SNI замаскированы
--- (redact.mask_host). Только чтение: отчёт ничего не меняет на роутере.
+-- проходит через redact.text), а адреса серверов (и всех серверов подписки),
+-- SNI и сайт подписки замаскированы (redact.mask_host). Только чтение: отчёт
+-- ничего не меняет на роутере.
 
 local util = require("util")
 local redact = require("redact")
 local ndm = require("ndm")
 local xray = require("xray")
 local jobs = require("jobs")
+local sub = require("sub")
 
 local M = {}
 
@@ -127,6 +129,27 @@ function M.build(conf, st, now)
     L(st.config_error or "Конфига нет")
   end
 
+  section("Подписка")
+  local sd = sub.load(conf)
+  if sd then
+    local ss = sub.summary(conf, nil, now)
+    L(("Серверов: %d, обновлена: %s%s, автообновление: %s, автопереключение: %s"):format(#sd.servers,
+      when(ss.updated), ss.via == "tunnel" and " (через туннель)" or (ss.via == "direct" and " (напрямую)" or ""),
+      yesno(ss.prefs.auto_update), yesno(ss.prefs.auto_switch)))
+    if ss.last_error then L(("Последняя попытка обновления (%s): %s"):format(when(ss.last_try), ss.last_error)) end
+    if ss.skipped then L("Пропущено при разборе: " .. ss.skipped) end
+    local fo = ss.failover
+    if fo.enabled then
+      L(("Автопереключение: %s; переключений за час: %d; последнее: %s"):format(fo.state or "нет данных",
+        fo.switches_hour or 0, when(fo.last_switch)))
+    else
+      L("Автопереключение: выключено в panel.conf (FAILOVER_INTERVAL=0)")
+    end
+    for _, a in ipairs(ss.alerts) do L("- " .. a.text) end
+  else
+    L("не подключена")
+  end
+
   section("Proxy0")
   local px = st.proxy or {}
   if not px.available then
@@ -169,12 +192,17 @@ function M.build(conf, st, now)
   if hl and #hl > 0 then for _, l in ipairs(hl) do L("  " .. l) end else L("пусто") end
 
   local text = table.concat(out, "\n") .. "\n"
-  -- Адрес сервера и SNI могли попасть в журналы — замаскировать и там.
+  -- Адреса серверов и SNI могли попасть в журналы — замаскировать и там.
+  local hosts = sub.all_hosts(conf)
   if type(s) == "table" then
-    for _, host in ipairs({ s.address, s.sni }) do
-      if type(host) == "string" and #host >= 4 then
-        text = text:gsub(host:gsub("%p", "%%%0"), (redact.mask_host(host):gsub("%%", "%%%%")))
-      end
+    hosts[#hosts + 1] = s.address
+    hosts[#hosts + 1] = s.sni
+  end
+  -- Сначала длинные: адрес может быть частью другого (vpn.example.com и example.com).
+  table.sort(hosts, function(a, b) return #tostring(a) > #tostring(b) end)
+  for _, host in ipairs(hosts) do
+    if type(host) == "string" and #host >= 4 then
+      text = text:gsub(host:gsub("%p", "%%%0"), (redact.mask_host(host):gsub("%%", "%%%%")))
     end
   end
   return redact.text(text)

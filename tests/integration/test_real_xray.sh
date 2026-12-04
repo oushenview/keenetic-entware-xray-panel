@@ -208,6 +208,94 @@ APPLY_TIMEOUT=20"
 fi
 
 ###########################################################################
+section "Серверы подписки: конфиги принимает настоящий Xray"
+SUBLINKS="vless://$U@nl.example.com:443?type=tcp&$R&sid=6ba8&flow=xtls-rprx-vision#NL
+vless://$U@de.example.com:8443?type=xhttp&$R&path=%2Fx&mode=auto#DE
+trojan://pw@t.example.com:443#trojan
+vless://$U@fi.example.com:443?type=ws&security=tls&sni=cdn.example&host=cdn.example&path=%2Fws#FI
+vless://$U@se.example.com:443?type=grpc&security=tls&sni=a.example&serviceName=svc#SE"
+printf '%s\n' "$SUBLINKS" | base64 | tr -d '\n' >"$SB/sub-body.txt"
+TAB=$(printf '\t')
+for mode in auto on off none; do
+    if ! "$LUA" "$TESTS_DIR/tools/subconfigs.lua" "$SB/sub-body.txt" "$SB" "$mode" >"$SB/sub-list.txt" 2>"$SB/sub-mk.err"; then
+        bad "панель не собрала конфиги серверов подписки ($mode): $(head -c 200 "$SB/sub-mk.err")"
+        continue
+    fi
+    while IFS=$TAB read -r path name fm; do
+        if "$XRAY_REAL" run -test -c "$path" >"$SB/xt.out" 2>&1; then
+            ok "сервер подписки «$name» (режим $mode, $fm)"
+        else
+            bad "сервер подписки «$name» (режим $mode, $fm): Xray отклонил конфиг: $(xp_tail "$SB/xt.out")"
+        fi
+    done <"$SB/sub-list.txt"
+    [ "$mode" = auto ] && cp "$SB/sub-list.txt" "$SB/sub-list-auto.txt"
+done
+assert_eq "$(grep -c . "$SB/sub-list.txt")" 4 "четыре сервера VLESS, trojan пропущен"
+assert_eq "$(grep -c 'фрагментация: нет' "$SB/sub-list-auto.txt")" 1 "по умолчанию без фрагментации — только XHTTP"
+check "XHTTP (DE) — без фрагментации" grep -q "${TAB}DE${TAB}фрагментация: нет" "$SB/sub-list-auto.txt"
+
+###########################################################################
+section "Автопереключение с настоящим Xray"
+# Сервер «не отвечает» по списку мока curl (dead_hosts); всё остальное —
+# настоящее: xray run -test для кандидатов, перезапуск, PID и порт в /proc.
+if grep -qi ':0438 ' /proc/net/tcp /proc/net/udp 2>/dev/null; then
+    say "  порт 1080 на этой машине занят — проверка пропущена"
+else
+    ln -sf "$XRAY_REAL" "$SB/opt/sbin/xray"
+    write_panel_conf "$REPO" "PROC_DIR=/proc
+APPLY_TIMEOUT=20"
+    CFG=$SB/opt/etc/xray/config.json
+    rm -f "$SB/ctl/dead_hosts"
+    cp "$SB/sub-body.txt" "$SB/ctl/sub_body"
+    "$LUA" "$TESTS_DIR/tools/mkconfig.lua" "vless://$U@nl.example.com:443?type=tcp&$R&sid=6ba8&flow=xtls-rprx-vision" >"$CFG"
+    xray_start
+    i=0
+    while [ "$i" -lt 50 ] && ! grep -qi '0100007F:0438 00000000:0000 0A' /proc/net/tcp; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    cgi POST /sub/set "$(body url=https://sub.example.net/api/sub/TOKENsecret42)"
+    expect_status 200
+    wait_job 150
+    assert_eq "$JOB_STATUS" ok "подписка загружена"
+    cgi GET /sub
+    expect_json data.servers.1.active true "текущий сервер узнан в подписке"
+    expect_json data.via tunnel "скачана через работающий Xray"
+    guard_sub() {
+        env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --subscription
+    }
+    echo nl.example.com >"$SB/ctl/dead_hosts"
+    guard_sub
+    guard_sub
+    wait_job 150
+    expect_json data.job.kind failover
+    assert_eq "$JOB_STATUS" ok "переключился на следующий сервер"
+    [ "$JOB_STATUS" = ok ] || say "$(jget data.job.log)"
+    assert_eq "$(server_address "$CFG")" de.example.com "config.json — сервер DE"
+    assert_eq "$(server_address "$CFG.bak")" nl.example.com "config.json.bak — прежний NL"
+    cgi GET /status
+    expect_json data.xray.running true "Xray работает"
+    expect_json data.xray.listen_tcp true
+    expect_json data.server.sub_name DE "на вкладке «Статус» — DE"
+
+    printf 'nl.example.com\nde.example.com\nfi.example.com\nse.example.com\n' >"$SB/ctl/dead_hosts"
+    rm -f "$SB/tmp/xray-panel-failover.state"
+    guard_sub
+    guard_sub
+    wait_job 300
+    expect_json data.job.kind failover
+    assert_eq "$JOB_STATUS" rolled_back "ни один не заработал — оставлен прежний"
+    [ "$JOB_STATUS" = rolled_back ] || say "$(jget data.job.log)"
+    assert_eq "$(server_address "$CFG")" de.example.com "config.json — снова DE"
+    cgi GET /status
+    expect_json data.xray.running true "Xray работает после возврата"
+    expect_json data.xray.listen_tcp true
+    check "временные конфиги удалены" no_staged candidate
+    rm -f "$SB/ctl/dead_hosts"
+    xray_stop
+fi
+
+###########################################################################
 section "Скрипт автозапуска из шаблона запускает настоящий Xray"
 if grep -qi ':0438 ' /proc/net/tcp /proc/net/udp 2>/dev/null; then
     say "  порт 1080 на этой машине занят — проверка пропущена"

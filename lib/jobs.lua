@@ -26,6 +26,9 @@ M.KINDS = {
   ["core-rollback"] = true,
   ["core-delete-backup"] = true,
   ["core-install"] = true,
+  ["sub-set"] = true,
+  ["sub-update"] = true,
+  ["sub-delete"] = true,
 }
 
 M.FINAL = { ok = true, failed = true, rolled_back = true, critical = true, interrupted = true }
@@ -59,7 +62,8 @@ function M.busy(conf)
 end
 
 --- Запустить задачу в фоне. Возвращает id или nil, сообщение.
---- candidate — текст конфига для задачи "apply" (иначе nil).
+--- candidate — текст конфига для задачи "apply" или JSON с адресом подписки
+--- для "sub-set" (иначе nil). Задачу failover запускает только сторож.
 --- Возвращает id или nil и "busy" | сообщение об ошибке.
 function M.start(conf, kind, candidate)
   if not M.KINDS[kind] then return nil, "Неизвестная задача" end

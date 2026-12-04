@@ -1,0 +1,895 @@
+-- sub.lua — подписка провайдера VPN: разбор, хранение и выбор сервера.
+--
+-- Подписка — адрес https://…, по которому провайдер отдаёт список серверов
+-- (ссылки vless://, обычно одним блоком base64) и сведения о подписке
+-- в заголовках ответа: название, как часто обновлять, трафик и срок действия.
+--
+-- Файлы (каталог — тот же, что у SUB_FILE; права 600):
+--   subscription.json   — адрес подписки, серверы и сведения провайдера. Пишут
+--                         только задачи sub-set и sub-update (bin/job.sh под
+--                         блокировкой, через bin/sub.lua).
+--   subscription.prefs  — выбор пользователя, строки key=value (их читает и
+--                         log-guard.sh): auto_update, auto_switch, exclude.
+--                         Пишет только CGI.
+--   subscription.active — какой сервер подписки панель применила последним:
+--                         ключ, отпечаток конфига, название.
+-- В оперативной памяти (RUN_DIR):
+--   xray-panel-sub.state      — когда обновлять, итог последней попытки, трафик.
+--   xray-panel-failover.state — автопереключение (пишет log-guard.sh).
+--
+-- Адрес подписки — секрет (в нём токен доступа): его нет ни в ответах API,
+-- ни в журналах, ни в командной строке — curl читает его из файла (-K).
+
+local json = require("json")
+local util = require("util")
+local vless = require("vless")
+local builder = require("config_builder")
+local sysinfo = require("sysinfo")
+
+local M = {}
+
+M.MAX_SERVERS = 200
+M.MAX_BODY = 1048576
+M.MAX_CANDIDATES = 8
+M.DEFAULT_INTERVAL_HOURS = 12
+-- После неудачного обновления — повтор через 15 минут, а не каждую минуту.
+M.RETRY_SECONDS = 900
+M.FAILOVER_MAX_PER_HOUR = 3
+M.FAILOVER_MIN_INTERVAL = 30
+M.EVENT_MARK = "автопереключение"
+
+function M.paths(conf)
+  local dir = util.dirname(conf.SUB_FILE)
+  return {
+    file = conf.SUB_FILE,
+    prefs = dir .. "/subscription.prefs",
+    active = dir .. "/subscription.active",
+    state = conf.RUN_DIR .. "/xray-panel-sub.state",
+    failover = conf.RUN_DIR .. "/xray-panel-failover.state",
+    guard_log = conf.RUN_DIR .. "/xray-panel-watchdog.log",
+  }
+end
+
+--- Временные файлы задачи (id формирует сервер: только [a-z0-9-]).
+function M.temp_paths(conf, id)
+  local base = conf.RUN_DIR .. "/xray-panel-sub-"
+  return { curl = base .. "curl." .. id, headers = base .. "headers." .. id, body = base .. "body." .. id }
+end
+
+function M.exists(conf)
+  return util.exists(conf.SUB_FILE)
+end
+
+--- Текущий config.json Xray (разобранный) или nil.
+function M.current_config(conf)
+  local text = util.read_file(conf.XRAY_CONFIG, 262144)
+  return text and json.decode(text, { comments = true }) or nil
+end
+
+---------------------------------------------------------------------------
+-- Мелочи
+---------------------------------------------------------------------------
+
+--- FNV-1a, 32 бита: короткий устойчивый ключ (8 шестнадцатеричных цифр).
+function M.fnv(s)
+  local h = 2166136261
+  for i = 1, #s do
+    h = ((h ~ s:byte(i)) * 16777619) & 0xffffffff
+  end
+  return ("%08x"):format(h)
+end
+
+local B64 = {}
+do
+  local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  for i = 1, 64 do B64[alphabet:byte(i)] = i - 1 end
+  B64[("-"):byte()] = 62 -- base64url
+  B64[("_"):byte()] = 63
+end
+
+--- Декодировать base64 (обычный и base64url, с '=' и без, с переносами строк).
+function M.b64decode(s)
+  if type(s) ~= "string" then return nil end
+  s = s:gsub("%s+", ""):gsub("=+$", "")
+  if s == "" or s:find("[^%w%+/%-_]") or #s % 4 == 1 then return nil end
+  local out, n = {}, 0
+  for i = 1, #s, 4 do
+    local a, b, c, d = s:byte(i, i + 3)
+    a, b = B64[a], B64[b]
+    c = c and B64[c]
+    d = d and B64[d]
+    local v = (a << 18) | (b << 12) | ((c or 0) << 6) | (d or 0)
+    n = n + 1
+    if d then
+      out[n] = string.char((v >> 16) & 255, (v >> 8) & 255, v & 255)
+    elseif c then
+      out[n] = string.char((v >> 16) & 255, (v >> 8) & 255)
+    else
+      out[n] = string.char((v >> 16) & 255)
+    end
+  end
+  return table.concat(out)
+end
+
+local function pct_decode(s)
+  return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+--- Текст от провайдера: «base64:…» раскодировать, управляющие символы убрать,
+--- длину ограничить. Некорректный UTF-8 — nil.
+function M.clean_text(s, max, multiline)
+  if type(s) ~= "string" then return nil end
+  if s:sub(1, 7):lower() == "base64:" then s = M.b64decode(s:sub(8)) or "" end
+  if not utf8.len(s) then return nil end
+  if multiline then
+    s = s:gsub("\r\n?", "\n"):gsub("[%z\1-\9\11-\31\127]", "")
+  else
+    s = s:gsub("[%z\1-\31\127]", " ")
+  end
+  s = util.trim(s)
+  if s == "" then return nil end
+  if utf8.len(s) > max then s = s:sub(1, utf8.offset(s, max + 1) - 1) .. "…" end
+  return s
+end
+
+local function days_text(n)
+  local m10, m100 = n % 10, n % 100
+  if m10 == 1 and m100 ~= 11 then return n .. " день" end
+  if m10 >= 2 and m10 <= 4 and (m100 < 12 or m100 > 14) then return n .. " дня" end
+  return n .. " дней"
+end
+
+local function int(v)
+  local n = tonumber(v)
+  if not n then return nil end
+  return math.tointeger(math.floor(n))
+end
+
+---------------------------------------------------------------------------
+-- Адрес подписки
+---------------------------------------------------------------------------
+
+--- Проверить адрес подписки. Возвращает адрес или nil, сообщение.
+--- Допустимы только https:// и символы URL без кавычек, обратной косой
+--- черты и пробелов — поэтому адрес можно записать в файл настроек curl.
+function M.validate_url(s)
+  if type(s) ~= "string" or util.trim(s) == "" then return nil, "Вставьте ссылку на подписку" end
+  s = util.trim(s)
+  if #s > 2048 then return nil, "Ссылка слишком длинная" end
+  local scheme = s:match("^(%a[%w+.%-]*)://")
+  scheme = scheme and scheme:lower()
+  if scheme == "vless" or scheme == "vmess" or scheme == "trojan" or scheme == "ss" then
+    return nil, "Это ссылка на один сервер, а не на подписку. Её можно применить на вкладке «Конфиг»."
+  end
+  if scheme == "http" then
+    return nil, "Нужна ссылка https:// — по http токен подписки передавался бы в открытом виде"
+  end
+  if scheme ~= "https" then return nil, "Ссылка на подписку должна начинаться с https://" end
+  if s:find("[^%w%-%._~:/%?#%[%]@!%$&'%(%)%*%+,;=%%]") then
+    return nil, "В ссылке есть пробелы, кавычки или русские буквы — скопируйте её целиком ещё раз"
+  end
+  local authority = s:match("^https://([^/%?#]*)")
+  if not authority or authority == "" then return nil, "В ссылке нет адреса сайта" end
+  if authority:find("@", 1, true) then return nil, "Ссылки с логином и паролем не поддерживаются" end
+  local host = authority:match("^%[[%x:]+%]") or authority:match("^([%w%-%.]+)")
+  if not host or (#host < #authority and not authority:sub(#host + 1):match("^:%d+$")) then
+    return nil, "Некорректный адрес сайта в ссылке"
+  end
+  return s
+end
+
+--- Имя сайта подписки — для показа (без пути и токена).
+function M.url_host(url)
+  return type(url) == "string" and url:match("^https://([^/%?#:]+)") or nil
+end
+
+function M.user_agent(conf)
+  local ua = tostring(conf.SUB_USER_AGENT or ""):gsub("[%c\"\\]", "")
+  ua = util.trim(ua)
+  if ua == "" then ua = "xray-panel" end
+  return ua:sub(1, 200)
+end
+
+--- Файл настроек curl (-K): адрес не попадает в командную строку и `ps`.
+--- Значения уже проверены: без кавычек, обратной косой черты и переносов.
+function M.curl_config(url, ua)
+  return ('url = "%s"\nuser-agent = "%s"\n'):format(url, ua)
+end
+
+---------------------------------------------------------------------------
+-- Ответ провайдера
+---------------------------------------------------------------------------
+
+--- Заголовки последнего ответа (после перенаправлений): имя -> значение.
+function M.parse_headers(text)
+  local last
+  for line in ((text or "") .. "\n"):gmatch("(.-)\r?\n") do
+    if line:match("^HTTP/") then
+      last = {}
+    elseif last then
+      local k, v = line:match("^([%w%-_]+)%s*:%s*(.-)%s*$")
+      if k then last[k:lower()] = v end
+    end
+  end
+  return last or {}
+end
+
+--- Сведения о подписке из заголовков. profile-web-page-url не берётся:
+--- в нём тот же токен, что в адресе подписки.
+function M.parse_meta(h)
+  local meta = {}
+  meta.title = M.clean_text(h["profile-title"], 80)
+  local iv = int(h["profile-update-interval"]) or M.DEFAULT_INTERVAL_HOURS
+  if iv < 1 then iv = 1 elseif iv > 168 then iv = 168 end
+  meta.interval_hours = iv
+  local ui = h["subscription-userinfo"]
+  if ui then
+    local t = {}
+    for k, v in ui:gmatch("(%a+)%s*=%s*([%d%.eE+]+)") do t[k:lower()] = int(v) end
+    if next(t) then
+      meta.userinfo = {
+        upload = t.upload or 0, download = t.download or 0,
+        total = t.total or 0, expire = t.expire or 0,
+      }
+    end
+  end
+  local su = h["support-url"]
+  if su and #su <= 300 and su:match("^https://[^%s\"'<>\\]+$") then meta.support_url = su end
+  meta.announce = M.clean_text(h["announce"], 500, true)
+  return meta
+end
+
+local PLACEHOLDER_HOSTS = { ["0.0.0.0"] = true, ["::"] = true, ["::1"] = true, localhost = true }
+
+--- «Сервер-заглушка»: так провайдеры показывают сообщения в списке серверов
+--- («Подписка истекла», «Трафик закончился»).
+local function is_placeholder(host)
+  return type(host) == "string" and (PLACEHOLDER_HOSTS[host:lower()] or host:match("^127%.") ~= nil)
+end
+
+local function rough_host(link)
+  return link:match("@%[([%x:]+)%]") or link:match("@([^:/%?#]+)")
+end
+
+local function rough_remark(link)
+  local r = link:match("#(.*)$")
+  return r and pct_decode(r) or nil
+end
+
+--- Отпечаток сервера: по нему панель узнаёт текущий сервер в списке.
+local function fingerprint(address, port, id, network, security, sni, path)
+  return M.fnv(table.concat({
+    tostring(address or ""):lower(), tostring(port or ""), tostring(id or ""),
+    network or "tcp", security or "none", tostring(sni or ""):lower(), tostring(path or ""),
+  }, "|"))
+end
+
+function M.link_fingerprint(l)
+  local sni = (l.reality and l.reality.serverName) or (l.tls and l.tls.serverName) or ""
+  local path = ""
+  if l.network == "grpc" then
+    path = l.grpc and l.grpc.serviceName or ""
+  elseif type(l[l.network]) == "table" then
+    path = l[l.network].path or ""
+  end
+  return fingerprint(l.address, l.port, l.uuid, l.network, l.security, sni, path)
+end
+
+local NETWORK_ALIASES = { raw = "tcp", splithttp = "xhttp", websocket = "ws" }
+
+--- Отпечаток сервера из config.json (nil — не VLESS или не разобрать).
+function M.config_fingerprint(cfg)
+  local ob = builder.find_proxy_outbound(cfg)
+  if not ob or ob.protocol ~= "vless" or not json.is_object(ob.settings) then return nil end
+  local st = ob.settings
+  local srv = st
+  if json.is_array(st.vnext) and json.is_object(st.vnext[1]) then srv = st.vnext[1] end
+  local user = srv
+  if json.is_array(srv.users) and json.is_object(srv.users[1]) then user = srv.users[1] end
+  if type(srv.address) ~= "string" or type(user.id) ~= "string" then return nil end
+  local ss = json.is_object(ob.streamSettings) and ob.streamSettings or {}
+  local network = type(ss.network) == "string" and ss.network:lower() or "tcp"
+  network = NETWORK_ALIASES[network] or network
+  local security = type(ss.security) == "string" and ss.security or "none"
+  local sec = json.is_object(ss.realitySettings) and ss.realitySettings
+    or (json.is_object(ss.tlsSettings) and ss.tlsSettings) or {}
+  local path
+  if network == "grpc" then
+    path = json.is_object(ss.grpcSettings) and ss.grpcSettings.serviceName
+  else
+    local t = ss[network .. "Settings"]
+    path = json.is_object(t) and t.path
+  end
+  local port = math.tointeger(tonumber(srv.port)) or srv.port
+  return fingerprint(srv.address, port, user.id, network, security,
+    type(sec.serverName) == "string" and sec.serverName or "", type(path) == "string" and path or "")
+end
+
+local function server_entry(l, link, key, name)
+  return {
+    key = key, name = name, link = link,
+    address = l.address, port = l.port, network = l.network, security = l.security,
+    sni = (l.reality and l.reality.serverName) or (l.tls and l.tls.serverName) or "",
+    flow = l.flow or "",
+    fp = M.link_fingerprint(l),
+  }
+end
+
+--- Разобрать тело ответа: список ссылок обычным текстом или в base64.
+--- Возвращает { servers, info, unsupported, invalid } или nil, сообщение.
+function M.parse_body(body)
+  if type(body) ~= "string" then return nil, "Провайдер вернул пустой ответ" end
+  if body:sub(1, 3) == "\239\187\191" then body = body:sub(4) end
+  local text = util.trim(body)
+  if text == "" then return nil, "Провайдер вернул пустой ответ" end
+  local c = text:sub(1, 1)
+  if c == "<" then
+    return nil, "Провайдер вернул веб-страницу, а не список серверов. Проверьте ссылку; если она верная, "
+      .. "провайдер, возможно, не отдаёт подписку неизвестным программам — задайте SUB_USER_AGENT в panel.conf"
+  end
+  if c == "{" or c == "[" then
+    return nil, "Провайдер вернул конфиг в формате JSON, а панель понимает список ссылок vless://. "
+      .. "Попробуйте задать SUB_USER_AGENT в panel.conf (например, v2rayN)"
+  end
+  if text:find("^proxies:") or text:find("\nproxies:") then
+    return nil, "Провайдер вернул подписку в формате Clash, а панель понимает список ссылок vless://. "
+      .. "Попробуйте задать SUB_USER_AGENT в panel.conf (например, v2rayN)"
+  end
+  if not text:find("://", 1, true) then
+    local dec = M.b64decode(text)
+    if not dec or not dec:find("://", 1, true) then
+      return nil, "Ответ не похож на подписку: ожидается список ссылок vless:// (обычно в base64)"
+    end
+    text = dec
+  end
+
+  local res = { servers = {}, info = {}, unsupported = {}, invalid = {} }
+  local seen = {}
+  for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+    line = util.trim(line)
+    local scheme = line:match("^(%a[%w+.%-]*)://")
+    if scheme then
+      scheme = scheme:lower()
+      if scheme ~= "vless" then
+        res.unsupported[scheme] = (res.unsupported[scheme] or 0) + 1
+      else
+        local l, err = vless.parse(line)
+        if is_placeholder(l and l.address or rough_host(line)) then
+          local msg = M.clean_text((l and l.remark) or rough_remark(line), 120)
+          if msg then res.info[#res.info + 1] = msg end
+        elseif not l then
+          if #res.invalid < 10 then
+            res.invalid[#res.invalid + 1] = { name = M.clean_text(rough_remark(line), 80) or "", error = err }
+          end
+        elseif #res.servers < M.MAX_SERVERS then
+          local name = M.clean_text(l.remark, 80) or ("Сервер " .. (#res.servers + 1))
+          local base = M.fnv(name)
+          seen[base] = (seen[base] or 0) + 1
+          local key = seen[base] > 1 and (base .. "-" .. seen[base]) or base
+          res.servers[#res.servers + 1] = server_entry(l, line, key, name)
+        end
+      end
+    end
+  end
+  return res
+end
+
+--- Что пропущено при разборе — одной строкой (для журнала и интерфейса).
+function M.skipped_text(d)
+  local parts = {}
+  local names = {}
+  for scheme, n in pairs(d.unsupported or {}) do names[#names + 1] = ("%s — %d"):format(scheme, n) end
+  table.sort(names)
+  if #names > 0 then parts[#parts + 1] = "не поддерживаются панелью: " .. table.concat(names, ", ") end
+  local inv = d.invalid or {}
+  if #inv > 0 then
+    local first = inv[1]
+    parts[#parts + 1] = ("с ошибками: %d (%s%s)"):format(#inv,
+      first.name ~= "" and ("«" .. first.name .. "»: ") or "", tostring(first.error))
+  end
+  return table.concat(parts, "; ")
+end
+
+---------------------------------------------------------------------------
+-- Хранение
+---------------------------------------------------------------------------
+
+function M.load(conf)
+  local text = util.read_file(conf.SUB_FILE, 4 * M.MAX_BODY)
+  if not text then return nil end
+  local d = json.decode(text)
+  if not json.is_object(d) or type(d.url) ~= "string" then
+    return nil, "Файл подписки повреждён — подключите подписку заново"
+  end
+  if not json.is_array(d.servers) then d.servers = json.array() end
+  return d
+end
+
+function M.save(conf, d)
+  local text, err = json.encode(d, { indent = " " })
+  if not text then return nil, err end
+  return util.write_file_atomic(conf.SUB_FILE, text .. "\n")
+end
+
+function M.find(d, key)
+  for i, s in ipairs(d and d.servers or {}) do
+    if s.key == key then return s, i end
+  end
+  return nil
+end
+
+function M.valid_key(k)
+  return type(k) == "string" and (k:match("^%x%x%x%x%x%x%x%x$") or k:match("^%x%x%x%x%x%x%x%x%-%d%d?%d?$")) ~= nil
+end
+
+local function read_kv(path, max)
+  local t = {}
+  for k, v in (util.read_file(path, max or 16384) or ""):gmatch("([%w_]+)=([^\n]*)") do t[k] = v end
+  return t
+end
+
+--- Выбор пользователя. По умолчанию обновление и автопереключение включены.
+function M.load_prefs(conf)
+  local p = { auto_update = true, auto_switch = true, exclude = {} }
+  local t = read_kv(M.paths(conf).prefs, 65536)
+  if t.auto_update then p.auto_update = t.auto_update ~= "0" end
+  if t.auto_switch then p.auto_switch = t.auto_switch ~= "0" end
+  for key in (t.exclude or ""):gmatch("%S+") do
+    if M.valid_key(key) then p.exclude[key] = true end
+  end
+  return p
+end
+
+function M.save_prefs(conf, p)
+  local ex = {}
+  for k in pairs(p.exclude or {}) do ex[#ex + 1] = k end
+  table.sort(ex)
+  return util.write_file_atomic(M.paths(conf).prefs,
+    ("# Настройки подписки (пишет панель)\nauto_update=%d\nauto_switch=%d\nexclude=%s\n"):format(
+      p.auto_update and 1 or 0, p.auto_switch and 1 or 0, table.concat(ex, " ")))
+end
+
+function M.load_active(conf)
+  local r = read_kv(M.paths(conf).active, 4096)
+  if not (M.valid_key(r.key) and r.fp and r.fp:match("^%x+$")) then return nil end
+  return r
+end
+
+function M.save_active(conf, key, fp, name)
+  return util.write_file_atomic(M.paths(conf).active,
+    ("key=%s\nfp=%s\nname=%s\n"):format(key, fp, (tostring(name or ""):gsub("%c", " "))))
+end
+
+local STATE_KEYS = { "next_update", "last_try", "last_ok", "via", "error", "servers", "expire", "total", "used" }
+
+function M.read_state(conf)
+  local t = read_kv(M.paths(conf).state, 8192)
+  local st = {}
+  for _, k in ipairs(STATE_KEYS) do
+    local v = t[k]
+    if v ~= nil and v ~= "" then
+      if k == "via" or k == "error" then st[k] = v else st[k] = int(v) end
+    end
+  end
+  return st
+end
+
+function M.write_state(conf, st)
+  local out = {}
+  for _, k in ipairs(STATE_KEYS) do
+    local v = st[k]
+    if v ~= nil then out[#out + 1] = k .. "=" .. tostring(v):gsub("[\r\n]", " ") end
+  end
+  return util.write_file_atomic(M.paths(conf).state, table.concat(out, "\n") .. "\n")
+end
+
+local function used_bytes(ui)
+  return (tonumber(ui.upload) or 0) + (tonumber(ui.download) or 0)
+end
+
+--- Сведения для состояния в /tmp из файла подписки (после перезагрузки
+--- роутера состояния нет — его восстанавливает log-guard.sh через `sub.lua sched`).
+function M.state_from(d, st)
+  st = st or {}
+  st.next_update = (int(d.updated) or 0) + (int(d.interval_hours) or M.DEFAULT_INTERVAL_HOURS) * 3600
+  st.last_ok = int(d.updated)
+  st.via = d.via
+  st.servers = #d.servers
+  local ui = d.userinfo
+  if json.is_object(ui) then
+    st.expire = int(ui.expire) or 0
+    st.total = int(ui.total) or 0
+    st.used = math.tointeger(used_bytes(ui)) or 0
+  end
+  return st
+end
+
+function M.write_sched(conf, d)
+  local st = M.state_from(d, M.read_state(conf))
+  M.write_state(conf, st)
+  return st
+end
+
+---------------------------------------------------------------------------
+-- Загрузка (bin/sub.lua update — внутри задач sub-set и sub-update)
+---------------------------------------------------------------------------
+
+local HTTP_ERRORS = {
+  [401] = "провайдер требует вход (неверная ссылка?)",
+  [403] = "провайдер не отдаёт подписку (403): ссылка неверна или подписка заблокирована",
+  [404] = "подписка не найдена (404): проверьте ссылку — возможно, её сменили в личном кабинете",
+  [410] = "подписка удалена у провайдера (410)",
+  [429] = "провайдер просит обращаться реже (429) — повторите позже",
+}
+
+local function download(conf, url, id, via_socks)
+  local tp = M.temp_paths(conf, id)
+  local ok, err = util.write_file_atomic(tp.curl, M.curl_config(url, M.user_agent(conf)))
+  if not ok then return nil, "не удалось записать временный файл: " .. tostring(err) end
+  os.remove(tp.headers)
+  os.remove(tp.body)
+  local argv = { conf.CURL_BIN, "-K", tp.curl, "-s", "-L", "--max-redirs", "3",
+    "--proto", "=https", "--proto-redir", "=https",
+    "--connect-timeout", "10", "--max-time", "30", "--max-filesize", tostring(M.MAX_BODY),
+    "-D", tp.headers, "-o", tp.body, "-w", "%{http_code}" }
+  if via_socks then
+    argv[#argv + 1] = "--socks5-hostname"
+    argv[#argv + 1] = conf.SOCKS_HOST .. ":" .. conf.SOCKS_PORT
+  end
+  local out, _, code = util.capture(argv)
+  os.remove(tp.curl)
+  local headers = util.read_file(tp.headers, 65536) or ""
+  local body = util.read_file(tp.body, M.MAX_BODY + 1) or ""
+  os.remove(tp.headers)
+  os.remove(tp.body)
+  if code ~= 0 then return nil, util.curl_error(code) end
+  local status = tonumber(util.trim(out)) or 0
+  if status ~= 200 then
+    return nil, HTTP_ERRORS[status] or ("сайт подписки ответил кодом %d"):format(status)
+  end
+  return body, headers
+end
+
+--- Обновить подписку. mode: "stored" — по сохранённому адресу, "staged" —
+--- по новому адресу из файла задачи (xray-panel-candidate.<id>.json).
+--- Возвращает успех, итоговое сообщение и строки для журнала задачи.
+function M.update(conf, id, mode, now)
+  now = now or os.time()
+  local log = {}
+  local function L(s) log[#log + 1] = s end
+  local old = M.load(conf)
+  local url, uerr
+  if mode == "staged" then
+    local path = conf.RUN_DIR .. "/xray-panel-candidate." .. id .. ".json"
+    local v = json.decode(util.read_file(path, 8192) or "")
+    os.remove(path)
+    url, uerr = M.validate_url(json.is_object(v) and v.url or nil)
+    if not url then return false, uerr, log end
+    if old and old.url ~= url then old = nil end -- другая подписка: старые данные не смешивать
+  else
+    if not old then return false, "Подписка не настроена", log end
+    url = old.url
+  end
+
+  local function failed(msg)
+    if mode == "stored" or old then
+      local st = M.read_state(conf)
+      if old then st = M.state_from(old, st) end
+      st.next_update = now + M.RETRY_SECONDS
+      st.last_try = now
+      st.error = msg
+      M.write_state(conf, st)
+    end
+    return false, msg, log
+  end
+
+  L(("Сайт подписки: %s"):format(M.url_host(url) or "?"))
+  local body, headers, via
+  local listening = sysinfo.listening(conf.PROC_DIR, conf.SOCKS_HOST, conf:num("SOCKS_PORT"))
+  if listening then
+    local b, h = download(conf, url, id, true)
+    if b then
+      body, headers, via = b, h, "tunnel"
+    else
+      L("Через туннель не получилось: " .. h)
+    end
+  end
+  if not body then
+    local b, h = download(conf, url, id, false)
+    if b then
+      body, headers, via = b, h, "direct"
+    else
+      L((listening and "Напрямую тоже не получилось: " or "Не получилось: ") .. h)
+      return failed("Не удалось скачать подписку: " .. h)
+    end
+  end
+  L(("Скачано %s, %d байт"):format(via == "tunnel" and "через туннель" or "напрямую", #body))
+
+  local meta = M.parse_meta(M.parse_headers(headers))
+  local parsed, perr = M.parse_body(body)
+  if not parsed then return failed(perr) end
+  local skipped = M.skipped_text(parsed)
+  if skipped ~= "" then L("Пропущено: " .. skipped) end
+  for _, msg in ipairs(parsed.info) do L("Сообщение провайдера: " .. msg) end
+  if #parsed.servers == 0 then
+    local why = "В подписке нет серверов, которые поддерживает панель (нужны ссылки vless://)"
+    if #parsed.info > 0 then why = why .. ". Сообщение провайдера: " .. parsed.info[1] end
+    if old then why = why .. ". Прежний список серверов сохранён" end
+    return failed(why)
+  end
+
+  local servers = json.array()
+  for i, s in ipairs(parsed.servers) do servers[i] = s end
+  local d = json.obj(
+    "version", 1,
+    "url", url,
+    "title", meta.title,
+    "interval_hours", meta.interval_hours,
+    "userinfo", meta.userinfo,
+    "support_url", meta.support_url,
+    "announce", meta.announce,
+    "info", json.array(parsed.info),
+    "unsupported", json.object(parsed.unsupported),
+    "invalid", json.array(parsed.invalid),
+    "updated", now,
+    "via", via,
+    "servers", servers)
+  local ok, err = M.save(conf, d)
+  if not ok then return failed("Не удалось сохранить подписку: " .. tostring(err)) end
+  local st = M.state_from(d, {})
+  st.last_try = now
+  M.write_state(conf, st)
+  M.remember_active(conf, d)
+  local summary = ("Подписка%s обновлена: серверов — %d"):format(
+    meta.title and (" «" .. meta.title .. "»") or "", #servers)
+  if skipped ~= "" then summary = summary .. " (пропущено: " .. skipped .. ")" end
+  return true, summary .. ".", log
+end
+
+---------------------------------------------------------------------------
+-- Выбор сервера
+---------------------------------------------------------------------------
+
+--- Запомнить, какой сервер подписки сейчас в конфиге (если он там есть):
+--- вкладка «Статус» читает только этот маленький файл. Файл на флешке —
+--- пишется, только когда запись изменилась.
+function M.remember_active(conf, d)
+  local cfg = M.current_config(conf)
+  local fp = cfg and M.config_fingerprint(cfg)
+  if not fp then return end
+  for _, s in ipairs(d.servers) do
+    if s.fp == fp then
+      local r = M.load_active(conf)
+      if not (r and r.key == s.key and r.fp == fp and r.name == s.name) then
+        M.save_active(conf, s.key, fp, s.name)
+      end
+      return
+    end
+  end
+end
+
+--- Ключ текущего сервера в подписке. Второе значение true — сервер узнан
+--- по записи о последнем применении, а в подписке его настройки уже другие.
+function M.active_key(conf, d, cur_fp)
+  if not cur_fp or not d then return nil end
+  for _, s in ipairs(d.servers) do
+    if s.fp == cur_fp then return s.key, false end
+  end
+  local r = M.load_active(conf)
+  if r and r.fp == cur_fp then return r.key, true end
+  return nil
+end
+
+--- Фрагментация для сервера подписки. fragment — выбор пользователя
+--- (true/false); без выбора — по транспорту сервера: для XHTTP выключена (ему
+--- она иногда мешает), для остальных включена. Так же и при автопереключении:
+--- выбор, сделанный для одного сервера, не переходит на другие. Параметры
+--- (packets, length, delay) — из текущего конфига, если в нём она есть, иначе
+--- рекомендуемые.
+function M.finalmask_for(cfg, fragment, network)
+  if fragment == nil then fragment = network ~= "xhttp" end
+  if not fragment then return { enabled = false } end
+  return builder.normalize_finalmask(builder.finalmask_defaults(cfg))
+    or builder.normalize_finalmask(builder.finalmask_defaults(nil))
+end
+
+--- Конфиг Xray для сервера подписки. Возвращает текст и отпечаток или nil, ошибка.
+--- fragment — см. finalmask_for.
+function M.build_config(conf, server, cfg, fragment)
+  local l, err = vless.parse(server.link)
+  if not l then return nil, err end
+  local opts = { socks_host = conf.SOCKS_HOST, socks_port = conf:num("SOCKS_PORT") }
+  local new = builder.build(l, M.finalmask_for(cfg, fragment, l.network), opts)
+  local errs = builder.validate(new, opts)
+  if #errs > 0 then return nil, errs[1] end
+  local text = json.encode(new, { indent = "  " })
+  if not text then return nil, "не удалось собрать конфиг" end
+  return text .. "\n", M.link_fingerprint(l)
+end
+
+--- Серверы для автопереключения по порядку списка, или nil и причина.
+--- Сначала — обновлённая версия текущего сервера (провайдер сменил его
+--- настройки), затем остальные; исключённые и такой же, как текущий, — нет.
+function M.failover_plan(conf, d, cfg, prefs)
+  if not d then return nil, "подписка не настроена" end
+  prefs = prefs or M.load_prefs(conf)
+  if not prefs.auto_switch then return nil, "автопереключение выключено" end
+  if not cfg then return nil, "нет рабочего конфига Xray" end
+  if #builder.custom_parts(cfg) > 0 then
+    return nil, "в текущем конфиге есть ручные настройки — автопереключение его не трогает"
+  end
+  local cur_fp = M.config_fingerprint(cfg)
+  local active = M.active_key(conf, d, cur_fp)
+  if not active then return nil, "текущий сервер не из подписки" end
+  local list = {}
+  for _, pass in ipairs({ true, false }) do
+    for _, s in ipairs(d.servers) do
+      if (s.key == active) == pass and s.fp ~= cur_fp and not prefs.exclude[s.key] then
+        list[#list + 1] = s
+      end
+    end
+  end
+  if #list == 0 then return nil, "переключаться не на что: других серверов для автовыбора нет" end
+  while #list > M.MAX_CANDIDATES do table.remove(list) end
+  return list
+end
+
+---------------------------------------------------------------------------
+-- Состояние для интерфейса
+---------------------------------------------------------------------------
+
+--- Предупреждения о сроке и трафике подписки.
+function M.alerts(ui, now)
+  local out = json.array()
+  if not json.is_object(ui) then return out end
+  local exp = tonumber(ui.expire) or 0
+  if exp > 0 then
+    local left = exp - now
+    if left <= 0 then
+      out[#out + 1] = { level = "bad", text = "Срок действия подписки закончился — продлите её у провайдера." }
+    elseif left <= 3 * 86400 then
+      out[#out + 1] = { level = "warn", text = ("Подписка закончится через %s — продлите её у провайдера."):format(
+        days_text(math.ceil(left / 86400))) }
+    end
+  end
+  local total = tonumber(ui.total) or 0
+  if total > 0 then
+    local used = tonumber(ui.used) or used_bytes(ui)
+    if used >= total then
+      out[#out + 1] = { level = "bad", text = "Трафик по подписке закончился." }
+    elseif used / total >= 0.9 then
+      out[#out + 1] = { level = "warn", text = ("Израсходовано %d%% трафика по подписке."):format(
+        math.floor(used * 100 / total)) }
+    end
+  end
+  return out
+end
+
+local FO_STATES = {
+  ok = true, suspect = true, offline = true, switching = true, gave_up = true,
+  busy = true, off = true, idle = true, na = true,
+}
+
+function M.failover_interval(conf)
+  local n = math.tointeger(tonumber(conf.FAILOVER_INTERVAL)) or 120
+  if n <= 0 then return 0 end
+  if n < M.FAILOVER_MIN_INTERVAL then return M.FAILOVER_MIN_INTERVAL end
+  return n
+end
+
+--- Состояние автопереключения (пишет log-guard.sh) и его последние события.
+function M.failover_status(conf, now)
+  now = now or os.time()
+  local interval = M.failover_interval(conf)
+  local res = { enabled = interval > 0, interval = interval }
+  local t = read_kv(M.paths(conf).failover, 4096)
+  res.state = FO_STATES[t.state] and t.state or nil
+  res.checked = int(t.checked)
+  local last = int(t.last_switch)
+  res.last_switch = (last and last > 0) and last or nil
+  local n = 0
+  for ts in (t.switches or ""):gmatch("%d+") do
+    if now - tonumber(ts) < 3600 then n = n + 1 end
+  end
+  res.switches_hour = n
+  res.gave_up = t.gave_up == "1"
+  local events = json.array()
+  for _, l in ipairs(util.tail_lines(M.paths(conf).guard_log, 200, 16384) or {}) do
+    if l:find(M.EVENT_MARK, 1, true) then events[#events + 1] = l end
+  end
+  while #events > 5 do table.remove(events, 1) end
+  res.events = events
+  return res
+end
+
+--- Ответ GET /sub. cfg — разобранный config.json (или nil).
+function M.summary(conf, cfg, now)
+  now = now or os.time()
+  local prefs = M.load_prefs(conf)
+  local res = {
+    configured = false,
+    prefs = { auto_update = prefs.auto_update, auto_switch = prefs.auto_switch },
+    failover = M.failover_status(conf, now),
+  }
+  local d, derr = M.load(conf)
+  if not d then
+    res.error = derr
+    return res
+  end
+  res.configured = true
+  res.url_host = M.url_host(d.url)
+  res.title = d.title
+  res.updated = d.updated
+  res.via = d.via
+  res.interval_hours = d.interval_hours
+  local st = M.read_state(conf)
+  if not st.next_update then st = M.write_sched(conf, d) end
+  if prefs.auto_update then res.next_update = st.next_update end
+  if st.error and (st.last_try or 0) >= (int(d.updated) or 0) then
+    res.last_error = st.error
+    res.last_try = st.last_try
+  end
+  res.userinfo = d.userinfo
+  res.alerts = M.alerts(d.userinfo, now)
+  res.support_url = d.support_url
+  res.announce = d.announce
+  res.info = json.array(d.info or {})
+  local skipped = M.skipped_text(d)
+  res.skipped = skipped ~= "" and skipped or nil
+
+  local cur_fp = cfg and M.config_fingerprint(cfg)
+  local active, stale = M.active_key(conf, d, cur_fp)
+  res.active = active
+  res.active_stale = stale == true
+  res.custom_parts = json.array(cfg and builder.custom_parts(cfg) or {})
+  local servers = json.array()
+  for i, s in ipairs(d.servers) do
+    servers[i] = {
+      key = s.key, name = s.name, address = s.address, port = s.port,
+      network = s.network, security = s.security, sni = s.sni,
+      flow = (s.flow ~= nil and s.flow ~= "") and s.flow or nil,
+      excluded = prefs.exclude[s.key] == true,
+      active = cur_fp ~= nil and s.fp == cur_fp,
+    }
+  end
+  res.servers = servers
+  local plan, why = M.failover_plan(conf, d, cfg, prefs)
+  res.failover.ready = plan ~= nil
+  res.failover.reason = why
+  return res
+end
+
+--- Для вкладки «Статус» — только маленькие файлы: название текущего сервера
+--- подписки и предупреждения о сроке, трафике и автопереключении.
+function M.status_info(conf, cfg, now)
+  if not M.exists(conf) then return nil end
+  now = now or os.time()
+  local info = { warnings = {} }
+  local st = M.read_state(conf)
+  for _, a in ipairs(M.alerts({ expire = st.expire, total = st.total, used = st.used }, now)) do
+    info.warnings[#info.warnings + 1] = a.text
+  end
+  local r = M.load_active(conf)
+  if r and cfg and M.config_fingerprint(cfg) == r.fp and r.name ~= "" then info.server_name = r.name end
+  local fo = M.failover_status(conf, now)
+  if fo.enabled and fo.gave_up and M.load_prefs(conf).auto_switch then
+    info.warnings[#info.warnings + 1] = "Автопереключение: серверы подписки за последний час уже "
+      .. "переключались несколько раз и не помогли, поэтому панель больше не переключает их сама. "
+      .. "Проверьте подписку на вкладке «Серверы»."
+  end
+  return info
+end
+
+--- Адреса всех серверов подписки и сайта подписки — их маскирует отчёт.
+function M.all_hosts(conf)
+  local d = M.load(conf)
+  if not d then return {} end
+  local hosts = { M.url_host(d.url) }
+  for _, s in ipairs(d.servers) do
+    hosts[#hosts + 1] = s.address
+    if s.sni ~= "" then hosts[#hosts + 1] = s.sni end
+  end
+  return hosts
+end
+
+return M

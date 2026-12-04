@@ -1,25 +1,74 @@
 #!/bin/sh
-# Мок curl для проверки туннеля. Коды выхода задаются файлами
-# @SB@/ctl/curl_iface_rc и @SB@/ctl/curl_socks_rc (по умолчанию 0).
+# Мок curl для интеграционных тестов (только для тестов, не для роутера).
+#
+# Проверки туннеля (без -K): коды выхода задаются файлами @SB@/ctl/curl_iface_rc,
+# @SB@/ctl/curl_socks_rc и @SB@/ctl/curl_direct_rc (по умолчанию 0). Файл
+# @SB@/ctl/dead_hosts — «мёртвые» серверы, по строке на адрес: проверка через
+# SOCKS не проходит, если сейчас в config.json один из них.
+#
+# Загрузка подписки (с -K файл_настроек): адрес и User-Agent берутся из файла
+# настроек (в аргументы адрес не попадает — это проверяют тесты по
+# @SB@/ctl/curl.argv). Ответ — @SB@/ctl/sub_headers и @SB@/ctl/sub_body,
+# код HTTP — @SB@/ctl/sub_http (200), код выхода — @SB@/ctl/sub_socks_rc
+# (через туннель) или @SB@/ctl/sub_direct_rc (напрямую), по умолчанию 0.
 CTL=@SB@/ctl
 mode=direct
 out=""
 fmt=""
 url=""
+cfg=""
+hdr=""
+printf '%s\n' "$*" >>"$CTL/curl.argv"
 while [ $# -gt 0 ]; do
     case $1 in
         --interface) mode=iface; shift ;;
         --socks5-hostname) mode=socks; shift ;;
         -o) out=$2; shift ;;
         -w) fmt=$2; shift ;;
-        --max-time) shift ;;
+        -K) cfg=$2; shift ;;
+        -D) hdr=$2; shift ;;
+        --max-time | --connect-timeout | --max-redirs | --proto | --proto-redir | --max-filesize) shift ;;
         -*) ;;
         *) url=$1 ;;
     esac
     shift
 done
+
+if [ -n "$cfg" ]; then
+    url=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$cfg")
+    sed -n 's/^user-agent = "\(.*\)"$/\1/p' "$cfg" >"$CTL/sub_ua"
+    # shellcheck disable=SC2012
+    ls -l "$cfg" | cut -c1-10 >"$CTL/sub_cfg_mode"
+    echo "sub $mode $url" >>"$CTL/curl.calls"
+    rc=$(cat "$CTL/sub_${mode}_rc" 2>/dev/null || echo 0)
+    if [ "$rc" != 0 ]; then
+        printf '000'
+        exit "$rc"
+    fi
+    code=$(cat "$CTL/sub_http" 2>/dev/null || echo 200)
+    if [ -n "$hdr" ]; then
+        printf 'HTTP/1.1 %s Mock\r\n' "$code" >"$hdr"
+        if [ -f "$CTL/sub_headers" ]; then
+            sed 's/$/\r/' "$CTL/sub_headers" >>"$hdr"
+        fi
+        printf '\r\n' >>"$hdr"
+    fi
+    if [ -n "$out" ]; then
+        cat "$CTL/sub_body" >"$out" 2>/dev/null || : >"$out"
+    fi
+    printf '%s' "$code"
+    exit 0
+fi
+
 echo "$mode $url" >>"$CTL/curl.calls"
 rc=$(cat "$CTL/curl_${mode}_rc" 2>/dev/null || echo 0)
+if [ "$rc" = 0 ] && [ "$mode" = socks ] && [ -f "$CTL/dead_hosts" ]; then
+    while IFS= read -r h; do
+        if [ -n "$h" ] && grep -q "\"address\": \"$h\"" "@SB@/opt/etc/xray/config.json" 2>/dev/null; then
+            rc=97
+        fi
+    done <"$CTL/dead_hosts"
+fi
 if [ "$rc" != 0 ]; then
     echo "curl: ($rc) mock failure" >&2
     exit "$rc"

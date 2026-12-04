@@ -21,6 +21,7 @@ M.KEYS = {
   "CHECK_IP_URL", "CHECK_URL", "CHECK_TIMEOUT",
   "APPLY_TIMEOUT", "UPGRADE_TIMEOUT", "UPGRADE_SOAK", "STABLE_SECONDS",
   "UPGRADE_MIN_FREE_MB", "RUN_DIR", "LOCK_FILE", "PROC_DIR", "PROFILES_DIR",
+  "SUB_FILE", "SUB_USER_AGENT", "LUA_BIN", "FAILOVER_INTERVAL", "DIRECT_CHECK_URL",
 }
 
 M.DEFAULTS = {
@@ -64,6 +65,14 @@ M.DEFAULTS = {
   LOCK_FILE = "/var/run/xray-panel.lock",
   PROC_DIR = "/proc",
   PROFILES_DIR = "/opt/etc/xray-panel/profiles",
+  -- Подписка провайдера (lib/sub.lua): файл, User-Agent для её загрузки.
+  SUB_FILE = "/opt/etc/xray-panel/subscription.json",
+  SUB_USER_AGENT = "xray-panel",
+  LUA_BIN = "/opt/bin/lua5.4",
+  -- Автопереключение: как часто проверять туннель через сервер (0 — не проверять)
+  -- и какой сайт открывать напрямую, чтобы понять, есть ли у роутера интернет.
+  FAILOVER_INTERVAL = "120",
+  DIRECT_CHECK_URL = "https://ya.ru",
 }
 
 local KNOWN = {}

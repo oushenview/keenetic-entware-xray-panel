@@ -1,5 +1,5 @@
 #!/bin/sh
-# log-guard.sh — фоновый сторож панели: журнал Xray и сам Xray.
+# log-guard.sh — фоновый сторож панели: журнал Xray, сам Xray и подписка.
 #
 # Журнал. Он лежит в /tmp, то есть в оперативной памяти: без ограничения он
 # за недели «съел» бы заметную её часть. Журнал больше XRAY_LOG_MAX_KB
@@ -15,14 +15,27 @@
 # ядра), сторож Xray не трогает. Состояние — в /tmp/xray-panel-watchdog.state,
 # события — в /tmp/xray-panel-watchdog.log (оперативная память).
 #
-# Проверка — раз в меньший из интервалов LOG_GUARD_INTERVAL и WATCHDOG_INTERVAL
-# (не чаще раза в 10 секунд). Оба 0 — без фонового процесса: журнал
-# обрезается, когда открыта панель или выполняется операция.
+# Подписка (если подключена, см. lib/sub.lua). Автообновление: когда
+# подходит срок (интервал задаёт провайдер), сторож запускает задачу
+# job.sh sub-update. Автопереключение (FAILOVER_INTERVAL > 0): раз в
+# FAILOVER_INTERVAL секунд сторож проверяет, что через Xray открываются сайты.
+# Две неудачные проверки подряд, а напрямую интернет у роутера есть —
+# задача job.sh failover ищет в подписке работающий сервер (по порядку
+# списка). Не больше 3 переключений за час. Если переключать всё равно нельзя
+# (текущий сервер не из подписки, конфиг с ручными правками, других серверов
+# для автовыбора нет), туннель не проверяется вовсе — это пересчитывается,
+# только когда меняются конфиг или файлы подписки. Состояние — в
+# /tmp/xray-panel-failover.state, события — в журнале сторожа.
 #
-#   log-guard.sh             — фоновый сторож (запускает S85xray-panel)
-#   log-guard.sh --once      — обрезать журнал один раз
-#   log-guard.sh --watchdog  — одна проверка Xray (для тестов и отладки)
-#   log-guard.sh --interval  — напечатать интервал (0 — сторож отключён)
+# Проверка — раз в меньший из интервалов LOG_GUARD_INTERVAL, WATCHDOG_INTERVAL
+# и FAILOVER_INTERVAL (не чаще раза в 10 секунд). Все три 0 — без фонового
+# процесса: журнал обрезается, когда открыта панель или выполняется операция.
+#
+#   log-guard.sh                — фоновый сторож (запускает S85xray-panel)
+#   log-guard.sh --once         — обрезать журнал один раз
+#   log-guard.sh --watchdog     — одна проверка Xray (для тестов и отладки)
+#   log-guard.sh --subscription — одна проверка подписки (для тестов и отладки)
+#   log-guard.sh --interval     — напечатать интервал (0 — сторож отключён)
 
 # «sh log-guard.sh» из каталога скрипта: в $0 нет «/».
 case $0 in
@@ -37,6 +50,11 @@ xp_init
 # Сколько перезапусков за час, и сколько неудачных проверок подряд до перезапуска.
 WD_MAX_RESTARTS=3
 WD_FAILS_NEEDED=2
+# То же для переключения серверов подписки.
+FO_MAX_SWITCHES=3
+FO_FAILS_NEEDED=2
+# Не обновилась подписка (или задача не запустилась) — повтор через 15 минут.
+SU_RETRY=900
 
 # Интервал 0 — выключено; меньше 10 секунд не бывает (без холостого цикла).
 lg_clamp() {
@@ -49,17 +67,25 @@ lg_clamp() {
     fi
 }
 
+# Проверка туннеля — сетевой запрос: не чаще раза в 30 секунд.
+fo_interval() {
+    if [ "$FAILOVER_INTERVAL" -eq 0 ]; then
+        echo 0
+    elif [ "$FAILOVER_INTERVAL" -lt 30 ]; then
+        echo 30
+    else
+        echo "$FAILOVER_INTERVAL"
+    fi
+}
+
 # Интервал фонового цикла: меньший из включённых.
 lg_interval() {
-    _li_log=$(lg_clamp "$LOG_GUARD_INTERVAL")
-    _li_wd=$(lg_clamp "$WATCHDOG_INTERVAL")
-    if [ "$_li_log" = 0 ]; then
-        echo "$_li_wd"
-    elif [ "$_li_wd" = 0 ] || [ "$_li_log" -le "$_li_wd" ]; then
-        echo "$_li_log"
-    else
-        echo "$_li_wd"
-    fi
+    _li_min=0
+    for _li_v in "$(lg_clamp "$LOG_GUARD_INTERVAL")" "$(lg_clamp "$WATCHDOG_INTERVAL")" "$(fo_interval)"; do
+        [ "$_li_v" = 0 ] && continue
+        if [ "$_li_min" = 0 ] || [ "$_li_v" -lt "$_li_min" ]; then _li_min=$_li_v; fi
+    done
+    echo "$_li_min"
 }
 
 # --- Сторож Xray ------------------------------------------------------------
@@ -87,19 +113,6 @@ wd_save() {
     printf 'state=%s\nchecked=%s\nfails=%s\nrestarts=%s\ngave_up=%s\nlast_restart=%s\nlast_reason=%s\n' \
         "$1" "$(xp_now)" "$WD_FAILS" "$WD_RESTARTS" "$WD_GAVE_UP" "$WD_LAST_RESTART" "$WD_LAST_REASON" \
         >"$_ws_tmp" && mv -f "$_ws_tmp" "$WATCHDOG_STATE"
-}
-
-# Событие сторожа: в журнал (последние 50 строк) и в журнал Xray, чтобы
-# перезапуск был виден рядом с причиной падения.
-wd_log() {
-    _wl_ts=$(date '+%Y-%m-%d %H:%M:%S')
-    printf '[%s] %s\n' "$_wl_ts" "$*" >>"$WATCHDOG_LOG"
-    [ -f "$XRAY_LOG" ] && printf '[xray-panel] %s: сторож: %s\n' "$_wl_ts" "$*" >>"$XRAY_LOG"
-    _wl_n=$(wc -l <"$WATCHDOG_LOG" 2>/dev/null | tr -d ' ')
-    case $_wl_n in '' | *[!0-9]*) _wl_n=0 ;; esac
-    if [ "$_wl_n" -gt 100 ]; then
-        tail -n 50 "$WATCHDOG_LOG" >"$WATCHDOG_LOG.tmp.$$" && mv -f "$WATCHDOG_LOG.tmp.$$" "$WATCHDOG_LOG"
-    fi
 }
 
 # Оставить в WD_RESTARTS перезапуски за последний час; их число — в WD_RECENT.
@@ -133,7 +146,7 @@ wd_check() {
     fi
     if xp_xray_pid >/dev/null; then
         if xp_listening; then
-            [ "$WD_GAVE_UP" = 1 ] && wd_log "Xray снова работает — сторож продолжает следить"
+            [ "$WD_GAVE_UP" = 1 ] && xp_guard_event "Xray снова работает — сторож продолжает следить"
             WD_FAILS=0
             WD_GAVE_UP=0
             wd_save ok
@@ -161,7 +174,7 @@ wd_check() {
     fi
     if [ "$WD_RECENT" -ge "$WD_MAX_RESTARTS" ]; then
         WD_GAVE_UP=1
-        wd_log "$_wc_why. За последний час сторож уже перезапускал Xray $WD_RECENT раза — больше не перезапускает: причину ищите в журнале Xray"
+        xp_guard_event "$_wc_why. За последний час сторож уже перезапускал Xray $WD_RECENT раза — больше не перезапускает: причину ищите в журнале Xray"
         wd_save gave_up
         return 0
     fi
@@ -171,12 +184,191 @@ wd_check() {
         WD_LAST_RESTART=$_wc_now
         WD_LAST_REASON=$_wc_reason
         WD_FAILS=0
-        wd_log "$_wc_why — перезапускаю Xray"
+        xp_guard_event "$_wc_why — перезапускаю Xray"
         wd_save restarted
     else
-        wd_log "$_wc_why, но сейчас идёт другая операция — повторю при следующей проверке"
+        xp_guard_event "$_wc_why, но сейчас идёт другая операция — повторю при следующей проверке"
         wd_save busy
     fi
+}
+
+# --- Подписка: автообновление и автопереключение ------------------------------
+
+# Выбор пользователя (subscription.prefs пишет панель): по умолчанию всё включено.
+sub_prefs() {
+    SUB_AUTO_UPDATE=1
+    SUB_AUTO_SWITCH=1
+    [ "$(xp_kv_get "$SUB_PREFS" auto_update)" = 0 ] && SUB_AUTO_UPDATE=0
+    [ "$(xp_kv_get "$SUB_PREFS" auto_switch)" = 0 ] && SUB_AUTO_SWITCH=0
+}
+
+# Обновить подписку, когда подошёл срок (его пишет bin/sub.lua после каждой
+# попытки; после перезагрузки роутера состояния нет — восстановить).
+su_check() {
+    _su_next=$(xp_kv_get "$SUB_STATE" next_update)
+    if [ -z "$_su_next" ]; then
+        # Состояние нужно и без автообновления: по нему вкладка «Статус»
+        # предупреждает о конце срока и трафика.
+        "$LUA_BIN" "$XP_SELF_DIR/sub.lua" sched </dev/null >/dev/null 2>&1 9>&-
+        _su_next=$(xp_kv_get "$SUB_STATE" next_update)
+    fi
+    [ "$SUB_AUTO_UPDATE" = 1 ] || return 0
+    case $_su_next in '' | *[!0-9]*) return 0 ;; esac
+    [ "$1" -ge "$_su_next" ] || return 0
+    # Задача сама запишет следующий срок; если она не запустится или
+    # оборвётся — повтор через SU_RETRY, а не на каждом круге.
+    xp_kv_set "$SUB_STATE" next_update $(($1 + SU_RETRY))
+    "$SH_BIN" "$XP_SELF_DIR/job.sh" sub-update "su-$1" </dev/null >/dev/null 2>&1 9>&- ||
+        xp_kv_set "$SUB_STATE" next_update $(($1 + 60))
+}
+
+fo_load() {
+    FO_STATE=""
+    FO_FAILS=0
+    FO_CHECKED=0
+    FO_SWITCHES=""
+    FO_GAVE_UP=0
+    FO_LAST_SWITCH=0
+    FO_SIG=""
+    FO_READY=0
+    [ -r "$FAILOVER_STATE" ] || return 0
+    while IFS='=' read -r _k _v; do
+        case $_k in
+            state) case $_v in *[!a-z_]*) ;; *) FO_STATE=$_v ;; esac ;;
+            fails) case $_v in '' | *[!0-9]*) ;; *) FO_FAILS=$_v ;; esac ;;
+            checked) case $_v in '' | *[!0-9]*) ;; *) FO_CHECKED=$_v ;; esac ;;
+            switches) FO_SWITCHES=$(printf '%s' "$_v" | tr -cd '0-9 ') ;;
+            gave_up) [ "$_v" = 1 ] && FO_GAVE_UP=1 ;;
+            last_switch) case $_v in '' | *[!0-9]*) ;; *) FO_LAST_SWITCH=$_v ;; esac ;;
+            sig) case $_v in *[!0-9a-f]*) ;; *) FO_SIG=$_v ;; esac ;;
+            ready) [ "$_v" = 1 ] && FO_READY=1 ;;
+        esac
+    done <"$FAILOVER_STATE"
+}
+
+fo_save() {
+    FO_STATE=$1
+    _fs_tmp=$FAILOVER_STATE.tmp.$$
+    printf 'state=%s\nchecked=%s\nfails=%s\nswitches=%s\ngave_up=%s\nlast_switch=%s\nsig=%s\nready=%s\n' \
+        "$1" "$FO_CHECKED" "$FO_FAILS" "$FO_SWITCHES" "$FO_GAVE_UP" "$FO_LAST_SWITCH" "$FO_SIG" "$FO_READY" \
+        >"$_fs_tmp" && mv -f "$_fs_tmp" "$FAILOVER_STATE"
+}
+
+# Может ли автопереключение что-то сделать: текущий сервер из подписки, есть
+# другие серверы для автовыбора, в конфиге нет ручных настроек? Если нет,
+# туннель не проверяется — проверки только тратили бы трафик. Lua запускается,
+# только когда изменился конфиг Xray или файлы подписки (сверка по md5).
+fo_ready() {
+    _fr_sig=$(md5sum "$XRAY_CONFIG" "$SUB_FILE" "$SUB_PREFS" "$SUB_ACTIVE" 2>/dev/null | md5sum 2>/dev/null)
+    _fr_sig=${_fr_sig%% *}
+    if [ -z "$_fr_sig" ] || [ "$_fr_sig" != "$FO_SIG" ]; then
+        if "$LUA_BIN" "$XP_SELF_DIR/sub.lua" can-failover </dev/null >/dev/null 2>&1 9>&-; then
+            FO_READY=1
+        else
+            FO_READY=0
+        fi
+        FO_SIG=$_fr_sig
+    fi
+    [ "$FO_READY" = 1 ]
+}
+
+# Событие — только при смене состояния (иначе журнал заполнился бы повторами).
+fo_event_once() {
+    [ "$FO_STATE" = "$1" ] || xp_guard_event "автопереключение: $2"
+}
+
+# Переключения за последний час — в FO_RECENT.
+fo_recent() {
+    _fr_keep=""
+    FO_RECENT=0
+    for _fr_t in $FO_SWITCHES; do
+        if [ $(($1 - _fr_t)) -lt 3600 ]; then
+            _fr_keep="$_fr_keep${_fr_keep:+ }$_fr_t"
+            FO_RECENT=$((FO_RECENT + 1))
+        fi
+    done
+    FO_SWITCHES=$_fr_keep
+}
+
+# Проверить туннель и при необходимости запустить поиск рабочего сервера.
+# Второй аргумент 1 — проверить сейчас, не дожидаясь FAILOVER_INTERVAL.
+fo_check() {
+    _fo_now=$1
+    if [ "$(fo_interval)" = 0 ] || [ "$SUB_AUTO_SWITCH" != 1 ]; then
+        FO_FAILS=0
+        [ "$FO_STATE" = off ] || fo_save off
+        return 0
+    fi
+    # После неудачной проверки следующая — на ближайшем круге.
+    if [ "${2:-0}" = 0 ] && [ "$FO_FAILS" = 0 ] && [ $((_fo_now - FO_CHECKED)) -lt "$(fo_interval)" ]; then
+        return 0
+    fi
+    fo_recent "$_fo_now"
+    # Идёт операция панели — она сама управляет Xray (только общий режим flock).
+    if ! "$FLOCK_BIN" -n -s "$LOCK_FILE" true 2>/dev/null 9>&-; then
+        fo_save busy
+        return 0
+    fi
+    # Xray не работает — это дело сторожа Xray, сервер тут ни при чём.
+    if ! xp_xray_pid >/dev/null || ! xp_listening; then
+        FO_FAILS=0
+        fo_save idle
+        return 0
+    fi
+    # Переключать всё равно нельзя (причину показывает вкладка «Серверы»).
+    if ! fo_ready; then
+        FO_FAILS=0
+        fo_save na
+        return 0
+    fi
+    FO_CHECKED=$_fo_now
+    if xp_probe_socks; then
+        [ "$FO_GAVE_UP" = 1 ] && xp_guard_event "автопереключение: туннель снова работает — проверки продолжаются"
+        FO_FAILS=0
+        FO_GAVE_UP=0
+        fo_save ok
+        return 0
+    fi
+    FO_FAILS=$((FO_FAILS + 1))
+    if [ "$FO_FAILS" -lt "$FO_FAILS_NEEDED" ]; then
+        fo_save suspect
+        return 0
+    fi
+    if ! xp_probe_direct; then
+        fo_event_once offline "сайты не открываются и напрямую — у роутера нет интернета, серверы не переключаю"
+        FO_FAILS=0
+        fo_save offline
+        return 0
+    fi
+    if [ "$FO_GAVE_UP" = 1 ]; then
+        fo_save gave_up
+        return 0
+    fi
+    if [ "$FO_RECENT" -ge "$FO_MAX_SWITCHES" ]; then
+        FO_GAVE_UP=1
+        xp_guard_event "автопереключение: сервер не отвечает, но за последний час серверы переключались уже $FO_RECENT раза — больше не переключаю, проверьте подписку"
+        fo_save gave_up
+        return 0
+    fi
+    # job.sh сам берёт блокировку; занято — повторить при следующей проверке.
+    if "$SH_BIN" "$XP_SELF_DIR/job.sh" failover "fo-$_fo_now" </dev/null >/dev/null 2>&1 9>&-; then
+        FO_SWITCHES="$FO_SWITCHES${FO_SWITCHES:+ }$_fo_now"
+        FO_LAST_SWITCH=$_fo_now
+        FO_FAILS=0
+        xp_guard_event "автопереключение: сервер не отвечает — ищу работающий в подписке"
+        fo_save switching
+    else
+        fo_save busy
+    fi
+}
+
+# Один круг для подписки. $1 = 1 — проверить туннель сразу.
+sub_tick() {
+    [ -f "$SUB_FILE" ] || return 0
+    _st_now=$(xp_now)
+    sub_prefs
+    su_check "$_st_now"
+    fo_check "$_st_now" "${1:-0}"
 }
 
 # --- Запуск -----------------------------------------------------------------
@@ -189,6 +381,11 @@ case ${1:-} in
     --watchdog)
         wd_load
         wd_check
+        exit 0
+        ;;
+    --subscription)
+        fo_load
+        sub_tick 1
         exit 0
         ;;
     --interval)
@@ -204,6 +401,7 @@ if [ "$LG_INTERVAL" = 0 ]; then
 fi
 LG_WATCHDOG=$(lg_clamp "$WATCHDOG_INTERVAL")
 wd_load
+fo_load
 
 _sleep_pid=""
 trap '[ -n "$_sleep_pid" ] && kill "$_sleep_pid" 2>/dev/null; exit 0' HUP INT TERM
@@ -211,6 +409,7 @@ trap '[ -n "$_sleep_pid" ] && kill "$_sleep_pid" 2>/dev/null; exit 0' HUP INT TE
 while :; do
     xp_log_trim
     [ "$LG_WATCHDOG" = 0 ] || wd_check
+    sub_tick
     sleep "$LG_INTERVAL" &
     _sleep_pid=$!
     wait "$_sleep_pid"

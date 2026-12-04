@@ -59,7 +59,8 @@ httpd_bin() {
     echo "$LIGHTTPD"
 }
 
-# Интервал сторожа из panel.conf (0 — отключён: LOG_GUARD_INTERVAL=0 и WATCHDOG_INTERVAL=0).
+# Интервал сторожа из panel.conf (0 — отключён: LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0
+# и FAILOVER_INTERVAL=0).
 guard_interval() {
     "$SH_BIN" "$GUARD" --interval 2>/dev/null
 }
@@ -104,10 +105,10 @@ start() {
         fi
     fi
     if [ "$(guard_interval)" = 0 ]; then
-        # Оба интервала 0: без фонового процесса, журнал обрезает панель.
+        # Все интервалы 0: без фонового процесса, журнал обрезает панель.
         stop_one "$GUARD_PID" "$GUARD"
         "$SH_BIN" "$GUARD" --once </dev/null >/dev/null 2>&1
-        echo "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0 и WATCHDOG_INTERVAL=0)"
+        echo "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
     elif ! pid_alive "$GUARD_PID" "$GUARD" >/dev/null; then
         "$SH_BIN" "$GUARD" </dev/null >/dev/null 2>&1 &
         echo "$!" >"$GUARD_PID"
@@ -132,7 +133,7 @@ status() {
     if _p=$(pid_alive "$GUARD_PID" "$GUARD"); then
         echo "xray-panel: сторож работает (PID $_p)"
     elif [ "$(guard_interval)" = 0 ]; then
-        echo "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0 и WATCHDOG_INTERVAL=0)"
+        echo "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
     else
         echo "xray-panel: сторож остановлен"
     fi

@@ -6,7 +6,10 @@
 #                                 в /tmp/xray-panel-job.json);
 #     job.sh test-sync <id>    — синхронная проверка /tmp/xray-panel-test.<id>.json;
 #     job.sh watchdog <id>     — перезапуск упавшего Xray (вызывает сторож
-#                                 log-guard.sh, а не api.lua).
+#                                 log-guard.sh, а не api.lua);
+#     job.sh failover <id>     — поиск работающего сервера в подписке (тоже
+#                                 от сторожа). Задачу sub-update запускают и
+#                                 api.lua, и сторож (автообновление).
 # <id> формирует api.lua (только [a-z0-9-]). Пользовательские данные сюда
 # не передаются: кандидат конфига лежит в /tmp/xray-panel-candidate.<id>.json
 # (права 600), свой файл у каждого запроса.
@@ -39,6 +42,7 @@ XP_LOCK_WAIT=3
 
 case $JOB_KIND in
     apply | rollback-config | restart | watchdog | core-check | core-upgrade | core-rollback | core-delete-backup | core-install | test-sync) ;;
+    sub-set | sub-update | sub-delete | failover) ;;
     *)
         echo "job.sh: неизвестная задача: $JOB_KIND" >&2
         exit 64
@@ -250,6 +254,127 @@ job_watchdog() {
         return 0
     fi
     xp_finish failed verify "Сторож перезапустил Xray, но он не заработал. Причина — в журнале ниже и в разделе «Журнал Xray»."
+    return 1
+}
+
+###########################################################################
+# Подписка (данные разбирает и хранит bin/sub.lua — lib/sub.lua)
+###########################################################################
+
+# Скачать подписку и сохранить список серверов. $1: stored — по сохранённому
+# адресу, staged — по новому адресу из файла задачи ($CANDIDATE, его пишет
+# api.lua). Строки вывода sub.lua — в журнал, последняя — итог.
+job_sub_update() {
+    xp_steps "download save"
+    xp_running download "Скачиваю подписку…"
+    _su_out=$RUN_DIR/xray-panel-sub-out.$JOB_ID
+    "$LUA_BIN" "$XP_SELF_DIR/sub.lua" update "$JOB_ID" "$1" </dev/null >"$_su_out" 2>&1 9>&-
+    _su_rc=$?
+    rm -f "$CANDIDATE"
+    # Строки журнала (кроме последней — это итог) — с отметкой времени, как остальные.
+    sed '$d' "$_su_out" | xp_redact | while IFS= read -r _su_line; do xp_log "$_su_line"; done
+    _su_msg=$(tail -n 1 "$_su_out" | xp_redact)
+    rm -f "$_su_out"
+    if [ "$_su_rc" -eq 0 ]; then
+        xp_running save "Список серверов сохранён"
+        chmod 600 "$SUB_FILE" 2>/dev/null
+        xp_finish ok save "$_su_msg"
+        return 0
+    fi
+    xp_finish failed download "${_su_msg:-Не удалось обновить подписку.}"
+    return 1
+}
+
+job_sub_delete() {
+    xp_steps "delete"
+    xp_running delete "Удаляю подписку…"
+    rm -f "$SUB_FILE" "$SUB_PREFS" "$SUB_ACTIVE" "$SUB_STATE" "$FAILOVER_STATE"
+    if [ -f "$SUB_FILE" ]; then
+        xp_finish failed delete "Не удалось удалить файл подписки $SUB_FILE."
+        return 1
+    fi
+    xp_finish ok delete "Подписка удалена. Текущий сервер продолжает работать."
+}
+
+fo_cleanup() {
+    rm -f "$RUN_DIR/xray-panel-candidate.$JOB_ID-"*.json "$RUN_DIR/xray-panel-failover.$JOB_ID"
+}
+
+# Сервер не отвечает (так решил сторож): перебрать серверы подписки по порядку
+# (кандидатов и их конфиги готовит sub.lua candidates). Каждый — проверка
+# Xray, запуск и проверка, что через сервер открываются сайты. Ни один
+# не заработал — вернуть прежний конфиг.
+job_failover() {
+    xp_steps "select switch probe"
+    xp_running select "Выбираю сервер из подписки…"
+    _fo_list=$RUN_DIR/xray-panel-failover.$JOB_ID
+    if ! "$LUA_BIN" "$XP_SELF_DIR/sub.lua" candidates "$JOB_ID" </dev/null >"$_fo_list" 2>>"$JOB_LOG" 9>&-; then
+        _fo_msg=$(head -n 1 "$_fo_list")
+        fo_cleanup
+        xp_finish failed select "Переключить сервер нельзя: ${_fo_msg:-нет данных о подписке}."
+        return 1
+    fi
+    _fo_total=$(grep -c . "$_fo_list")
+    _fo_i=0
+    _fo_backed=0
+    while [ "$_fo_i" -lt "$_fo_total" ]; do
+        _fo_i=$((_fo_i + 1))
+        # Строка: номер<TAB>ключ<TAB>название (без управляющих символов).
+        _fo_line=$(sed -n "${_fo_i}p" "$_fo_list")
+        _fo_n=${_fo_line%%"$XP_TAB"*}
+        _fo_rest=${_fo_line#*"$XP_TAB"}
+        _fo_key=${_fo_rest%%"$XP_TAB"*}
+        _fo_name=${_fo_rest#*"$XP_TAB"}
+        case $_fo_n in '' | *[!0-9]*) continue ;; esac
+        _fo_cand=$RUN_DIR/xray-panel-candidate.$JOB_ID-$_fo_n.json
+        xp_running switch "Пробую сервер «$_fo_name» ($_fo_i из $_fo_total)…"
+        if ! xp_xray_test "$_fo_cand"; then
+            xp_log "Xray отклонил конфиг сервера «$_fo_name» — пропускаю"
+            continue
+        fi
+        if [ "$_fo_backed" = 0 ]; then
+            if [ -f "$XRAY_CONFIG" ] && ! xp_copy_secure "$XRAY_CONFIG" "$XRAY_CONFIG.bak"; then
+                fo_cleanup
+                xp_finish failed switch "Не удалось сохранить резервную копию конфига — ничего не изменено."
+                return 1
+            fi
+            _fo_backed=1
+        fi
+        if ! xp_install_config "$_fo_cand" "$XRAY_CONFIG"; then
+            xp_log "Не удалось записать конфиг сервера «$_fo_name»"
+            break
+        fi
+        xp_service restart
+        if xp_wait_healthy "$APPLY_TIMEOUT"; then
+            xp_running probe "Проверяю, что через сервер «$_fo_name» открываются сайты…"
+            if xp_probe_socks; then
+                "$LUA_BIN" "$XP_SELF_DIR/sub.lua" activate "$_fo_key" </dev/null >/dev/null 2>>"$JOB_LOG" 9>&-
+                fo_cleanup
+                xp_guard_event "автопереключение: переключился на сервер «$_fo_name» — сайты открываются"
+                xp_finish ok probe "Переключился на сервер «$_fo_name»: через него открываются сайты. Прежний конфиг сохранён как резервная копия."
+                return 0
+            fi
+        fi
+        xp_log "Сервер «$_fo_name» не заработал"
+    done
+    fo_cleanup
+    if [ "$_fo_backed" = 0 ]; then
+        xp_finish failed switch "Xray не принял конфиг ни одного сервера подписки — текущий конфиг не тронут."
+        return 1
+    fi
+    XP_FAILED_STEP=$XP_CUR_STEP
+    xp_steps_add rollback
+    xp_running rollback "Ни один сервер не заработал — возвращаю прежний…"
+    if [ -f "$XRAY_CONFIG.bak" ] && xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
+        xp_service restart
+        if xp_wait_healthy "$APPLY_TIMEOUT"; then
+            xp_guard_event "автопереключение: ни один сервер подписки не заработал — оставлен прежний"
+            xp_finish rolled_back rollback "Ни один сервер подписки не заработал, поэтому оставлен прежний. Возможно, дело не в серверах: проверьте подписку у провайдера."
+            return 1
+        fi
+    fi
+    xp_guard_event "автопереключение: не удалось вернуть прежний конфиг — нужна ручная проверка"
+    xp_finish critical rollback "Не удалось вернуть прежний конфиг: Xray с ним не запускается. Посмотрите журнал ниже."
     return 1
 }
 
@@ -616,7 +741,8 @@ job_core_install() {
 # Вызывается только через trap — линтер 0.9 считает её недостижимой.
 # shellcheck disable=SC2317
 xp_on_signal() {
-    rm -f "$CANDIDATE" "$RUN_DIR/xray-panel-check.$$.json"
+    rm -f "$CANDIDATE" "$RUN_DIR/xray-panel-check.$$.json" "$RUN_DIR/xray-panel-candidate.$JOB_ID-"*.json \
+        "$RUN_DIR/xray-panel-failover.$JOB_ID" "$RUN_DIR/xray-panel-sub-"*".$JOB_ID"
     JOB_FINISHED=$(xp_now)
     xp_state interrupted "$XP_CUR_STEP" "Задача прервана. Проверьте состояние Xray на вкладке «Статус»."
     exit 1
@@ -659,5 +785,9 @@ case $JOB_KIND in
     core-rollback) job_core_rollback ;;
     core-delete-backup) job_core_delete_backup ;;
     core-install) job_core_install ;;
+    sub-set) job_sub_update staged ;;
+    sub-update) job_sub_update stored ;;
+    sub-delete) job_sub_delete ;;
+    failover) job_failover ;;
 esac
 exit $?

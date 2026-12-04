@@ -13,7 +13,10 @@ for _, a in ipairs(arg) do
   else
     k, v = a:match("^([%w_]+):=(.*)$")
     if k then
-      json.set(o, k, assert(json.decode(v), "bad raw JSON for " .. k))
+      -- Значение может быть false — проверяется ошибка разбора, а не значение.
+      local val, err = json.decode(v)
+      if val == nil then error("bad raw JSON for " .. k .. ": " .. tostring(err)) end
+      json.set(o, k, val)
     else
       k, v = a:match("^([%w_]+)=(.*)$")
       assert(k, "bad argument: " .. a)

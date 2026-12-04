@@ -332,9 +332,10 @@ cgi POST /logs/clear '{}'
 expect_status 200
 assert_eq "$(wc -c <"$SB/tmp/opt-xray.log" | tr -d ' ')" 0 "журнал пуст"
 
-section "Журнал Xray обрезается и без фонового сторожа (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0)"
+section "Журнал Xray обрезается и без фонового сторожа (все интервалы 0)"
 write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=0
 WATCHDOG_INTERVAL=0
+FAILOVER_INTERVAL=0
 XRAY_LOG_MAX_KB=8
 XRAY_LOG_KEEP_KB=2"
 GUARD="$SH_UNDER_TEST $REPO/bin/log-guard.sh"
@@ -784,17 +785,343 @@ guard_interval() {
 }
 assert_eq "$(guard_interval)" 60 "по умолчанию — меньший из интервалов (60 с сторожа Xray)"
 echo "WATCHDOG_INTERVAL=0" >>"$PCONF"
-assert_eq "$(guard_interval)" 300 "сторож Xray выключен — интервал журнала"
+assert_eq "$(guard_interval)" 120 "сторож Xray выключен — интервал проверки туннеля (подписка)"
 cgi GET /status
 expect_json data.watchdog.enabled false "статус: сторож выключен"
+echo "FAILOVER_INTERVAL=0" >>"$PCONF"
+assert_eq "$(guard_interval)" 300 "и проверка туннеля выключена — интервал журнала"
 echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
-assert_eq "$(guard_interval)" 0 "оба выключены — без фонового процесса"
+assert_eq "$(guard_interval)" 0 "все выключены — без фонового процесса"
+write_panel_conf "$REPO" "FAILOVER_INTERVAL=5
+WATCHDOG_INTERVAL=0
+LOG_GUARD_INTERVAL=0"
+assert_eq "$(guard_interval)" 30 "проверка туннеля — не чаще раза в 30 секунд"
 write_panel_conf "$REPO"
 echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
 assert_eq "$(guard_interval)" 60 "журнал без сторожа, но сторож Xray включён — процесс нужен"
 echo "WATCHDOG_INTERVAL=3" >>"$PCONF"
 assert_eq "$(guard_interval)" 10 "не чаще раза в 10 секунд"
 write_panel_conf "$REPO"
+
+###########################################################################
+section "Подписка: подключение"
+SUB_URL="https://sub.example.net/api/sub/TOKENsecret42"
+LINK_THIRD="vless://$UUID_TEST@third.example.org:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=c3d4&flow=xtls-rprx-vision#third"
+SUBF=$SB/opt/etc/xray-panel/subscription.json
+SUB_PREFS=$SB/opt/etc/xray-panel/subscription.prefs
+SUB_STATE=$SB/tmp/xray-panel-sub.state
+FO_STATE=$SB/tmp/xray-panel-failover.state
+sub_body() {
+    printf '%s\n' "$@" | base64 | tr -d '\n' >"$SB/ctl/sub_body"
+}
+kv() {
+    sed -n "s/^$2=//p" "$1" 2>/dev/null
+}
+no_sub_temp() {
+    for _f in "$SB"/tmp/xray-panel-sub-*; do
+        [ -e "$_f" ] && return 1
+    done
+    return 0
+}
+sub_body "$LINK_OLD" "$LINK_NEW" "trojan://pw@t.example.com:443#trojan" "$LINK_THIRD"
+printf 'profile-title: base64:%s\nprofile-update-interval: 12\nsubscription-userinfo: upload=1073741824; download=2147483648; total=107374182400; expire=%s\nsupport-url: https://t.example/support\nprofile-web-page-url: %s\n' \
+    "$(printf 'Тестовый VPN' | base64)" "$(($(date +%s) + 30 * 86400))" "$SUB_URL" >"$SB/ctl/sub_headers"
+wait_lock_free
+"$LUA" "$TESTS_DIR/tools/mkconfig.lua" "$LINK_OLD" >"$SB/opt/etc/xray/config.json"
+xray_stop
+xray_start
+: >"$SB/ctl/curl.argv"
+
+cgi GET /sub
+expect_status 200
+expect_json data.configured false "подписки ещё нет"
+cgi POST /sub/set "$(body url=http://sub.example.net/x)"
+expect_status 400 "http:// — отклонено"
+expect_json error.code bad_url
+cgi POST /sub/set "$(body url="$LINK_NEW")"
+expect_status 400 "ссылка на сервер вместо подписки — отклонено"
+assert_contains "$(jget error.message)" "один сервер" "понятное сообщение"
+XRW='' cgi POST /sub/set "$(body url="$SUB_URL")"
+expect_status 403 "без X-Requested-With — 403"
+cgi POST /sub/update '{}'
+expect_status 409 "обновлять нечего — 409"
+cgi POST /sub/set "$(body url="$SUB_URL")"
+expect_status 200 "подписка принята"
+wait_job
+assert_eq "$JOB_STATUS" ok "задача sub-set завершилась успешно"
+expect_json data.job.kind sub-set
+assert_contains "$(jget data.job.message)" "Тестовый VPN" "в итоге — название подписки"
+assert_contains "$(jget data.job.message)" "серверов — 3" "три сервера VLESS"
+assert_not_contains "$(cat "$SB/tmp/xray-panel-job.log")" "TOKENsecret42" "в журнале задачи нет токена"
+check "файл подписки создан" test -f "$SUBF"
+assert_eq "$(file_mode "$SUBF")" "-rw-------" "файл подписки — 600"
+assert_eq "$(cat "$SB/ctl/sub_cfg_mode")" "-rw-------" "файл настроек curl — 600"
+assert_eq "$(cat "$SB/ctl/sub_ua")" "xray-panel" "User-Agent по умолчанию"
+assert_not_contains "$(cat "$SB/ctl/curl.argv")" "TOKENsecret42" "адреса подписки нет в аргументах curl"
+assert_contains "$(cat "$SB/ctl/curl.calls")" "sub socks $SUB_URL" "сначала — через туннель"
+check "временные файлы подписки удалены" no_sub_temp
+check "файл с адресом подписки удалён" no_staged candidate
+check "срок обновления записан" test -n "$(kv "$SUB_STATE" next_update)"
+cgi GET /status
+expect_json data.server.sub_name old "текущий сервер узнан в подписке — его название на вкладке «Статус»"
+check "запись о текущем сервере — 600" test "$(file_mode "$SB/opt/etc/xray-panel/subscription.active")" = "-rw-------"
+
+cgi GET /sub
+expect_json data.configured true
+expect_json data.title "Тестовый VPN"
+expect_json data.url_host sub.example.net
+expect_json data.via tunnel
+expect_json data.interval_hours 12
+expect_json data.servers.1.name old
+expect_json data.servers.2.address new.example.net
+expect_json data.servers.3.name third
+expect_json data.servers.1.active true "текущий сервер узнан в списке"
+expect_json data.prefs.auto_switch true
+expect_json data.failover.ready true "автопереключение готово"
+expect_json data.support_url https://t.example/support
+expect_json data.userinfo.total 107374182400
+assert_contains "$(jget data.skipped)" "trojan — 1" "пропущенный trojan показан"
+assert_not_contains "$(resp)" "TOKENsecret42" "в ответе нет токена подписки"
+assert_not_contains "$(resp)" "$UUID_TEST" "в ответе нет UUID"
+assert_not_contains "$(resp)" "$PBK_TEST" "в ответе нет ключа"
+assert_not_contains "$(resp)" "vless://" "в ответе нет ссылок"
+KEY_OLD=$(jget data.servers.1.key)
+KEY_NEW=$(jget data.servers.2.key)
+KEY_THIRD=$(jget data.servers.3.key)
+
+section "Подписка: обновление и ошибки"
+echo 7 >"$SB/ctl/sub_socks_rc"
+cgi POST /sub/update '{}'
+expect_status 200
+wait_job
+assert_eq "$JOB_STATUS" ok "через туннель не вышло — скачано напрямую"
+cgi GET /sub
+expect_json data.via direct
+echo 6 >"$SB/ctl/sub_direct_rc"
+NOW=$(date +%s)
+cgi POST /sub/update '{}'
+wait_job
+assert_eq "$JOB_STATUS" failed "ни через туннель, ни напрямую — ошибка"
+assert_contains "$(jget data.job.message)" "Не удалось скачать подписку" "понятное сообщение"
+NEXT=$(kv "$SUB_STATE" next_update)
+check "повтор — примерно через 15 минут" test "$NEXT" -ge $((NOW + 800)) -a "$NEXT" -le $((NOW + 1000))
+cgi GET /sub
+expect_json data.servers.3.name third "прежний список сохранён"
+assert_contains "$(jget data.last_error)" "DNS" "ошибка видна в интерфейсе"
+rm -f "$SB/ctl/sub_socks_rc" "$SB/ctl/sub_direct_rc"
+echo 404 >"$SB/ctl/sub_http"
+cgi POST /sub/update '{}'
+wait_job
+assert_contains "$(jget data.job.message)" "404" "код 404 — объяснение"
+rm -f "$SB/ctl/sub_http"
+cp "$SB/ctl/sub_body" "$SB/ctl/sub_body.good"
+printf '<html><body>Subscription page</body></html>' >"$SB/ctl/sub_body"
+cgi POST /sub/update '{}'
+wait_job
+assert_contains "$(jget data.job.message)" "веб-страницу" "веб-страница вместо подписки"
+sub_body "trojan://pw@t.example.com:443#only-trojan"
+cgi POST /sub/update '{}'
+wait_job
+assert_eq "$JOB_STATUS" failed "нет серверов VLESS — ошибка"
+assert_contains "$(jget data.job.message)" "Прежний список серверов сохранён" "старый список не стёрт"
+cp "$SB/ctl/sub_body.good" "$SB/ctl/sub_body"
+cgi POST /sub/update '{}'
+wait_job
+assert_eq "$JOB_STATUS" ok "снова обновилась"
+cgi GET /sub
+expect_json data.last_error "<missing>" "после успеха ошибки нет"
+
+section "Подписка: переключение сервера"
+cgi POST /sub/apply "$(body key=zzz)"
+expect_status 400 "неверный ключ — 400"
+cgi POST /sub/apply "$(body key=0a0b0c0d)"
+expect_status 404 "нет такого сервера — 404"
+cgi POST /sub/apply "$(body key="$KEY_NEW")"
+expect_status 200
+expect_json data.name new
+wait_job
+assert_eq "$JOB_STATUS" ok "переключение — обычное применение с проверкой"
+expect_json data.job.kind apply
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "new.example.net" "в config.json — новый сервер"
+check "предыдущий конфиг — в резервной копии" grep -q old.example.com "$SB/opt/etc/xray/config.json.bak"
+check "фрагментация сохранена" grep -q '"fragment"' "$SB/opt/etc/xray/config.json"
+cgi GET /sub
+expect_json data.active "$KEY_NEW" "активный — новый"
+expect_json data.servers.2.active true
+cgi GET /status
+expect_json data.server.sub_name new "на вкладке «Статус» — название сервера из подписки"
+cgi POST /sub/apply "$(body key="$KEY_NEW" fragment:='"no"')"
+expect_status 400 "fragment не true/false — 400"
+cgi POST /sub/apply "$(body key="$KEY_NEW" fragment:=false)"
+expect_status 200
+wait_job
+assert_eq "$JOB_STATUS" ok "переподключение без фрагментации"
+check "фрагментации в конфиге нет" sh -c "! grep -q '\"fragment\"' '$SB/opt/etc/xray/config.json'"
+cgi GET /sub
+expect_json data.active "$KEY_NEW" "сервер тот же"
+cgi POST /sub/apply "$(body key="$KEY_NEW" fragment:=true)"
+wait_job
+assert_eq "$JOB_STATUS" ok
+check "фрагментация снова включена" grep -q '"fragment"' "$SB/opt/etc/xray/config.json"
+
+section "Подписка: выбор пользователя"
+cgi POST /sub/prefs '{"auto_switch":"yes"}'
+expect_status 400 "не логическое значение — 400"
+cgi POST /sub/prefs '{"exclude":["../../x"]}'
+expect_status 400 "неверный ключ в списке — 400"
+cgi POST /sub/prefs "{\"exclude\":[\"$KEY_THIRD\"]}"
+expect_status 200
+cgi GET /sub
+expect_json data.servers.3.excluded true "сервер исключён из автовыбора"
+expect_json data.servers.1.excluded false
+cgi POST /sub/prefs '{"auto_switch":false}'
+cgi GET /sub
+expect_json data.prefs.auto_switch false
+expect_json data.failover.ready false
+assert_contains "$(jget data.failover.reason)" "выключено" "причина"
+check "исключения не потеряны" grep -q "exclude=$KEY_THIRD" "$SUB_PREFS"
+assert_eq "$(file_mode "$SUB_PREFS")" "-rw-------" "файл выбора — 600"
+cgi POST /sub/prefs '{"auto_switch":true,"exclude":[]}'
+expect_json data.prefs.auto_switch true
+
+section "Подписка: автообновление (сторож)"
+subtick() {
+    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --subscription
+}
+wait_lock_free
+NOW=$(date +%s)
+printf 'auto_update=1\nauto_switch=0\nexclude=\n' >"$SUB_PREFS"
+printf 'next_update=%s\n' "$((NOW + 3600))" >"$SUB_STATE"
+: >"$SB/ctl/curl.calls"
+subtick
+wait_lock_free
+assert_not_contains "$(cat "$SB/ctl/curl.calls")" "sub " "срок не подошёл — не скачивает"
+printf 'next_update=%s\n' "$((NOW - 10))" >"$SUB_STATE"
+subtick
+wait_job
+expect_json data.job.kind sub-update "срок подошёл — задача обновления"
+assert_eq "$JOB_STATUS" ok "обновление по сроку прошло"
+check "следующий срок — через интервал провайдера" test "$(kv "$SUB_STATE" next_update)" -ge $((NOW + 12 * 3600 - 60))
+rm -f "$SUB_STATE"
+: >"$SB/ctl/curl.calls"
+subtick
+wait_lock_free
+check "после перезагрузки срок восстановлен из файла подписки" test -n "$(kv "$SUB_STATE" next_update)"
+assert_not_contains "$(cat "$SB/ctl/curl.calls")" "sub " "и не скачивает раньше срока"
+printf 'auto_update=0\nauto_switch=0\nexclude=\n' >"$SUB_PREFS"
+printf 'next_update=%s\n' "$((NOW - 10))" >"$SUB_STATE"
+subtick
+wait_lock_free
+assert_not_contains "$(cat "$SB/ctl/curl.calls")" "sub " "автообновление выключено — не скачивает"
+rm -f "$SUB_STATE"
+subtick
+wait_lock_free
+check "без автообновления состояние после перезагрузки тоже восстановлено (предупреждения о сроке)" \
+    test -n "$(kv "$SUB_STATE" expire)"
+assert_not_contains "$(cat "$SB/ctl/curl.calls")" "sub " "и всё равно не скачивает"
+assert_eq "$(kv "$FO_STATE" state)" off "автопереключение выключено — не проверяет"
+
+section "Автопереключение: сервер не отвечает — переключение на работающий"
+printf 'auto_update=0\nauto_switch=1\nexclude=\n' >"$SUB_PREFS"
+rm -f "$FO_STATE" "$SB/tmp/xray-panel-watchdog.log"
+echo new.example.net >"$SB/ctl/dead_hosts"
+wait_lock_free
+subtick
+assert_eq "$(kv "$FO_STATE" state)" suspect "первая неудачная проверка — только подозрение"
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "new.example.net" "сервер ещё не менялся"
+subtick
+assert_eq "$(kv "$FO_STATE" state)" switching "вторая подряд — поиск сервера"
+wait_job
+expect_json data.job.kind failover
+assert_eq "$JOB_STATUS" ok "переключился"
+assert_contains "$(jget data.job.message)" "«old»" "на первый работающий по порядку"
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "в config.json — old"
+check "прежний — в резервной копии" grep -q new.example.net "$SB/opt/etc/xray/config.json.bak"
+check "временные конфиги удалены" no_staged candidate
+assert_contains "$(cat "$SB/tmp/xray-panel-watchdog.log")" "переключился на сервер «old»" "событие в журнале сторожа"
+cgi GET /sub
+expect_json data.active "$KEY_OLD"
+expect_json data.failover.switches_hour 1
+assert_contains "$(jget data.failover.events)" "переключился" "события в ответе"
+wait_lock_free
+subtick
+assert_eq "$(kv "$FO_STATE" state)" ok "новый сервер отвечает"
+
+section "Автопереключение: во время операции панели не проверяет"
+"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 2 &
+LOCK_HOLDER=$!
+sleep 0.3
+subtick
+assert_eq "$(kv "$FO_STATE" state)" busy "идёт операция — ждёт"
+wait "$LOCK_HOLDER"
+
+section "Автопереключение: нет интернета у роутера — не переключает"
+echo old.example.com >"$SB/ctl/dead_hosts"
+echo 7 >"$SB/ctl/curl_direct_rc"
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" offline "у роутера нет интернета"
+wait_lock_free
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "сервер не менялся"
+assert_contains "$(cat "$SB/tmp/xray-panel-watchdog.log")" "нет интернета" "объяснение в журнале"
+rm -f "$SB/ctl/curl_direct_rc"
+
+section "Автопереключение: не заработал ни один — прежний сервер возвращается"
+printf 'old.example.com\nnew.example.net\nthird.example.org\n' >"$SB/ctl/dead_hosts"
+rm -f "$FO_STATE"
+subtick
+subtick
+wait_job
+expect_json data.job.kind failover
+assert_eq "$JOB_STATUS" rolled_back "ни один не заработал — откат"
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "возвращён прежний"
+check "Xray работает" test -n "$(xray_pid)" -a -d "$SB/proc/$(xray_pid)"
+assert_contains "$(cat "$SB/tmp/xray-panel-watchdog.log")" "оставлен прежний" "событие в журнале сторожа"
+
+section "Автопереключение: исключённые серверы и лимит в час"
+printf 'auto_update=0\nauto_switch=1\nexclude=%s %s\n' "$KEY_NEW" "$KEY_THIRD" >"$SUB_PREFS"
+rm -f "$FO_STATE"
+wait_lock_free
+: >"$SB/ctl/curl.calls"
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" na "остальные исключены — переключать не на что"
+check "переключить нельзя — туннель не проверяется (трафик не тратится)" sh -c "! grep -q '^socks ' '$SB/ctl/curl.calls'"
+check "отпечаток файлов запомнен — Lua не запускается на каждом круге" test -n "$(kv "$FO_STATE" sig)"
+cgi GET /sub
+assert_contains "$(jget data.failover.reason)" "не на что" "причина в интерфейсе"
+printf 'auto_update=0\nauto_switch=1\nexclude=\n' >"$SUB_PREFS"
+NOW=$(date +%s)
+printf 'state=suspect\nchecked=0\nfails=1\nswitches=%s %s %s\ngave_up=0\nlast_switch=%s\n' \
+    "$((NOW - 300))" "$((NOW - 200))" "$((NOW - 100))" "$((NOW - 100))" >"$FO_STATE"
+subtick
+assert_eq "$(kv "$FO_STATE" state)" gave_up "3 переключения за час — больше не переключает"
+wait_lock_free
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "сервер не менялся"
+cgi GET /status
+assert_contains "$(jget data.warnings)" "Автопереключение" "предупреждение на вкладке «Статус»"
+rm -f "$SB/ctl/dead_hosts"
+subtick
+assert_eq "$(kv "$FO_STATE" state)" ok "туннель снова работает"
+assert_eq "$(kv "$FO_STATE" gave_up)" 0 "флаг «больше не переключает» сброшен"
+
+section "Автопереключение: сервер не из подписки не трогается"
+wait_lock_free
+cgi POST /config/apply "$(body mode=link link="vless://$UUID_TEST@other.example.com:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=6ba8#other")"
+wait_job
+echo other.example.com >"$SB/ctl/dead_hosts"
+rm -f "$FO_STATE"
+: >"$SB/ctl/curl.calls"
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" na "текущий сервер не из подписки — не переключает"
+check "и туннель не проверяет" sh -c "! grep -q '^socks ' '$SB/ctl/curl.calls'"
+wait_lock_free
+assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "other.example.com" "конфиг не тронут"
+cgi GET /sub
+expect_json data.active "<missing>" "активного сервера подписки нет"
+assert_contains "$(jget data.failover.reason)" "не из подписки" "причина в интерфейсе"
+rm -f "$SB/ctl/dead_hosts"
 
 ###########################################################################
 section "Отчёт для диагностики"
@@ -815,8 +1142,30 @@ assert_not_contains "$REPORT" "$PBK_TEST" "в отчёте нет ключа REA
 assert_not_contains "$REPORT" "old.example.com" "в отчёте нет адреса сервера — даже из журнала"
 assert_not_contains "$REPORT" "6ba8" "в отчёте нет shortId"
 assert_contains "$(jget data.filename)" "xray-panel-report-" "имя файла"
+assert_contains "$REPORT" "== Подписка" "раздел о подписке"
+assert_contains "$REPORT" "Серверов: 3" "число серверов подписки"
+assert_not_contains "$REPORT" "third.example.org" "адреса серверов подписки замаскированы"
+assert_not_contains "$REPORT" "sub.example.net" "сайт подписки замаскирован"
+assert_not_contains "$REPORT" "TOKENsecret42" "токена подписки нет"
 CT=text/plain cgi POST /report '{}'
 expect_status 405 "отчёт — только GET"
+
+###########################################################################
+section "Подписка: удаление"
+wait_lock_free
+cgi POST /sub/delete '{}'
+expect_status 200
+wait_job
+assert_eq "$JOB_STATUS" ok "подписка удалена"
+check "файл подписки удалён" test ! -f "$SUBF"
+check "выбор пользователя удалён" test ! -f "$SUB_PREFS"
+check "состояние автопереключения удалено" test ! -f "$FO_STATE"
+cgi GET /sub
+expect_json data.configured false
+cgi POST /sub/delete '{}'
+expect_status 409 "удалять нечего — 409"
+check "в журнале сторожа нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/xray-panel-watchdog.log'"
+check "в журнале Xray нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/opt-xray.log'"
 
 ###########################################################################
 section "Секреты не утекают"
