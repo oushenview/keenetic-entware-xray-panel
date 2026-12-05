@@ -3,6 +3,7 @@
 
 local json = require("json")
 local redact = require("redact")
+local L = require("i18n").L
 
 local M = {}
 
@@ -41,25 +42,25 @@ M.parse_range = parse_range
 --- fm = { enabled = bool, packets = str, length = str, delay = str|nil }.
 function M.normalize_finalmask(fm)
   if fm == nil or fm == json.null then return { enabled = false } end
-  if type(fm) ~= "table" then return nil, "Настройки фрагментации переданы в неверном формате" end
+  if type(fm) ~= "table" then return nil, L("Настройки фрагментации переданы в неверном формате", "The fragmentation settings have an invalid format") end
   if fm.enabled ~= true then return { enabled = false } end
 
   local packets = fm.packets
   if packets == nil or packets == "" or packets == json.null then packets = M.DEFAULT_FINALMASK.packets end
   if math.type(packets) == "integer" then packets = tostring(packets) end
-  if type(packets) ~= "string" then return nil, "Поле «packets»: укажите tlshello или диапазон, например 1-3" end
+  if type(packets) ~= "string" then return nil, L("Поле «packets»: укажите tlshello или диапазон, например 1-3", "The “packets” field: enter tlshello or a range, for example 1-3") end
   packets = packets:gsub("%s+", "")
   if packets:lower() == "tlshello" then
     packets = "tlshello"
   elseif not parse_range(packets, 1, 65535) then
-    return nil, "Поле «packets»: укажите tlshello или диапазон номеров пакетов, например 1-3"
+    return nil, L("Поле «packets»: укажите tlshello или диапазон номеров пакетов, например 1-3", "The “packets” field: enter tlshello or a range of packet numbers, for example 1-3")
   end
 
   local length = fm.length
   if length == nil or length == "" or length == json.null then length = M.DEFAULT_FINALMASK.length end
   local len_ok = parse_range(length, 1, 16384)
   if not len_ok then
-    return nil, "Поле «length»: размер фрагмента в байтах — число или диапазон, например 10-20 (минимум 1)"
+    return nil, L("Поле «length»: размер фрагмента в байтах — число или диапазон, например 10-20 (минимум 1)", "The “length” field: fragment size in bytes, a number or a range, for example 10-20 (at least 1)")
   end
 
   local delay = fm.delay
@@ -67,7 +68,7 @@ function M.normalize_finalmask(fm)
   if delay ~= nil then
     local d = parse_range(delay, 0, 10000)
     if not d then
-      return nil, "Поле «delay»: задержка в миллисекундах — число или диапазон, например 10-20"
+      return nil, L("Поле «delay»: задержка в миллисекундах — число или диапазон, например 10-20", "The “delay” field: delay in milliseconds, a number or a range, for example 10-20")
     end
     delay = d
   end
@@ -269,8 +270,8 @@ function M.custom_parts(cfg)
   for _, k in ipairs(json.keys(cfg)) do
     if not TEMPLATE_KEYS[k] then extra[#extra + 1] = k end
   end
-  if #extra > 0 then out[#out + 1] = "секции: " .. table.concat(extra, ", ") end
-  if json.is_array(cfg.inbounds) and #cfg.inbounds > 1 then out[#out + 1] = "дополнительные входы (inbounds)" end
+  if #extra > 0 then out[#out + 1] = L("секции: ", "sections: ") .. table.concat(extra, ", ") end
+  if json.is_array(cfg.inbounds) and #cfg.inbounds > 1 then out[#out + 1] = L("дополнительные входы (inbounds)", "extra inbounds") end
   if json.is_array(cfg.outbounds) then
     -- Выход с сервером может называться как угодно («nl-vless», «out»…):
     -- его заменит выход из ссылки, поэтому «дополнительным» он не считается.
@@ -279,11 +280,11 @@ function M.custom_parts(cfg)
     for _, ob in ipairs(cfg.outbounds) do
       if json.is_object(ob) and ob ~= main and ob.tag ~= "blocked" then n = n + 1 end
     end
-    if n > 0 then out[#out + 1] = "дополнительные выходы (outbounds)" end
+    if n > 0 then out[#out + 1] = L("дополнительные выходы (outbounds)", "extra outbounds") end
   end
   local routing = cfg.routing
   if json.is_object(routing) and json.is_array(routing.rules) and #routing.rules > 1 then
-    out[#out + 1] = "дополнительные правила маршрутизации"
+    out[#out + 1] = L("дополнительные правила маршрутизации", "extra routing rules")
   end
   return out
 end
@@ -302,14 +303,14 @@ end
 local RULE_KEYS = { type = true, ip = true, outboundTag = true, ruleTag = true }
 
 local function check_block_rule(r)
-  local need = '"routing.rules" должно начинаться с правила '
+  local need = L('"routing.rules" должно начинаться с правила ', '"routing.rules" must start with the rule ')
     .. '{"type": "field", "ip": ["127.0.0.0/8", "169.254.0.0/16", "::1/128"], "outboundTag": "blocked"}'
   if not json.is_object(r) then return need end
-  if r.outboundTag ~= "blocked" then return need .. ' — сейчас первое правило ведёт не в "blocked"' end
+  if r.outboundTag ~= "blocked" then return need .. L(' — сейчас первое правило ведёт не в "blocked"', ': the first rule currently does not lead to "blocked"') end
   if r.type ~= nil and r.type ~= "field" then return need end
   for k in pairs(r) do
     if not RULE_KEYS[k] then
-      return need .. (' — в первом правиле лишнее условие "%s", из-за него блокировка будет неполной'):format(k)
+      return need .. (L(' — в первом правиле лишнее условие "%s", из-за него блокировка будет неполной', ': the first rule has an extra condition "%s", which makes the blocking incomplete')):format(k)
     end
   end
   if not json.is_array(r.ip) then return need end
@@ -318,35 +319,35 @@ local function check_block_rule(r)
     if type(v) == "string" then have[v] = true end
   end
   for _, cidr in ipairs(M.BLOCKED_CIDRS) do
-    if not have[cidr] then return need .. (" — не хватает %s"):format(cidr) end
+    if not have[cidr] then return need .. (L(" — не хватает %s", ": %s is missing")):format(cidr) end
   end
   return nil
 end
 
 local function check_finalmask(fm)
-  if not json.is_object(fm) then return '"finalmask" должен быть объектом' end
+  if not json.is_object(fm) then return L('"finalmask" должен быть объектом', '"finalmask" must be an object') end
   local tcp = fm.tcp
   if tcp == nil then return nil end
-  if not json.is_array(tcp) then return '"finalmask.tcp" должен быть массивом' end
+  if not json.is_array(tcp) then return L('"finalmask.tcp" должен быть массивом', '"finalmask.tcp" must be an array') end
   for _, m in ipairs(tcp) do
     if json.is_object(m) and m.type == "fragment" then
       local st = m.settings
-      if not json.is_object(st) then return 'finalmask: у фрагментации нет "settings"' end
+      if not json.is_object(st) then return L('finalmask: у фрагментации нет "settings"', 'finalmask: the fragmentation has no "settings"') end
       local p = st.packets
       if p ~= nil then
         if math.type(p) == "integer" then p = tostring(p) end
         if type(p) ~= "string" or (p:lower() ~= "tlshello" and p ~= "" and not parse_range(p, 1, 65535)) then
-          return 'finalmask: некорректное значение "packets" (нужно tlshello или диапазон вида 1-3)'
+          return L('finalmask: некорректное значение "packets" (нужно tlshello или диапазон вида 1-3)', 'finalmask: invalid "packets" value (tlshello or a range like 1-3 is required)')
         end
       end
       if not (json.is_array(st.lengths) and #st.lengths > 0) then
-        if st.length == nil then return 'finalmask: у фрагментации не задан "length" — Xray не запустится' end
+        if st.length == nil then return L('finalmask: у фрагментации не задан "length" — Xray не запустится', 'finalmask: the fragmentation has no "length", so Xray will not start') end
         if not parse_range(st.length, 1, 16384) then
-          return 'finalmask: "length" должен быть числом или диапазоном вида 10-20, минимум 1'
+          return L('finalmask: "length" должен быть числом или диапазоном вида 10-20, минимум 1', 'finalmask: "length" must be a number or a range like 10-20, at least 1')
         end
       end
       if st.delay ~= nil and not json.is_array(st.delays) and not parse_range(st.delay, 0, 10000) then
-        return 'finalmask: некорректное значение "delay" (миллисекунды, например 10-20)'
+        return L('finalmask: некорректное значение "delay" (миллисекунды, например 10-20)', 'finalmask: invalid "delay" value (milliseconds, for example 10-20)')
       end
     end
   end
@@ -375,65 +376,65 @@ function M.validate(cfg, opts)
   local function W(m) warnings[#warnings + 1] = m end
 
   if not json.is_object(cfg) then
-    E("Конфиг должен быть JSON-объектом { … }")
+    E(L("Конфиг должен быть JSON-объектом { … }", "The config must be a JSON object { … }"))
     return errors, warnings
   end
 
   -- log
   local log = cfg.log
   if not json.is_object(log) then
-    E('Нет секции "log". Нужно "log": {"access": "none", "loglevel": "warning"} — иначе журнал заполнит память роутера')
+    E(L('Нет секции "log". Нужно "log": {"access": "none", "loglevel": "warning"} — иначе журнал заполнит память роутера', 'There is no "log" section. "log": {"access": "none", "loglevel": "warning"} is required, otherwise the log will fill the router memory'))
   else
     if log.access ~= "none" then
-      E('"log.access" должен быть "none": журнал доступа быстро заполнит память роутера')
+      E(L('"log.access" должен быть "none": журнал доступа быстро заполнит память роутера', '"log.access" must be "none": the access log would quickly fill the router memory'))
     end
     local lvl = log.loglevel
     if lvl ~= nil and lvl ~= "warning" and lvl ~= "error" and lvl ~= "none" then
-      E(('"log.loglevel" должен быть "warning" или "error" (сейчас "%s")'):format(tostring(lvl)))
+      E((L('"log.loglevel" должен быть "warning" или "error" (сейчас "%s")', '"log.loglevel" must be "warning" or "error" (now "%s")')):format(tostring(lvl)))
     end
-    if lvl == "none" then W("Журнал ошибок Xray отключён (loglevel none) — диагностировать сбои будет сложнее") end
+    if lvl == "none" then W(L("Журнал ошибок Xray отключён (loglevel none) — диагностировать сбои будет сложнее", "The Xray error log is turned off (loglevel none): failures will be harder to diagnose")) end
     local errlog = log.error
     if type(errlog) == "string" and errlog ~= "" and errlog ~= "none"
       and not errlog:match("^/tmp/") and not errlog:match("^/var/") then
-      E('"log.error" должен писать в /tmp (оперативная память), а не на флешку: ' .. errlog)
+      E(L('"log.error" должен писать в /tmp (оперативная память), а не на флешку: ', '"log.error" must write to /tmp (RAM), not to the USB drive: ') .. errlog)
     end
   end
 
   -- inbounds
   local socks
   if not json.is_array(cfg.inbounds) then
-    E('Нет списка "inbounds" — нужен вход "socks-in" на ' .. endpoint)
+    E(L('Нет списка "inbounds" — нужен вход "socks-in" на ', 'There is no "inbounds" list: the "socks-in" inbound is required on ') .. endpoint)
   else
     for _, ib in ipairs(cfg.inbounds) do
       if json.is_object(ib) then
         if ib.tag == "socks-in" and not socks then
           socks = ib
         elseif not is_loopback(ib.listen) then
-          W(('Вход «%s» слушает не только localhost (listen: %s) — он будет доступен устройствам в сети')
-            :format(str(ib.tag) or "без тега", str(ib.listen) or "все адреса"))
+          W((L('Вход «%s» слушает не только localhost (listen: %s) — он будет доступен устройствам в сети', 'Inbound “%s” listens not only on localhost (listen: %s): devices on the network will be able to reach it'))
+            :format(str(ib.tag) or L("без тега", "untagged"), str(ib.listen) or L("все адреса", "all addresses")))
         end
       end
     end
     if not socks then
-      E('Нет входа с тегом "socks-in" (socks на ' .. endpoint .. ') — через него работает Proxy0')
+      E(L('Нет входа с тегом "socks-in" (socks на ', 'There is no inbound tagged "socks-in" (socks on ') .. endpoint .. L(') — через него работает Proxy0', '): Proxy0 works through it'))
     else
-      if socks.protocol ~= "socks" then E('Вход "socks-in" должен иметь "protocol": "socks"') end
+      if socks.protocol ~= "socks" then E(L('Вход "socks-in" должен иметь "protocol": "socks"', 'The "socks-in" inbound must have "protocol": "socks"')) end
       if socks.listen ~= socks_host then
-        E(('Вход "socks-in" должен слушать "%s" (сейчас: %s)'):format(socks_host, str(socks.listen) or "не задано"))
+        E((L('Вход "socks-in" должен слушать "%s" (сейчас: %s)', 'The "socks-in" inbound must listen on "%s" (now: %s)')):format(socks_host, str(socks.listen) or L("не задано", "not set")))
       end
       if tonumber(socks.port) ~= socks_port then
-        E(('Вход "socks-in" должен быть на порту %s (сейчас: %s)'):format(tostring(math.tointeger(socks_port) or socks_port), str(socks.port) or "не задан"))
+        E((L('Вход "socks-in" должен быть на порту %s (сейчас: %s)', 'The "socks-in" inbound must be on port %s (now: %s)')):format(tostring(math.tointeger(socks_port) or socks_port), str(socks.port) or L("не задан", "not set")))
       end
       local st = socks.settings
       if not json.is_object(st) or st.udp ~= true then
-        E('У входа "socks-in" должно быть "settings": {"udp": true} — иначе UDP через Proxy0 не заработает')
+        E(L('У входа "socks-in" должно быть "settings": {"udp": true} — иначе UDP через Proxy0 не заработает', 'The "socks-in" inbound must have "settings": {"udp": true}, otherwise UDP through Proxy0 will not work'))
       end
     end
   end
 
   -- outbounds
   if not json.is_array(cfg.outbounds) or #cfg.outbounds == 0 then
-    E('Нет списка "outbounds"')
+    E(L('Нет списка "outbounds"', 'There is no "outbounds" list'))
   else
     local has_blocked = false
     for _, ob in ipairs(cfg.outbounds) do
@@ -441,19 +442,19 @@ function M.validate(cfg, opts)
         if ob.protocol == "blackhole" then
           has_blocked = true
         else
-          E('Выход "blocked" должен иметь "protocol": "blackhole"')
+          E(L('Выход "blocked" должен иметь "protocol": "blackhole"', 'The "blocked" outbound must have "protocol": "blackhole"'))
         end
       end
     end
     if not has_blocked then
-      E('Нет выхода "blocked" ("protocol": "blackhole") — он нужен для блокировки локальных адресов')
+      E(L('Нет выхода "blocked" ("protocol": "blackhole") — он нужен для блокировки локальных адресов', 'There is no "blocked" outbound ("protocol": "blackhole"): it is needed to block local addresses'))
     end
     local first = cfg.outbounds[1]
     if json.is_object(first) then
       if first.protocol == "blackhole" or first.tag == "blocked" then
-        E('Первым в "outbounds" должен стоять сервер, а не "blocked": в первый выход уходит весь трафик без правил')
+        E(L('Первым в "outbounds" должен стоять сервер, а не "blocked": в первый выход уходит весь трафик без правил', 'The server must come first in "outbounds", not "blocked": all traffic without rules goes to the first outbound'))
       elseif first.protocol == "freedom" then
-        W('Первый выход — "freedom": трафик без правил пойдёт напрямую, мимо сервера')
+        W(L('Первый выход — "freedom": трафик без правил пойдёт напрямую, мимо сервера', 'The first outbound is "freedom": traffic without rules will go directly, bypassing the server'))
       end
     end
   end
@@ -462,7 +463,7 @@ function M.validate(cfg, opts)
   local routing = cfg.routing
   local rules = json.is_object(routing) and routing.rules or nil
   if not json.is_array(rules) or #rules == 0 then
-    E('Нет правил "routing.rules": первым должно быть правило блокировки 127.0.0.0/8, 169.254.0.0/16, ::1/128 → "blocked"')
+    E(L('Нет правил "routing.rules": первым должно быть правило блокировки 127.0.0.0/8, 169.254.0.0/16, ::1/128 → "blocked"', 'There are no "routing.rules": the first rule must block 127.0.0.0/8, 169.254.0.0/16, ::1/128 → "blocked"'))
   else
     local problem = check_block_rule(rules[1])
     if problem then E(problem) end
@@ -480,8 +481,8 @@ function M.validate(cfg, opts)
     table.sort(found)
     local shown = {}
     for i = 1, math.min(3, #found) do shown[i] = found[i] end
-    E(("Найдены правила geoip:/geosite: (%s%s) — базы geoip/geosite занимают десятки мегабайт, и роутеру со 128–256 МБ не хватает памяти. "
-      .. "Используйте явные IP-адреса и домены."):format(table.concat(shown, ", "), #found > 3 and ", …" or ""))
+    E((L("Найдены правила geoip:/geosite: (%s%s) — базы geoip/geosite занимают десятки мегабайт, и роутеру со 128–256 МБ не хватает памяти. ", "geoip:/geosite: rules found (%s%s): the geoip/geosite databases take tens of megabytes, and a router with 128–256 MB runs out of memory. ")
+      .. L("Используйте явные IP-адреса и домены.", "Use explicit IP addresses and domains.")):format(table.concat(shown, ", "), #found > 3 and ", …" or ""))
   end
 
   -- finalmask
@@ -491,7 +492,7 @@ function M.validate(cfg, opts)
     if ferr then E(ferr) end
   end
 
-  if not ob then W("Не найден выход с сервером (proxy) — туннель не будет работать") end
+  if not ob then W(L("Не найден выход с сервером (proxy) — туннель не будет работать", "No server (proxy) outbound found: the tunnel will not work")) end
 
   return errors, warnings
 end

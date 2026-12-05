@@ -18,12 +18,16 @@ local jobs = require("jobs")
 local redact = require("redact")
 local report = require("report")
 local sub = require("sub")
+local i18n = require("i18n")
+local L = i18n.L
 
 local M = {}
 
-M.VERSION = "1.3.0"
+M.VERSION = "1.4.0"
 
-local BUSY_MSG = "Сейчас выполняется другая операция. Дождитесь её завершения."
+local function busy_msg()
+  return L("Сейчас выполняется другая операция. Дождитесь её завершения.", "Another operation is in progress. Wait for it to finish.")
+end
 
 local ApiError = {}
 
@@ -43,9 +47,9 @@ end
 
 local function read_current_config(c)
   local text = util.read_file(c.XRAY_CONFIG, 262144)
-  if not text then return nil, nil, "Файл конфига не найден: " .. c.XRAY_CONFIG end
+  if not text then return nil, nil, L("Файл конфига не найден: ", "Config file not found: ") .. c.XRAY_CONFIG end
   local cfg, err = json.decode(text, { comments = true })
-  if not cfg then return nil, text, "config.json не читается как JSON: " .. err end
+  if not cfg then return nil, text, L("config.json не читается как JSON: ", "config.json is not valid JSON: ") .. err end
   return cfg, text
 end
 
@@ -66,8 +70,8 @@ end
 local function start_job(c, kind, candidate)
   local id, err = jobs.start(c, kind, candidate)
   if not id then
-    if err == "busy" then fail(409, "busy", BUSY_MSG) end
-    fail(500, "spawn", err or "Не удалось запустить задачу")
+    if err == "busy" then fail(409, "busy", busy_msg()) end
+    fail(500, "spawn", err or L("Не удалось запустить задачу", "Could not start the task"))
   end
   return 200, { job_id = id }
 end
@@ -138,38 +142,39 @@ local function h_status(ctx)
   local watchdog = xray.watchdog_status(c)
   watchdog.pidfile = init.exists and init.pidfile or false
   if watchdog.enabled and watchdog.gave_up then
-    W("Xray падает снова и снова: сторож за последний час уже перезапускал его и больше не "
-      .. "перезапускает. Причину ищите в журнале Xray ниже; когда исправите — нажмите "
-      .. "«Перезапустить Xray», и сторож снова начнёт следить.")
+    W(L("Xray падает снова и снова: сторож за последний час уже перезапускал его и больше не ", "Xray keeps crashing: the watchdog has already restarted it within the last hour and will not ")
+      .. L("перезапускает. Причину ищите в журнале Xray ниже; когда исправите — нажмите ", "restart it again. Look for the cause in the Xray log below; once it is fixed, press ")
+      .. L("«Перезапустить Xray», и сторож снова начнёт следить.", "“Restart Xray” and the watchdog will resume."))
   end
   if not xs.binary_exists then
-    W("Ядро Xray не установлено (нет " .. c.XRAY_BIN .. "). Установите его на вкладке «Ядро» "
-      .. "кнопкой «Установить ядро».")
+    W(L("Ядро Xray не установлено (нет ", "The Xray core is not installed (") .. c.XRAY_BIN .. L("). Установите его на вкладке «Ядро» ", " is missing). Install it on the “Core” tab ")
+      .. L("кнопкой «Установить ядро».", "with the “Install the core” button."))
   end
   if not init.exists then
-    W("Нет скрипта автозапуска Xray " .. c.XRAY_INIT .. ": без него Xray не запустится после "
-      .. "перезагрузки роутера. Панель создаст его на вкладке «Ядро».")
+    W(L("Нет скрипта автозапуска Xray ", "The Xray startup script ") .. c.XRAY_INIT .. L(": без него Xray не запустится после ", " is missing: without it Xray will not start after ")
+      .. L("перезагрузки роутера. Панель создаст его на вкладке «Ядро».", "a router reboot. The panel will create it on the “Core” tab."))
   elseif not init.gomemlimit then
-    W(("В скрипте запуска %s не задан GOMEMLIMIT: без лимита Xray со временем может занять "
-      .. "слишком много памяти. Для этого роутера (%d МБ) подойдут GOMEMLIMIT=\"%s\" и GOGC=\"%s\". "
-      .. "Не запускайте «opkg upgrade» для всех пакетов — он заменяет этот скрипт стандартным.")
+    W((L("В скрипте запуска %s не задан GOMEMLIMIT: без лимита Xray со временем может занять ", "GOMEMLIMIT is not set in the startup script %s: without a limit Xray may eventually use ")
+      .. L("слишком много памяти. Для этого роутера (%d МБ) подойдут GOMEMLIMIT=\"%s\" и GOGC=\"%s\". ", "too much memory. For this router (%d MB), GOMEMLIMIT=\"%s\" and GOGC=\"%s\" are suitable. ")
+      .. L("Не запускайте «opkg upgrade» для всех пакетов — он заменяет этот скрипт стандартным.", "Do not run “opkg upgrade” for all packages: it replaces this script with the stock one."))
       :format(c.XRAY_INIT, profile.class, profile.gomemlimit, profile.gogc))
   end
   if init.mode ~= "config" then
     local extras = xray.confdir_extras(c)
     if #extras > 0 then
-      W(("Рядом с config.json лежат другие файлы *.json (%s). Xray, запущенный с -confdir, "
-        .. "склеит их все, а панель управляет только config.json."):format(table.concat(extras, ", ")))
+      W((L("Рядом с config.json лежат другие файлы *.json (%s). Xray, запущенный с -confdir, ", "There are other *.json files next to config.json (%s). Xray started with -confdir ")
+        .. L("склеит их все, а панель управляет только config.json.", "merges them all, while the panel manages only config.json.")):format(table.concat(extras, ", ")))
     end
   end
   if server and server.finalmask.enabled and xs.version and not xs.finalmask_supported then
-    W(("Ядро Xray %s не поддерживает фрагментацию finalmask (нужна версия %s или новее) — "
-      .. "сейчас она не работает."):format(xs.version, xray.FINALMASK_FRAGMENT_MIN))
+    W((L("Ядро Xray %s не поддерживает фрагментацию finalmask (нужна версия %s или новее) — ", "Xray core %s does not support finalmask fragmentation (version %s or newer is required), ")
+      .. L("сейчас она не работает.", "so fragmentation is not working now.")):format(xs.version, xray.FINALMASK_FRAGMENT_MIN))
   end
   for _, msg in ipairs(subinfo and subinfo.warnings or {}) do W(msg) end
 
   return 200, {
     panel = { version = panel_version(c) },
+    lang = i18n.get(),
     time = os.time(),
     busy = busy,
     xray = xs,
@@ -207,7 +212,7 @@ end
 local function h_config_get(ctx)
   local c = ctx.conf
   local text = util.read_file(c.XRAY_CONFIG, 262144)
-  if not text then fail(404, "no_config", "Файл конфига не найден: " .. c.XRAY_CONFIG) end
+  if not text then fail(404, "no_config", L("Файл конфига не найден: ", "Config file not found: ") .. c.XRAY_CONFIG) end
   return 200, { text = text, size = #text, mtime = util.mtime(c.XRAY_CONFIG), path = c.XRAY_CONFIG }
 end
 
@@ -263,7 +268,7 @@ local function probe_result(kv, prefix)
     time_ms = t and math.floor(t * 1000 + 0.5) or nil,
   }
   r.ok = r.ip_ok or r.url_ok
-  if not r.ip_ok then r.ip_error = (ip_rc == 0) and "сервис вернул не IP-адрес" or curl_error(ip_rc) end
+  if not r.ip_ok then r.ip_error = (ip_rc == 0) and L("сервис вернул не IP-адрес", "the service did not return an IP address") or curl_error(ip_rc) end
   if not r.url_ok then r.url_error = curl_error(url_rc) end
   return r
 end
@@ -271,7 +276,7 @@ end
 local function h_tunnel_check(ctx)
   local c = ctx.conf
   if not util.exists(c.CURL_BIN) then
-    fail(503, "no_curl", "Для проверки нужен curl: установите его командой opkg install curl")
+    fail(503, "no_curl", L("Для проверки нужен curl: установите его командой opkg install curl", "The check needs curl: install it with opkg install curl"))
   end
   local out = util.capture({ c.SH_BIN, c.SHARE_DIR .. "/bin/tunnel-check.sh" })
   local kv = {}
@@ -285,20 +290,20 @@ local function h_tunnel_check(ctx)
   local verdict, message
   if iface.ok and socks.ok then
     verdict = "ok"
-    message = "Туннель работает" .. (iface.ip and (": внешний IP " .. iface.ip) or "")
+    message = L("Туннель работает", "The tunnel works") .. (iface.ip and (L(": внешний IP ", ": external IP ") .. iface.ip) or "")
   elseif not xs.running then
     verdict = "xray_down"
-    message = "Xray не запущен — перезапустите его или проверьте журнал."
+    message = L("Xray не запущен — перезапустите его или проверьте журнал.", "Xray is not running: restart it or check the log.")
   elseif socks.ok and not iface.ok then
     verdict = "proxy0"
-    message = "Xray и сервер работают, но трафик через Proxy0 не проходит. "
-      .. "Проверьте, что подключение Proxy0 включено в веб-интерфейсе Keenetic."
+    message = L("Xray и сервер работают, но трафик через Proxy0 не проходит. ", "Xray and the server are working, but traffic does not pass through Proxy0. ")
+      .. L("Проверьте, что подключение Proxy0 включено в веб-интерфейсе Keenetic.", "Check that the Proxy0 connection is enabled in the Keenetic web interface.")
   elseif iface.ok and not socks.ok then
     verdict = "partial"
-    message = "Через Proxy0 трафик идёт, но прямая проверка через SOCKS не прошла — загляните в журнал Xray."
+    message = L("Через Proxy0 трафик идёт, но прямая проверка через SOCKS не прошла — загляните в журнал Xray.", "Traffic goes through Proxy0, but the direct SOCKS check failed: look at the Xray log.")
   else
     verdict = "server"
-    message = "Xray не может достучаться до сервера. Проверьте ссылку или сервер, загляните в журнал Xray."
+    message = L("Xray не может достучаться до сервера. Проверьте ссылку или сервер, загляните в журнал Xray.", "Xray cannot reach the server. Check the link or the server and look at the Xray log.")
   end
   return 200, {
     verdict = verdict,
@@ -338,29 +343,29 @@ local function build_candidate(ctx)
     if not fm then fail(400, "bad_finalmask", ferr) end
     cfg = builder.build(link, fm, socks_opts(c))
     local enc = json.encode(cfg, { indent = "  " })
-    if not enc then fail(500, "encode", "Не удалось собрать конфиг") end
+    if not enc then fail(500, "encode", L("Не удалось собрать конфиг", "Could not build the config")) end
     text = enc .. "\n"
     for _, w in ipairs(link.warnings) do warnings[#warnings + 1] = w end
   elseif body.mode == "json" then
     text = body.text
-    if type(text) ~= "string" or util.trim(text) == "" then fail(400, "bad_json", "Конфиг пустой") end
+    if type(text) ~= "string" or util.trim(text) == "" then fail(400, "bad_json", L("Конфиг пустой", "The config is empty")) end
     if text:sub(1, 3) == "\239\187\191" then text = text:sub(4) end
     local derr
     cfg, derr = json.decode(text, { comments = true })
-    if not cfg then fail(400, "bad_json", "Ошибка в JSON: " .. derr) end
+    if not cfg then fail(400, "bad_json", L("Ошибка в JSON: ", "JSON error: ") .. derr) end
   else
-    fail(400, "bad_mode", "Не указан режим: ссылка или JSON")
+    fail(400, "bad_mode", L("Не указан режим: ссылка или JSON", "Mode not specified: link or JSON"))
   end
 
   local errs, warns = builder.validate(cfg, socks_opts(c))
   for _, w in ipairs(warns) do warnings[#warnings + 1] = w end
-  if #errs > 0 then fail(422, "invariants", "Конфиг нарушает обязательные правила панели", errs) end
+  if #errs > 0 then fail(422, "invariants", L("Конфиг нарушает обязательные правила панели", "The config breaks the panel's mandatory rules"), errs) end
 
   local version = xray.binary_version(c, c.XRAY_BIN, jobs.busy(c))
   local fm = builder.extract_finalmask(cfg)
   if fm.enabled and version and not xray.supports_finalmask(version) then
-    warnings[#warnings + 1] = ("Ядро Xray %s не поддерживает фрагментацию finalmask (нужна %s или новее): "
-      .. "конфиг запустится, но без фрагментации."):format(version, xray.FINALMASK_FRAGMENT_MIN)
+    warnings[#warnings + 1] = (L("Ядро Xray %s не поддерживает фрагментацию finalmask (нужна %s или новее): ", "Xray core %s does not support finalmask fragmentation (%s or newer is required): ")
+      .. L("конфиг запустится, но без фрагментации.", "the config will start, but without fragmentation.")):format(version, xray.FINALMASK_FRAGMENT_MIN)
   end
   return text, warnings
 end
@@ -368,10 +373,10 @@ end
 local function h_config_test(ctx)
   local c = ctx.conf
   local text, warnings = build_candidate(ctx)
-  if jobs.busy(c) then fail(409, "busy", BUSY_MSG) end
+  if jobs.busy(c) then fail(409, "busy", busy_msg()) end
   local result, out = jobs.test_sync(c, text)
-  if result == "busy" then fail(409, "busy", BUSY_MSG) end
-  if result == "error" then fail(500, "test_error", "Не удалось выполнить проверку", { out }) end
+  if result == "busy" then fail(409, "busy", busy_msg()) end
+  if result == "error" then fail(500, "test_error", L("Не удалось выполнить проверку", "Could not run the check"), { out }) end
   return 200, { passed = (result == "ok"), output = out, warnings = json.array(warnings) }
 end
 
@@ -386,7 +391,7 @@ end
 local function h_config_rollback(ctx)
   local c = ctx.conf
   if not util.exists(c.XRAY_CONFIG .. ".bak") then
-    fail(409, "no_backup", "Резервной копии конфига (config.json.bak) нет")
+    fail(409, "no_backup", L("Резервной копии конфига (config.json.bak) нет", "There is no config backup (config.json.bak)"))
   end
   return start_job(c, "rollback-config")
 end
@@ -399,7 +404,7 @@ local function h_logs_clear(ctx)
   local c = ctx.conf
   if util.exists(c.XRAY_LOG) then
     local f = io.open(c.XRAY_LOG, "wb")
-    if not f then fail(500, "log_clear", "Не удалось очистить журнал") end
+    if not f then fail(500, "log_clear", L("Не удалось очистить журнал", "Could not clear the log")) end
     f:close()
   end
   return 200, { cleared = true }
@@ -425,7 +430,7 @@ end
 local function h_core_rollback(ctx)
   local c = ctx.conf
   if not util.exists(c.XRAY_BIN .. ".bak") then
-    fail(409, "no_backup", "Резервной копии ядра (xray.bak) нет")
+    fail(409, "no_backup", L("Резервной копии ядра (xray.bak) нет", "There is no core backup (xray.bak)"))
   end
   return start_job(c, "core-rollback")
 end
@@ -433,7 +438,7 @@ end
 local function h_core_backup_delete(ctx)
   local c = ctx.conf
   if not util.exists(c.XRAY_BIN .. ".bak") then
-    fail(409, "no_backup", "Резервной копии ядра (xray.bak) нет")
+    fail(409, "no_backup", L("Резервной копии ядра (xray.bak) нет", "There is no core backup (xray.bak)"))
   end
   return start_job(c, "core-delete-backup")
 end
@@ -458,7 +463,7 @@ end
 
 local function need_sub(c)
   local d, err = sub.load(c)
-  if not d then fail(409, "no_sub", err or "Подписка не подключена") end
+  if not d then fail(409, "no_sub", err or L("Подписка не подключена", "No subscription is connected")) end
   return d
 end
 
@@ -468,7 +473,7 @@ local function h_sub_update(ctx)
 end
 
 local function h_sub_delete(ctx)
-  if not sub.exists(ctx.conf) then fail(409, "no_sub", "Подписка не подключена") end
+  if not sub.exists(ctx.conf) then fail(409, "no_sub", L("Подписка не подключена", "No subscription is connected")) end
   return start_job(ctx.conf, "sub-delete")
 end
 
@@ -478,16 +483,16 @@ local function h_sub_apply(ctx)
   local c = ctx.conf
   local d = need_sub(c)
   local key = ctx.body.key
-  if not sub.valid_key(key) then fail(400, "bad_key", "Не выбран сервер") end
+  if not sub.valid_key(key) then fail(400, "bad_key", L("Не выбран сервер", "No server selected")) end
   local server = sub.find(d, key)
-  if not server then fail(404, "no_server", "Этого сервера в подписке уже нет — обновите страницу") end
+  if not server then fail(404, "no_server", L("Этого сервера в подписке уже нет — обновите страницу", "This server is no longer in the subscription: reload the page")) end
   local fragment = ctx.body.fragment
   if fragment ~= nil and type(fragment) ~= "boolean" then
-    fail(400, "bad_fragment", "Поле fragment должно быть true или false")
+    fail(400, "bad_fragment", L("Поле fragment должно быть true или false", "The fragment field must be true or false"))
   end
   local cfg = read_current_config(c)
   local text, fp = sub.build_config(c, server, cfg, fragment)
-  if not text then fail(422, "bad_server", "Не удалось собрать конфиг для сервера «" .. server.name .. "»", { fp }) end
+  if not text then fail(422, "bad_server", L("Не удалось собрать конфиг для сервера «%s»", "Could not build the config for server “%s”"):format(server.name), { fp }) end
   local _, data = start_job(c, "apply", text)
   sub.save_active(c, server.key, fp, server.name)
   data.name = server.name
@@ -499,24 +504,36 @@ local function h_sub_prefs(ctx)
   local p = sub.load_prefs(c)
   for _, k in ipairs({ "auto_update", "auto_switch" }) do
     if b[k] ~= nil then
-      if type(b[k]) ~= "boolean" then fail(400, "bad_prefs", "Поле " .. k .. " должно быть true или false") end
+      if type(b[k]) ~= "boolean" then fail(400, "bad_prefs", L("Поле ", "Field ") .. k .. L(" должно быть true или false", " must be true or false")) end
       p[k] = b[k]
     end
   end
   if b.exclude ~= nil then
     if not json.is_array(b.exclude) and not (json.is_object(b.exclude) and next(b.exclude) == nil) then
-      fail(400, "bad_prefs", "Список исключённых серверов передан в неверном формате")
+      fail(400, "bad_prefs", L("Список исключённых серверов передан в неверном формате", "The list of excluded servers has an invalid format"))
     end
     local ex = {}
     for _, k in ipairs(b.exclude) do
-      if not sub.valid_key(k) then fail(400, "bad_prefs", "Неверный ключ сервера в списке исключённых") end
+      if not sub.valid_key(k) then fail(400, "bad_prefs", L("Неверный ключ сервера в списке исключённых", "Invalid server key in the list of excluded servers")) end
       ex[k] = true
     end
     p.exclude = ex
   end
   local ok, err = sub.save_prefs(c, p)
-  if not ok then fail(500, "prefs", "Не удалось сохранить настройки подписки: " .. tostring(err)) end
+  if not ok then fail(500, "prefs", L("Не удалось сохранить настройки подписки: ", "Could not save the subscription settings: ") .. tostring(err)) end
   return 200, { prefs = { auto_update = p.auto_update, auto_switch = p.auto_switch } }
+end
+
+---------------------------------------------------------------------------
+-- Язык панели (lib/i18n.lua): интерфейс, сообщения API и журналы задач
+---------------------------------------------------------------------------
+
+local function h_lang(ctx)
+  local lang = ctx.body.lang
+  if not i18n.valid(lang) then fail(400, "bad_lang", L("Поле lang должно быть ru или en", "The lang field must be ru or en")) end
+  local ok, err = i18n.save(ctx.conf, lang)
+  if not ok then fail(500, "lang", L("Не удалось сохранить язык: ", "Could not save the language: ") .. tostring(err)) end
+  return 200, { lang = lang }
 end
 
 ---------------------------------------------------------------------------
@@ -551,36 +568,38 @@ M.routes = {
     ["/sub/delete"] = h_sub_delete,
     ["/sub/apply"] = h_sub_apply,
     ["/sub/prefs"] = h_sub_prefs,
+    ["/lang"] = h_lang,
   },
 }
 
 --- Обработать запрос. Возвращает http-статус и таблицу ответа.
 function M.handle(req, conf, stdin)
+  i18n.init(conf)
   local allowed = http.allowed_hosts(conf)
   if not http.check_host(req, allowed) then
-    return 403, err_payload("bad_host", "Откройте панель по её адресу: http://" .. allowed[1] .. "/")
+    return 403, err_payload("bad_host", L("Откройте панель по её адресу: http://", "Open the panel at its address: http://") .. allowed[1] .. "/")
   end
 
   local exists = false
   for _, tbl in pairs(M.routes) do
     if tbl[req.path] then exists = true end
   end
-  if not exists then return 404, err_payload("not_found", "Неизвестный адрес API: " .. req.path) end
+  if not exists then return 404, err_payload("not_found", L("Неизвестный адрес API: ", "Unknown API path: ") .. req.path) end
   local handler = M.routes[req.method] and M.routes[req.method][req.path]
-  if not handler then return 405, err_payload("method", "Метод " .. req.method .. " здесь не разрешён") end
+  if not handler then return 405, err_payload("method", L("Метод ", "Method ") .. req.method .. L(" здесь не разрешён", " is not allowed here")) end
 
   local body = {}
   if req.method == "POST" then
     local ok, why = http.check_csrf(req, allowed)
     if not ok then
-      return 403, err_payload("csrf", "Запрос отклонён защитой от подделки запросов: " .. why)
+      return 403, err_payload("csrf", L("Запрос отклонён защитой от подделки запросов: ", "Request rejected by the cross-site request forgery protection: ") .. why)
     end
     local raw, st, msg = http.read_body(req, stdin)
     if not raw then return st, err_payload("body", msg) end
     if raw ~= "" then
       local v, jerr = json.decode(raw)
       if not json.is_object(v) then
-        return 400, err_payload("bad_request", "Тело запроса должно быть JSON-объектом" .. (jerr and (": " .. jerr) or ""))
+        return 400, err_payload("bad_request", L("Тело запроса должно быть JSON-объектом", "The request body must be a JSON object") .. (jerr and (": " .. jerr) or ""))
       end
       body = v
     end
@@ -592,7 +611,7 @@ function M.handle(req, conf, stdin)
   local e = status
   if getmetatable(e) == ApiError then return e.status, err_payload(e.code, e.message, e.details) end
   io.stderr:write("xray-panel: internal error in " .. req.path .. ": " .. redact.text(tostring(e)) .. "\n")
-  return 500, err_payload("internal", "Внутренняя ошибка панели. Подробности — в журнале /tmp/xray-panel-httpd.log")
+  return 500, err_payload("internal", L("Внутренняя ошибка панели. Подробности — в журнале /tmp/xray-panel-httpd.log", "Internal panel error. Details are in the log /tmp/xray-panel-httpd.log"))
 end
 
 --- Точка входа CGI.
@@ -604,7 +623,7 @@ function M.main()
   end)
   if not ok then
     io.stderr:write("xray-panel: fatal: " .. redact.text(tostring(status)) .. "\n")
-    status, payload = 500, err_payload("internal", "Внутренняя ошибка панели")
+    status, payload = 500, err_payload("internal", L("Внутренняя ошибка панели", "Internal panel error"))
   end
   io.write(http.response(status, payload))
   io.flush()

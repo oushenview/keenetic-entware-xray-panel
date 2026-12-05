@@ -21,8 +21,10 @@ package.cpath = ""
 local conf_mod = require("conf")
 local util = require("util")
 local sub = require("sub")
+local L = require("i18n").L
 
 local conf = conf_mod.load()
+require("i18n").init(conf)
 local cmd, a1, a2 = arg[1], arg[2], arg[3]
 
 local function valid_id(id)
@@ -60,14 +62,14 @@ elseif cmd == "candidates" and valid_id(a1) then
       if ok then
         out(("%d\t%s\t%s"):format(n, s.key, (s.name:gsub("%c", " "))))
       else
-        io.stderr:write(("Не удалось записать конфиг сервера «%s»: %s\n"):format(s.name, tostring(werr)))
+        io.stderr:write(L("Не удалось записать конфиг сервера «%s»: %s\n", "Could not write the config of server “%s”: %s\n"):format(s.name, tostring(werr)))
       end
     else
-      io.stderr:write(("Сервер «%s» пропущен: %s\n"):format(s.name, tostring(err)))
+      io.stderr:write(L("Сервер «%s» пропущен: %s\n", "Server “%s” skipped: %s\n"):format(s.name, tostring(err)))
     end
   end
   if n == 0 then
-    out("ни для одного сервера не удалось собрать конфиг")
+    out(L("ни для одного сервера не удалось собрать конфиг", "could not build a config for any server"))
     os.exit(3)
   end
   os.exit(0)
@@ -92,5 +94,5 @@ elseif cmd == "sched" then
   os.exit(0)
 end
 
-io.stderr:write("sub.lua: неизвестная команда\n")
+io.stderr:write(L("sub.lua: неизвестная команда\n", "sub.lua: unknown command\n"))
 os.exit(64)

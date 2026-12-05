@@ -1,7 +1,7 @@
 -- vless.lua — разбор ссылок vless://uuid@host:port?query#remark.
 --
 -- Возвращает нормализованную таблицу или nil и понятное сообщение
--- об ошибке на русском языке. Поддерживаются:
+-- об ошибке на языке панели. Поддерживаются:
 --   security: reality (sni, fp, pbk, sid, spx, pqv), tls (sni, fp, alpn,
 --             pcs, vcn), none;
 --   type: tcp/raw (по умолчанию), ws, grpc, xhttp/splithttp, httpupgrade.
@@ -10,6 +10,7 @@
 
 local json = require("json")
 local redact = require("redact")
+local L = require("i18n").L
 
 local M = {}
 
@@ -120,19 +121,19 @@ local function err(msg) return nil, msg end
 
 --- Разобрать ссылку. Возвращает таблицу или nil, сообщение.
 function M.parse(link)
-  if type(link) ~= "string" then return err("Ссылка не передана") end
+  if type(link) ~= "string" then return err(L("Ссылка не передана", "No link was given")) end
   link = trim(link)
-  if link == "" then return err("Вставьте ссылку вида vless://…") end
-  if #link > 16384 then return err("Ссылка слишком длинная") end
+  if link == "" then return err(L("Вставьте ссылку вида vless://…", "Paste a link like vless://…")) end
+  if #link > 16384 then return err(L("Ссылка слишком длинная", "The link is too long")) end
   if link:find("[%c]") then
-    return err("В тексте есть переносы строк или управляющие символы — вставьте ровно одну ссылку")
+    return err(L("В тексте есть переносы строк или управляющие символы — вставьте ровно одну ссылку", "The text contains line breaks or control characters: paste exactly one link"))
   end
 
   local scheme, rest = link:match("^(%a[%w+.%-]*)://(.*)$")
-  if not scheme then return err("Это не похоже на ссылку: ожидается формат vless://uuid@сервер:порт?…") end
+  if not scheme then return err(L("Это не похоже на ссылку: ожидается формат vless://uuid@сервер:порт?…", "This does not look like a link: the expected format is vless://uuid@server:port?…")) end
   scheme = scheme:lower()
   if scheme ~= "vless" then
-    return err(("Поддерживаются только ссылки vless://, а вставлена ссылка %s://"):format(scheme))
+    return err((L("Поддерживаются только ссылки vless://, а вставлена ссылка %s://", "Only vless:// links are supported, but a %s:// link was pasted")):format(scheme))
   end
 
   local warnings = {}
@@ -157,17 +158,17 @@ function M.parse(link)
   if slash then rest = rest:sub(1, slash - 1) end
 
   local at = rest:match("^.*()@")
-  if not at then return err("В ссылке нет идентификатора пользователя (UUID перед «@»)") end
+  if not at then return err(L("В ссылке нет идентификатора пользователя (UUID перед «@»)", "The link has no user ID (the UUID before “@”)")) end
   local uuid = pct_decode(rest:sub(1, at - 1))
   local hostport = rest:sub(at + 1)
 
-  if uuid == "" then return err("В ссылке пустой UUID пользователя") end
+  if uuid == "" then return err(L("В ссылке пустой UUID пользователя", "The user UUID in the link is empty")) end
   if not is_uuid(uuid) then
     -- Xray принимает и произвольную строку до 30 байт (преобразует в UUIDv5).
     if #uuid > 30 or not uuid:match("^[%w%-_.~]+$") then
-      return err("Некорректный UUID пользователя в ссылке")
+      return err(L("Некорректный UUID пользователя в ссылке", "Invalid user UUID in the link"))
     end
-    warn("UUID в нестандартном формате — Xray преобразует его в UUID автоматически")
+    warn(L("UUID в нестандартном формате — Xray преобразует его в UUID автоматически", "The UUID has a non-standard format: Xray will convert it to a UUID automatically"))
   end
   if is_uuid(uuid) then uuid = uuid:lower() end
 
@@ -175,25 +176,25 @@ function M.parse(link)
   if hostport:sub(1, 1) == "[" then
     host, port = hostport:match("^%[([^%]]+)%]:(%d+)$")
     if not host then
-      if hostport:match("^%[[^%]]+%]$") then return err("В ссылке не указан порт сервера") end
-      return err("Некорректный IPv6-адрес сервера")
+      if hostport:match("^%[[^%]]+%]$") then return err(L("В ссылке не указан порт сервера", "The link has no server port")) end
+      return err(L("Некорректный IPv6-адрес сервера", "Invalid server IPv6 address"))
     end
-    if not valid_ipv6(host) then return err("Некорректный IPv6-адрес сервера") end
+    if not valid_ipv6(host) then return err(L("Некорректный IPv6-адрес сервера", "Invalid server IPv6 address")) end
   else
     host, port = hostport:match("^([^:]+):(%d+)$")
     if not host then
-      if hostport == "" then return err("В ссылке не указан адрес сервера") end
-      if hostport:match("^[^:]+$") then return err("В ссылке не указан порт сервера") end
-      return err("Некорректный адрес или порт сервера")
+      if hostport == "" then return err(L("В ссылке не указан адрес сервера", "The link has no server address")) end
+      if hostport:match("^[^:]+$") then return err(L("В ссылке не указан порт сервера", "The link has no server port")) end
+      return err(L("Некорректный адрес или порт сервера", "Invalid server address or port"))
     end
     host = pct_decode(host)
     if not (valid_ipv4(host) or valid_hostname(host)) then
-      return err("Некорректный адрес сервера: «" .. host .. "»")
+      return err(L("Некорректный адрес сервера: «%s»", "Invalid server address: “%s”"):format(host))
     end
   end
   port = tonumber(port)
   if not port or port < 1 or port > 65535 or math.type(port) ~= "integer" then
-    return err("Порт сервера должен быть числом от 1 до 65535")
+    return err(L("Порт сервера должен быть числом от 1 до 65535", "The server port must be a number from 1 to 65535"))
   end
 
   local p = {}
@@ -202,7 +203,7 @@ function M.parse(link)
     k = pct_decode(k)
     v = pct_decode(v)
     if not valid_utf8(k) or not valid_utf8(v) then
-      return err("Параметр ссылки содержит некорректную кодировку UTF-8")
+      return err(L("Параметр ссылки содержит некорректную кодировку UTF-8", "A link parameter has invalid UTF-8 encoding"))
     end
     p[k] = v
   end
@@ -212,42 +213,42 @@ function M.parse(link)
   local network = NETWORKS[net_in]
   if not network then
     local name = UNSUPPORTED_NETWORKS[net_in]
-    if name then return err(("Транспорт %s (type=%s) не поддерживается панелью"):format(name, net_in)) end
-    return err(("Неизвестный транспорт type=%s"):format(net_in))
+    if name then return err((L("Транспорт %s (type=%s) не поддерживается панелью", "Transport %s (type=%s) is not supported by the panel")):format(name, net_in)) end
+    return err((L("Неизвестный транспорт type=%s", "Unknown transport type=%s")):format(net_in))
   end
   if network == "tcp" and p.headerType and p.headerType ~= "" and p.headerType:lower() ~= "none" then
-    return err("Маскировка заголовков (headerType=" .. p.headerType .. ") не поддерживается панелью")
+    return err(L("Маскировка заголовков (headerType=", "Header obfuscation (headerType=") .. p.headerType .. L(") не поддерживается панелью", ") is not supported by the panel"))
   end
 
   -- Безопасность
   local security = (p.security and p.security ~= "") and p.security:lower() or "none"
   if security ~= "none" and security ~= "tls" and security ~= "reality" then
-    if security == "xtls" then return err("security=xtls удалён из Xray — нужна ссылка с reality или tls") end
-    return err(("Неизвестный режим безопасности security=%s"):format(security))
+    if security == "xtls" then return err(L("security=xtls удалён из Xray — нужна ссылка с reality или tls", "security=xtls has been removed from Xray: a link with reality or tls is required")) end
+    return err((L("Неизвестный режим безопасности security=%s", "Unknown security mode security=%s")):format(security))
   end
 
   local encryption = p.encryption
   if encryption == nil or encryption == "" then encryption = "none" end
   if #encryption > 4096 or encryption:find("[%s%c]") then
-    return err("Некорректный параметр encryption")
+    return err(L("Некорректный параметр encryption", "Invalid encryption parameter"))
   end
 
   local flow = p.flow or ""
   if flow == "xtls-rprx-vision-udp443" then
     flow = M.VISION
-    warn("flow xtls-rprx-vision-udp443 больше не поддерживается Xray — использован xtls-rprx-vision")
+    warn(L("flow xtls-rprx-vision-udp443 больше не поддерживается Xray — использован xtls-rprx-vision", "flow xtls-rprx-vision-udp443 is no longer supported by Xray: xtls-rprx-vision is used instead"))
   end
   if flow ~= "" and flow ~= M.VISION then
-    return err(("Неподдерживаемый flow=%s (допустим только xtls-rprx-vision)"):format(flow))
+    return err((L("Неподдерживаемый flow=%s (допустим только xtls-rprx-vision)", "Unsupported flow=%s (only xtls-rprx-vision is allowed)")):format(flow))
   end
   if flow ~= "" and (network ~= "tcp" or security == "none") then
-    return err("flow=xtls-rprx-vision работает только с type=tcp и security=reality или tls")
+    return err(L("flow=xtls-rprx-vision работает только с type=tcp и security=reality или tls", "flow=xtls-rprx-vision works only with type=tcp and security=reality or tls"))
   end
 
   local fp = p.fp
   if fp ~= nil and fp ~= "" then
     fp = fp:lower()
-    if not FINGERPRINTS[fp] then return err(("Неизвестный fingerprint fp=%s"):format(p.fp)) end
+    if not FINGERPRINTS[fp] then return err((L("Неизвестный fingerprint fp=%s", "Unknown fingerprint fp=%s")):format(p.fp)) end
   else
     fp = nil
   end
@@ -266,26 +267,26 @@ function M.parse(link)
 
   if security == "reality" then
     local sni = p.sni or p.serverName or ""
-    if sni == "" then return err("Для REALITY в ссылке обязателен параметр sni (имя сайта-маскировки)") end
-    if not valid_hostname(sni) then return err("Некорректный sni: «" .. sni .. "»") end
+    if sni == "" then return err(L("Для REALITY в ссылке обязателен параметр sni (имя сайта-маскировки)", "REALITY links require the sni parameter (the camouflage site name)")) end
+    if not valid_hostname(sni) then return err(L("Некорректный sni: «%s»", "Invalid sni: “%s”"):format(sni)) end
     local pbk = p.pbk or p.publicKey or ""
-    if pbk == "" then return err("Для REALITY в ссылке обязателен публичный ключ pbk") end
+    if pbk == "" then return err(L("Для REALITY в ссылке обязателен публичный ключ pbk", "REALITY links require the public key pbk")) end
     pbk = pbk:gsub("=+$", "") -- Xray читает ключ как base64url без '='
     if not pbk:match("^[%w_%-]+$") or #pbk ~= 43 then
-      return err("Некорректный публичный ключ REALITY (pbk)")
+      return err(L("Некорректный публичный ключ REALITY (pbk)", "Invalid REALITY public key (pbk)"))
     end
     local sid = p.sid or ""
     if not sid:match("^%x*$") or #sid > 16 then
-      return err("shortId (sid) должен состоять из 0–16 шестнадцатеричных символов")
+      return err(L("shortId (sid) должен состоять из 0–16 шестнадцатеричных символов", "shortId (sid) must be 0–16 hexadecimal characters"))
     end
-    if #sid % 2 == 1 then return err("shortId (sid) должен содержать чётное число символов") end
+    if #sid % 2 == 1 then return err(L("shortId (sid) должен содержать чётное число символов", "shortId (sid) must have an even number of characters")) end
     local spx = p.spx
     if spx == nil or spx == "" then spx = "/" end
     local pqv = p.pqv
     if pqv ~= nil and pqv ~= "" then
       pqv = pqv:gsub("=+$", "")
       if not pqv:match("^[%w_%-]+$") or #pqv ~= M.PQV_LEN then
-        return err("Некорректный параметр pqv: нужен ключ ML-DSA-65 (1952 байта в base64url)")
+        return err(L("Некорректный параметр pqv: нужен ключ ML-DSA-65 (1952 байта в base64url)", "Invalid pqv parameter: an ML-DSA-65 key is required (1952 bytes in base64url)"))
       end
     else
       pqv = nil
@@ -301,7 +302,7 @@ function M.parse(link)
   elseif security == "tls" then
     local sni = p.sni or p.serverName
     if sni == "" then sni = nil end
-    if sni and not valid_hostname(sni) then return err("Некорректный sni: «" .. sni .. "»") end
+    if sni and not valid_hostname(sni) then return err(L("Некорректный sni: «%s»", "Invalid sni: “%s”"):format(sni)) end
     local alpn
     if p.alpn and p.alpn ~= "" then
       alpn = json.array()
@@ -313,15 +314,15 @@ function M.parse(link)
     end
     local ai = p.allowInsecure or p.insecure
     if ai == "1" or (ai and ai:lower() == "true") then
-      warn("Параметр allowInsecure удалён из Xray и не будет применён. Если сервер использует "
-        .. "самоподписанный сертификат, попросите у владельца сервера параметр pcs (отпечаток сертификата)")
+      warn(L("Параметр allowInsecure удалён из Xray и не будет применён. Если сервер использует ", "The allowInsecure parameter has been removed from Xray and will not be applied. If the server uses ")
+        .. L("самоподписанный сертификат, попросите у владельца сервера параметр pcs (отпечаток сертификата)", "a self-signed certificate, ask the server owner for the pcs parameter (certificate fingerprint)"))
     end
     local pcs = p.pcs
     if pcs == "" then pcs = nil end
-    if pcs and not pcs:match("^[%x:,%s]+$") then return err("Некорректный параметр pcs (отпечаток сертификата)") end
+    if pcs and not pcs:match("^[%x:,%s]+$") then return err(L("Некорректный параметр pcs (отпечаток сертификата)", "Invalid pcs parameter (certificate fingerprint)")) end
     local vcn = p.vcn
     if vcn == "" then vcn = nil end
-    if vcn and not valid_hostname(vcn) then return err("Некорректный параметр vcn") end
+    if vcn and not valid_hostname(vcn) then return err(L("Некорректный параметр vcn", "Invalid vcn parameter")) end
     result.tls = {
       serverName = sni,
       fingerprint = fp,
@@ -341,7 +342,7 @@ function M.parse(link)
   local function host_param()
     local h = p.host
     if h == nil or h == "" then return nil end
-    if not valid_hostname(h) then return nil, "Некорректный параметр host: «" .. h .. "»" end
+    if not valid_hostname(h) then return nil, L("Некорректный параметр host: «%s»", "Invalid host parameter: “%s”"):format(h) end
     return h
   end
 
@@ -352,12 +353,12 @@ function M.parse(link)
     if network == "xhttp" then
       local mode = p.mode
       if mode == nil or mode == "" then mode = "auto" end
-      if not XHTTP_MODES[mode] then return err(("Неизвестный режим xhttp mode=%s"):format(mode)) end
+      if not XHTTP_MODES[mode] then return err((L("Неизвестный режим xhttp mode=%s", "Unknown xhttp mode=%s")):format(mode)) end
       settings.mode = mode
       if p.extra and p.extra ~= "" then
         local extra, jerr = json.decode(p.extra)
         if not extra or not json.is_object(extra) then
-          return err("Параметр extra должен быть JSON-объектом" .. (jerr and (": " .. jerr) or ""))
+          return err(L("Параметр extra должен быть JSON-объектом", "The extra parameter must be a JSON object") .. (jerr and (": " .. jerr) or ""))
         end
         settings.extra = extra
       end
@@ -365,7 +366,7 @@ function M.parse(link)
     result[network] = settings
   elseif network == "grpc" then
     local service = p.serviceName or ""
-    if service:find("[%s%c]") then return err("Некорректный serviceName для gRPC") end
+    if service:find("[%s%c]") then return err(L("Некорректный serviceName для gRPC", "Invalid gRPC serviceName")) end
     result.grpc = {
       serviceName = service,
       multiMode = (p.mode == "multi"),
@@ -375,10 +376,10 @@ function M.parse(link)
 
   if security == "none" then
     if encryption == "none" and not M.is_private_address(result.address) then
-      return err("Ссылка без шифрования (security=none) к серверу в интернете: Xray запрещает "
-        .. "такие подключения. Нужна ссылка с security=reality или security=tls.")
+      return err(L("Ссылка без шифрования (security=none) к серверу в интернете: Xray запрещает ", "Unencrypted link (security=none) to a server on the internet: Xray forbids ")
+        .. L("такие подключения. Нужна ссылка с security=reality или security=tls.", "such connections. A link with security=reality or security=tls is required."))
     end
-    warn("Ссылка без шифрования (security=none): трафик до сервера не защищён TLS/REALITY")
+    warn(L("Ссылка без шифрования (security=none): трафик до сервера не защищён TLS/REALITY", "Unencrypted link (security=none): traffic to the server is not protected by TLS/REALITY"))
   end
 
   return result

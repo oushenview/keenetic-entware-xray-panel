@@ -3,11 +3,28 @@
 'use strict';
 
 (function () {
-  // ---------- Тема: применяется сразу, до отрисовки страницы ----------
   const root = document.documentElement;
+
+  // ---------- Язык: ru или en ----------
+  // Главный выбор хранится на роутере (файл lang, его отдаёт /status как lang, меняет
+  // POST /lang). Здесь — копия в localStorage, чтобы страница сразу открывалась на нужном
+  // языке; без неё — ?lang= в адресе (если хранилище недоступно), иначе язык браузера.
+  // Все тексты пишутся парами L('по-русски', 'in English'); при смене языка страница
+  // перезагружается, поэтому таблицы с L() можно строить при загрузке.
+  const LANGS = ['ru', 'en'];
+  let LANG = new URLSearchParams(location.search).get('lang');
+  if (!LANGS.includes(LANG)) {
+    try { LANG = localStorage.getItem('xp-lang'); } catch (e) { /* приватный режим */ }
+  }
+  if (!LANGS.includes(LANG)) LANG = /^ru\b/i.test(navigator.language || '') ? 'ru' : 'en';
+  const L = (ru, en) => (LANG === 'en' ? en : ru);
+  const LOCALE = L('ru-RU', 'en-GB');
+  root.lang = LANG;
+
+  // ---------- Тема: применяется сразу, до отрисовки страницы ----------
   const THEMES = ['auto', 'light', 'dark'];
   const THEME_ICONS = { auto: '◐', light: '☀', dark: '☾' };
-  const THEME_NAMES = { auto: 'авто', light: 'светлая', dark: 'тёмная' };
+  const THEME_NAMES = { auto: L('авто', 'auto'), light: L('светлая', 'light'), dark: L('тёмная', 'dark') };
   let theme = 'auto';
   try { theme = localStorage.getItem('xp-theme') || 'auto'; } catch (e) { /* приватный режим */ }
   if (!THEMES.includes(theme)) theme = 'auto';
@@ -26,60 +43,60 @@
   const MAX_BODY = 60000;
 
   const KIND_TITLES = {
-    apply: 'Применение конфига',
-    'rollback-config': 'Возврат предыдущего конфига',
-    restart: 'Перезапуск Xray',
-    'core-check': 'Проверка обновлений ядра',
-    'core-upgrade': 'Обновление ядра Xray',
-    'core-rollback': 'Возврат к резервному ядру',
-    'core-delete-backup': 'Удаление резервной копии ядра',
-    'core-install': 'Установка ядра Xray',
-    watchdog: 'Сторож: перезапуск Xray',
-    'sub-set': 'Подключение подписки',
-    'sub-update': 'Обновление подписки',
-    'sub-delete': 'Удаление подписки',
-    failover: 'Автопереключение сервера',
+    apply: L('Применение конфига', 'Applying a config'),
+    'rollback-config': L('Возврат предыдущего конфига', 'Restoring the previous config'),
+    restart: L('Перезапуск Xray', 'Restarting Xray'),
+    'core-check': L('Проверка обновлений ядра', 'Checking for core updates'),
+    'core-upgrade': L('Обновление ядра Xray', 'Upgrading the Xray core'),
+    'core-rollback': L('Возврат к резервному ядру', 'Switching to the backup core'),
+    'core-delete-backup': L('Удаление резервной копии ядра', 'Deleting the core backup'),
+    'core-install': L('Установка ядра Xray', 'Installing the Xray core'),
+    watchdog: L('Сторож: перезапуск Xray', 'Watchdog: restarting Xray'),
+    'sub-set': L('Подключение подписки', 'Connecting the subscription'),
+    'sub-update': L('Обновление подписки', 'Updating the subscription'),
+    'sub-delete': L('Удаление подписки', 'Deleting the subscription'),
+    failover: L('Автопереключение сервера', 'Server failover'),
   };
   const STEP_LABELS = {
-    test: 'Проверка конфига (xray run -test)',
-    backup: 'Резервная копия текущего конфига',
-    replace: 'Запись нового конфига',
-    restart: 'Перезапуск Xray',
-    verify: 'Проверка: процесс жив и порт слушается',
-    rollback: 'Автоматический откат',
-    update: 'Обновление списка пакетов',
-    compare: 'Сравнение версий',
-    prepare: 'Подготовка и копия текущего ядра',
-    install: 'Установка пакета xray-core',
-    check: 'Проверка нового ядра',
-    delete: 'Удаление файла',
-    init: 'Создание скрипта автозапуска S24xray',
-    download: 'Загрузка подписки',
-    save: 'Сохранение списка серверов',
-    select: 'Выбор сервера из подписки',
-    switch: 'Переключение сервера',
-    probe: 'Проверка: открываются ли сайты',
+    test: L('Проверка конфига (xray run -test)', 'Config check (xray run -test)'),
+    backup: L('Резервная копия текущего конфига', 'Backup of the current config'),
+    replace: L('Запись нового конфига', 'Writing the new config'),
+    restart: L('Перезапуск Xray', 'Restarting Xray'),
+    verify: L('Проверка: процесс жив и порт слушается', 'Check: the process is alive and the port is listening'),
+    rollback: L('Автоматический откат', 'Automatic rollback'),
+    update: L('Обновление списка пакетов', 'Updating the package list'),
+    compare: L('Сравнение версий', 'Comparing versions'),
+    prepare: L('Подготовка и копия текущего ядра', 'Preparation and a copy of the current core'),
+    install: L('Установка пакета xray-core', 'Installing the xray-core package'),
+    check: L('Проверка нового ядра', 'Checking the new core'),
+    delete: L('Удаление файла', 'Deleting the file'),
+    init: L('Создание скрипта автозапуска S24xray', 'Creating the S24xray startup script'),
+    download: L('Загрузка подписки', 'Downloading the subscription'),
+    save: L('Сохранение списка серверов', 'Saving the server list'),
+    select: L('Выбор сервера из подписки', 'Choosing a server from the subscription'),
+    switch: L('Переключение сервера', 'Switching the server'),
+    probe: L('Проверка: открываются ли сайты', 'Check: do sites open'),
   };
   const FINAL_TITLES = {
-    ok: 'Готово',
-    rolled_back: 'Изменения отменены автоматически',
-    failed: 'Не получилось',
-    critical: 'Нужна ручная проверка',
-    interrupted: 'Операция прервана',
+    ok: L('Готово', 'Done'),
+    rolled_back: L('Изменения отменены автоматически', 'Changes were rolled back automatically'),
+    failed: L('Не получилось', 'Failed'),
+    critical: L('Нужна ручная проверка', 'A manual check is needed'),
+    interrupted: L('Операция прервана', 'The operation was interrupted'),
   };
   const FINAL_CLASS = { ok: 'ok', rolled_back: 'warn', failed: 'bad', critical: 'bad', interrupted: 'warn' };
 
   function stepLabel(kind, step) {
-    if (step === 'swap') return kind === 'core-rollback' ? 'Замена ядра на резервное' : 'Замена конфига на предыдущий';
-    if (step === 'check' && kind === 'core-rollback') return 'Проверка резервного ядра';
-    if (step === 'test' && kind === 'rollback-config') return 'Проверка предыдущего конфига';
-    if (step === 'delete' && kind === 'sub-delete') return 'Удаление подписки';
-    if (step === 'rollback' && kind === 'failover') return 'Возврат прежнего сервера';
+    if (step === 'swap') return kind === 'core-rollback' ? L('Замена ядра на резервное', 'Switching to the backup core') : L('Замена конфига на предыдущий', 'Swapping in the previous config');
+    if (step === 'check' && kind === 'core-rollback') return L('Проверка резервного ядра', 'Checking the backup core');
+    if (step === 'test' && kind === 'rollback-config') return L('Проверка предыдущего конфига', 'Checking the previous config');
+    if (step === 'delete' && kind === 'sub-delete') return L('Удаление подписки', 'Deleting the subscription');
+    if (step === 'rollback' && kind === 'failover') return L('Возврат прежнего сервера', 'Restoring the previous server');
     if (kind === 'core-install') {
-      if (step === 'prepare') return 'Проверка, что уже установлено';
-      if (step === 'check') return 'Проверка ядра (xray version)';
-      if (step === 'test') return 'Проверка текущего конфига';
-      if (step === 'restart') return 'Запуск Xray';
+      if (step === 'prepare') return L('Проверка, что уже установлено', 'Checking what is already installed');
+      if (step === 'check') return L('Проверка ядра (xray version)', 'Checking the core (xray version)');
+      if (step === 'test') return L('Проверка текущего конфига', 'Checking the current config');
+      if (step === 'restart') return L('Запуск Xray', 'Starting Xray');
     }
     return STEP_LABELS[step] || step;
   }
@@ -155,18 +172,18 @@
   }
 
   // ---------- Форматирование ----------
-  const nf1 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
+  const nf1 = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1 });
 
   function fmtKB(kb) {
     if (kb == null) return '';
-    if (kb >= 1048576) return nf1.format(kb / 1048576) + ' ГБ';
-    if (kb >= 1024) return nf1.format(kb / 1024) + ' МБ';
-    return Math.round(kb) + ' КБ';
+    if (kb >= 1048576) return nf1.format(kb / 1048576) + L(' ГБ', ' GB');
+    if (kb >= 1024) return nf1.format(kb / 1024) + L(' МБ', ' MB');
+    return Math.round(kb) + L(' КБ', ' KB');
   }
 
   function fmtBytes(b) {
     if (b == null) return '';
-    return b < 1024 ? b + ' Б' : fmtKB(b / 1024);
+    return b < 1024 ? b + L(' Б', ' B') : fmtKB(b / 1024);
   }
 
   function fmtDuration(sec) {
@@ -175,22 +192,22 @@
     const d = Math.floor(sec / 86400);
     const hh = Math.floor((sec % 86400) / 3600);
     const m = Math.floor((sec % 3600) / 60);
-    if (d) return `${d} д ${hh} ч`;
-    if (hh) return `${hh} ч ${m} мин`;
-    if (m) return `${m} мин ${sec % 60} с`;
-    return `${sec} с`;
+    if (d) return L(`${d} д ${hh} ч`, `${d} d ${hh} h`);
+    if (hh) return L(`${hh} ч ${m} мин`, `${hh} h ${m} min`);
+    if (m) return L(`${m} мин ${sec % 60} с`, `${m} min ${sec % 60} s`);
+    return L(`${sec} с`, `${sec} s`);
   }
 
   function fmtTime(unix) {
     if (!unix) return '';
-    return new Date(unix * 1000).toLocaleString('ru-RU', {
+    return new Date(unix * 1000).toLocaleString(LOCALE, {
       day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
     });
   }
 
   function fmtDate(unix) {
     if (!unix) return '';
-    return new Date(unix * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+    return new Date(unix * 1000).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric' });
   }
 
   function plural(n, one, few, many) {
@@ -202,7 +219,7 @@
   }
 
   function fmtEvery(sec) {
-    return sec % 60 === 0 ? `${sec / 60} мин` : `${sec} с`;
+    return sec % 60 === 0 ? L(`${sec / 60} мин`, `${sec / 60} min`) : L(`${sec} с`, `${sec} s`);
   }
 
   // ---------- API ----------
@@ -222,25 +239,25 @@
       opts.headers['X-Requested-With'] = 'xray-panel';
       opts.body = JSON.stringify(body || {});
       if (opts.body.length > MAX_BODY) {
-        throw new ApiError(413, 'too_big', 'Слишком большой конфиг: панель принимает до 64 КБ.');
+        throw new ApiError(413, 'too_big', L('Слишком большой конфиг: панель принимает до 64 КБ.', 'The config is too large: the panel accepts up to 64 KB.'));
       }
     }
     let res;
     try {
       res = await fetch(API + path, opts);
     } catch (e) {
-      throw new ApiError(0, 'network', 'Нет связи с роутером. Проверьте, что устройство в домашней сети.');
+      throw new ApiError(0, 'network', L('Нет связи с роутером. Проверьте, что устройство в домашней сети.', 'No connection to the router. Check that the device is on the home network.'));
     }
-    if (res.status === 401) throw new ApiError(401, 'auth', 'Нужно войти заново — обновите страницу.');
-    if (res.status === 413) throw new ApiError(413, 'too_big', 'Слишком большой запрос: панель принимает до 64 КБ.');
+    if (res.status === 401) throw new ApiError(401, 'auth', L('Нужно войти заново — обновите страницу.', 'You need to sign in again: reload the page.'));
+    if (res.status === 413) throw new ApiError(413, 'too_big', L('Слишком большой запрос: панель принимает до 64 КБ.', 'The request is too large: the panel accepts up to 64 KB.'));
     let data = null;
     try { data = await res.json(); } catch (e) { /* не JSON */ }
     if (!data || typeof data !== 'object') {
-      throw new ApiError(res.status, 'bad_response', `Неожиданный ответ панели (HTTP ${res.status}).`);
+      throw new ApiError(res.status, 'bad_response', L(`Неожиданный ответ панели (HTTP ${res.status}).`, `Unexpected panel response (HTTP ${res.status}).`));
     }
     if (!data.ok) {
       const e = data.error || {};
-      throw new ApiError(res.status, e.code || 'error', e.message || 'Ошибка', e.details);
+      throw new ApiError(res.status, e.code || 'error', e.message || L('Ошибка', 'Error'), e.details);
     }
     return data.data;
   }
@@ -274,7 +291,7 @@
       clear(box);
       if (extra) box.append(extra);
       box.hidden = !extra;
-      yes.textContent = yesLabel || 'Да';
+      yes.textContent = yesLabel || L('Да', 'Yes');
       yes.className = 'btn ' + (danger ? 'danger' : 'primary');
       const onKey = (ev) => { if (ev.key === 'Escape') done(false); };
       const done = (v) => {
@@ -349,12 +366,14 @@
     S.statusLoading = true;
     try {
       const d = await api('GET', '/status');
+      // Язык сменили на роутере (с другого устройства или установщиком) — перейти на него.
+      if (LANGS.includes(d.lang) && d.lang !== LANG && reloadInLang(d.lang)) return;
       S.status = d;
       S.netWarned = false;
       renderStatus(d);
       if (S.tab === 'status' && $('log-auto').checked) refreshLog();
     } catch (e) {
-      setPill('bad', 'Нет связи');
+      setPill('bad', L('Нет связи', 'No connection'));
       if (!(e.code === 'network' && S.netWarned)) showError(e);
       S.netWarned = e.code === 'network';
     } finally {
@@ -375,35 +394,35 @@
   // для этого объёма памяти, — подсказка.
   function limitsRow(lim, prof) {
     if (!lim) return null;
-    if (!lim.gomemlimit) return ['Лимит памяти', 'не задан в скрипте запуска', 'warn-text'];
+    if (!lim.gomemlimit) return [L('Лимит памяти', 'Memory limit'), L('не задан в скрипте запуска', 'not set in the startup script'), 'warn-text'];
     let text = `${lim.gomemlimit}, GOGC ${lim.gogc || '—'}`;
     if (prof && (prof.gomemlimit !== lim.gomemlimit || (lim.gogc && prof.gogc !== lim.gogc))) {
-      text += ` (для этого роутера советуем ${prof.gomemlimit} и ${prof.gogc})`;
+      text += L(` (для этого роутера советуем ${prof.gomemlimit} и ${prof.gogc})`, ` (for this router we recommend ${prof.gomemlimit} and ${prof.gogc})`);
     }
-    return ['Лимит памяти', text];
+    return [L('Лимит памяти', 'Memory limit'), text];
   }
 
-  const WD_REASONS = { dead: 'процесс завершился', port: 'не слушал порт' };
+  const WD_REASONS = { dead: L('процесс завершился', 'the process exited'), port: L('не слушал порт', 'did not listen on the port') };
 
   function watchdogRow(w) {
     if (!w) return null;
-    if (!w.enabled) return ['Сторож', 'выключен (WATCHDOG_INTERVAL=0)'];
-    if (!w.pidfile) return ['Сторож', 'не следит: скрипт запуска не пишет PID-файл', 'warn-text'];
-    if (w.stale) return ['Сторож', 'не отвечает — перезапустите панель: S85xray-panel restart', 'warn-text'];
-    if (w.gave_up) return ['Сторож', 'перестал перезапускать Xray — см. предупреждение выше', 'bad'];
-    let text = `следит, проверка раз в ${w.interval} с`;
+    if (!w.enabled) return [L('Сторож', 'Watchdog'), L('выключен (WATCHDOG_INTERVAL=0)', 'off (WATCHDOG_INTERVAL=0)')];
+    if (!w.pidfile) return [L('Сторож', 'Watchdog'), L('не следит: скрипт запуска не пишет PID-файл', 'not watching: the startup script does not write a PID file'), 'warn-text'];
+    if (w.stale) return [L('Сторож', 'Watchdog'), L('не отвечает — перезапустите панель: S85xray-panel restart', 'not responding: restart the panel with S85xray-panel restart'), 'warn-text'];
+    if (w.gave_up) return [L('Сторож', 'Watchdog'), L('перестал перезапускать Xray — см. предупреждение выше', 'stopped restarting Xray, see the warning above'), 'bad'];
+    let text = L(`следит, проверка раз в ${w.interval} с`, `watching, checks every ${w.interval} s`);
     if (w.last_restart) {
-      text += `; перезапускал Xray ${fmtTime(w.last_restart)}`
+      text += L(`; перезапускал Xray ${fmtTime(w.last_restart)}`, `; restarted Xray ${fmtTime(w.last_restart)}`)
         + (WD_REASONS[w.last_reason] ? ` (${WD_REASONS[w.last_reason]})` : '');
     }
-    return ['Сторож', text];
+    return [L('Сторож', 'Watchdog'), text];
   }
 
   function renderStatus(d) {
     const x = d.xray || {};
-    if (x.running && x.listen_tcp) setPill('ok', 'Xray работает');
-    else if (x.running) setPill('warn', 'Xray без порта');
-    else setPill('bad', 'Xray остановлен');
+    if (x.running && x.listen_tcp) setPill('ok', L('Xray работает', 'Xray is running'));
+    else if (x.running) setPill('warn', L('Xray без порта', 'Xray without a port'));
+    else setPill('bad', L('Xray остановлен', 'Xray is stopped'));
 
     // Предупреждения
     const w = $('warnings');
@@ -412,17 +431,17 @@
     if (d.config_error) w.append(notice('bad', null, null, h('p', null, d.config_error)));
 
     // Xray
-    if (x.running) setBadge($('x-badge'), x.listen_tcp ? 'ok' : 'warn', x.listen_tcp ? 'работает' : 'порт не слушается');
-    else setBadge($('x-badge'), 'bad', 'остановлен');
-    let version = x.version || (x.binary_exists ? 'не определена' : 'ядро не установлено');
-    if (x.version && !x.finalmask_supported) version += ' (без finalmask)';
+    if (x.running) setBadge($('x-badge'), x.listen_tcp ? 'ok' : 'warn', x.listen_tcp ? L('работает', 'running') : L('порт не слушается', 'port not listening'));
+    else setBadge($('x-badge'), 'bad', L('остановлен', 'stopped'));
+    let version = x.version || (x.binary_exists ? L('не определена', 'unknown') : L('ядро не установлено', 'core not installed'));
+    if (x.version && !x.finalmask_supported) version += L(' (без finalmask)', ' (no finalmask)');
     setKV($('x-kv'), [
-      ['Версия', version],
+      [L('Версия', 'Version'), version],
       x.running && ['PID', String(x.pid)],
-      x.running && ['Работает', fmtDuration(x.uptime_sec)],
-      x.running && x.rss_kb != null && ['Память', fmtKB(x.rss_kb) + (x.hwm_kb ? ` (пик ${fmtKB(x.hwm_kb)})` : '')],
+      x.running && [L('Работает', 'Uptime'), fmtDuration(x.uptime_sec)],
+      x.running && x.rss_kb != null && [L('Память', 'Memory'), fmtKB(x.rss_kb) + (x.hwm_kb ? L(` (пик ${fmtKB(x.hwm_kb)})`, ` (peak ${fmtKB(x.hwm_kb)})`) : '')],
       // Только TCP: UDP-сокет Xray 26+ открывает на время UDP ASSOCIATE.
-      ['SOCKS-порт', x.listen_tcp ? 'слушает' : 'не слушается',
+      [L('SOCKS-порт', 'SOCKS port'), x.listen_tcp ? L('слушает', 'listening') : L('не слушается', 'not listening'),
         x.listen_tcp ? 'ok' : (x.running ? 'warn-text' : 'bad')],
       limitsRow(x.init_limits, d.mem_profile),
       watchdogRow(d.watchdog),
@@ -431,20 +450,20 @@
     // Proxy0
     const p = d.proxy || {};
     if (!p.available) {
-      setBadge($('p-badge'), '', 'нет данных');
-      setKV($('p-kv'), [['Proxy0', p.error || 'нет данных']]);
+      setBadge($('p-badge'), '', L('нет данных', 'no data'));
+      setKV($('p-kv'), [['Proxy0', p.error || L('нет данных', 'no data')]]);
     } else if (!p.found) {
-      setBadge($('p-badge'), 'bad', 'не найден');
-      setKV($('p-kv'), [['Интерфейс', p.error || p.name]]);
+      setBadge($('p-badge'), 'bad', L('не найден', 'not found'));
+      setKV($('p-kv'), [[L('Интерфейс', 'Interface'), p.error || p.name]]);
     } else {
-      setBadge($('p-badge'), p.up ? 'ok' : 'bad', p.up ? 'подключён' : 'отключён');
+      setBadge($('p-badge'), p.up ? 'ok' : 'bad', p.up ? L('подключён', 'connected') : L('отключён', 'disconnected'));
       const state = [p.state, p.link && `link ${p.link}`, p.connected && `connected ${p.connected}`]
         .filter(Boolean).join(', ');
       const rows = [
-        ['Интерфейс', p.name + (p.description ? ` — ${p.description}` : '')],
-        ['Состояние', state],
-        ['Адрес', p.address],
-        ['Подключён', p.uptime != null ? fmtDuration(p.uptime) : ''],
+        [L('Интерфейс', 'Interface'), p.name + (p.description ? ` — ${p.description}` : '')],
+        [L('Состояние', 'State'), state],
+        [L('Адрес', 'Address'), p.address],
+        [L('Подключён', 'Connected for'), p.uptime != null ? fmtDuration(p.uptime) : ''],
       ];
       for (const [k, v] of Object.entries(p.extra || {}).slice(0, 3)) rows.push([k, v]);
       setKV($('p-kv'), rows);
@@ -455,25 +474,25 @@
     if (s) {
       const fm = s.finalmask || {};
       const fmText = fm.enabled
-        ? `включена: ${fm.packets || 'tlshello'}, ${fm.length || '?'}${fm.delay ? `, задержка ${fm.delay}` : ''}`
-        : 'выключена';
+        ? L(`включена: ${fm.packets || 'tlshello'}, ${fm.length || '?'}${fm.delay ? `, задержка ${fm.delay}` : ''}`, `on: ${fm.packets || 'tlshello'}, ${fm.length || '?'}${fm.delay ? `, delay ${fm.delay}` : ''}`)
+        : L('выключена', 'off');
       setKV($('s-kv'), [
-        ['Адрес', `${s.address || '?'}:${s.port || '?'}`],
-        ['Из подписки', s.sub_name],
-        ['Протокол', [s.protocol, s.network, s.security].filter(Boolean).join(' / ')],
+        [L('Адрес', 'Address'), `${s.address || '?'}:${s.port || '?'}`],
+        [L('Из подписки', 'From the subscription'), s.sub_name],
+        [L('Протокол', 'Protocol'), [s.protocol, s.network, s.security].filter(Boolean).join(' / ')],
         ['SNI', s.sni],
-        ['Отпечаток', s.fingerprint],
+        [L('Отпечаток', 'Fingerprint'), s.fingerprint],
         ['Flow', s.flow],
         ['UUID', s.uuid_masked],
-        ['Фрагментация', fmText],
+        [L('Фрагментация', 'Fragmentation'), fmText],
       ]);
     } else {
-      setKV($('s-kv'), [['Конфиг', d.config_error ? 'ошибка — см. сообщение выше' : 'нет данных о сервере']]);
+      setKV($('s-kv'), [[L('Конфиг', 'Config'), d.config_error ? L('ошибка — см. сообщение выше', 'error, see the message above') : L('нет данных о сервере', 'no server data')]]);
     }
     const cb = (d.backups && d.backups.config) || {};
     $('s-backup').textContent = cb.exists
-      ? `Предыдущий конфиг сохранён ${fmtTime(cb.mtime)}${cb.address ? ` (сервер ${cb.address}:${cb.port})` : ''}.`
-      : 'Резервной копии конфига пока нет — она появится после первого применения.';
+      ? L(`Предыдущий конфиг сохранён ${fmtTime(cb.mtime)}${cb.address ? ` (сервер ${cb.address}:${cb.port})` : ''}.`, `The previous config was saved ${fmtTime(cb.mtime)}${cb.address ? ` (server ${cb.address}:${cb.port})` : ''}.`)
+      : L('Резервной копии конфига пока нет — она появится после первого применения.', 'There is no config backup yet: it will appear after the first apply.');
 
     // Роутер
     const mem = $('mem');
@@ -482,19 +501,19 @@
     if (m && m.ram_total_kb) {
       const used = m.ram_total_kb - m.ram_available_kb;
       const ramCls = m.ram_available_kb < 16384 ? 'bad' : (m.ram_available_kb < 24576 ? 'warn' : '');
-      mem.append(meter('Оперативная память', `свободно ${fmtKB(m.ram_available_kb)} из ${fmtKB(m.ram_total_kb)}`,
+      mem.append(meter(L('Оперативная память', 'RAM'), L(`свободно ${fmtKB(m.ram_available_kb)} из ${fmtKB(m.ram_total_kb)}`, `${fmtKB(m.ram_available_kb)} free of ${fmtKB(m.ram_total_kb)}`),
         used / m.ram_total_kb, ramCls));
       if (m.swap_total_kb > 0) {
-        mem.append(meter('Подкачка (swap)', `занято ${fmtKB(m.swap_used_kb)} из ${fmtKB(m.swap_total_kb)}`,
+        mem.append(meter(L('Подкачка (swap)', 'Swap'), L(`занято ${fmtKB(m.swap_used_kb)} из ${fmtKB(m.swap_total_kb)}`, `${fmtKB(m.swap_used_kb)} used of ${fmtKB(m.swap_total_kb)}`),
           m.swap_used_kb / m.swap_total_kb, m.swap_used_kb > 65536 ? 'warn' : ''));
       }
     }
     const prof = d.mem_profile;
     setKV($('r-kv'), [
-      prof && ['Класс памяти', `${prof.class === 512 ? '512 МБ и больше' : prof.class + ' МБ'}`
-        + ` — лимиты для Xray ${prof.gomemlimit} и GOGC ${prof.gogc}${prof.auto ? '' : ' (из panel.conf)'}`],
-      ['Журнал Xray', d.log ? `${fmtBytes(d.log.size)} (обрезается после ${d.log.max_kb} КБ)` : ''],
-      ['Панель', d.panel ? `версия ${d.panel.version}` : ''],
+      prof && [L('Класс памяти', 'Memory class'), L(`${prof.class === 512 ? '512 МБ и больше' : prof.class + ' МБ'}`, `${prof.class === 512 ? '512 MB or more' : prof.class + ' MB'}`)
+        + L(` — лимиты для Xray ${prof.gomemlimit} и GOGC ${prof.gogc}${prof.auto ? '' : ' (из panel.conf)'}`, `: Xray limits ${prof.gomemlimit} and GOGC ${prof.gogc}${prof.auto ? '' : ' (from panel.conf)'}`)],
+      [L('Журнал Xray', 'Xray log'), d.log ? L(`${fmtBytes(d.log.size)} (обрезается после ${d.log.max_kb} КБ)`, `${fmtBytes(d.log.size)} (trimmed after ${d.log.max_kb} KB)`) : ''],
+      [L('Панель', 'Panel'), d.panel ? L(`версия ${d.panel.version}`, `version ${d.panel.version}`) : ''],
     ]);
     $('footer-version').textContent = d.panel ? `keenetic-entware-xray-panel ${d.panel.version}` : '';
 
@@ -530,16 +549,16 @@
       const d = await api('GET', '/logs?lines=150');
       const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
       if (d.lines.length) pre.textContent = d.lines.join('\n');
-      else pre.textContent = d.exists ? 'Журнал пуст.' : `Файла журнала нет: ${d.path}`;
+      else pre.textContent = d.exists ? L('Журнал пуст.', 'The log is empty.') : L(`Файла журнала нет: ${d.path}`, `There is no log file: ${d.path}`);
       if (atBottom) pre.scrollTop = pre.scrollHeight;
     } catch (e) {
-      pre.textContent = 'Не удалось загрузить журнал: ' + e.message;
+      pre.textContent = L('Не удалось загрузить журнал: ', 'Could not load the log: ') + e.message;
     }
   }
 
   // ---------- Отчёт для диагностики ----------
   async function makeReport() {
-    await withBusy($('btn-report'), 'Собираю…', async () => {
+    await withBusy($('btn-report'), L('Собираю…', 'Collecting…'), async () => {
       try {
         const d = await api('GET', '/report');
         S.report = d;
@@ -564,11 +583,11 @@
         ta.setSelectionRange(0, ta.value.length);
         if (!document.execCommand('copy')) throw new Error('copy');
       }
-      toast('Отчёт скопирован', 'ok');
+      toast(L('Отчёт скопирован', 'Report copied'), 'ok');
     } catch (e) {
       ta.focus();
       ta.select();
-      toast('Не удалось скопировать автоматически — текст выделен, скопируйте его вручную', 'warn');
+      toast(L('Не удалось скопировать автоматически — текст выделен, скопируйте его вручную', 'Could not copy automatically: the text is selected, copy it manually'), 'warn');
     }
   }
 
@@ -584,10 +603,10 @@
   }
 
   async function clearLog() {
-    if (!(await confirmBox('Очистить журнал Xray?', 'Текущие записи журнала будут удалены.', 'Очистить'))) return;
+    if (!(await confirmBox(L('Очистить журнал Xray?', 'Clear the Xray log?'), L('Текущие записи журнала будут удалены.', 'The current log entries will be deleted.'), L('Очистить', 'Clear')))) return;
     try {
       await api('POST', '/logs/clear', {});
-      toast('Журнал очищен', 'ok');
+      toast(L('Журнал очищен', 'Log cleared'), 'ok');
       refreshLog();
     } catch (e) {
       showError(e);
@@ -599,20 +618,20 @@
     if (!p) return '—';
     const ip = p.ip_ok ? `IP ${p.ip}` : `IP: ${p.ip_error}`;
     const url = p.url_ok
-      ? `сайт отвечает (код ${p.http_code}${p.time_ms != null ? `, ${p.time_ms} мс` : ''})`
-      : `сайт: ${p.url_error}`;
+      ? L(`сайт отвечает (код ${p.http_code}${p.time_ms != null ? `, ${p.time_ms} мс` : ''})`, `the site responds (code ${p.http_code}${p.time_ms != null ? `, ${p.time_ms} ms` : ''})`)
+      : L(`сайт: ${p.url_error}`, `site: ${p.url_error}`);
     return `${ip}; ${url}`;
   }
 
   async function tunnelCheck() {
     const box = $('tc-result');
-    await withBusy($('btn-tunnel'), 'Проверяю… (до 15 с)', async () => {
+    await withBusy($('btn-tunnel'), L('Проверяю… (до 15 с)', 'Checking… (up to 15 s)'), async () => {
       try {
         const r = await api('POST', '/tunnel-check', {});
         const kind = r.verdict === 'ok' ? 'ok' : (r.verdict === 'partial' ? 'warn' : 'bad');
         const dl = h('dl', { class: 'probe' },
-          h('dt', null, 'Через Proxy0'), h('dd', null, probeText(r.iface)),
-          h('dt', null, 'Через SOCKS'), h('dd', null, probeText(r.socks)));
+          h('dt', null, L('Через Proxy0', 'Through Proxy0')), h('dd', null, probeText(r.iface)),
+          h('dt', null, L('Через SOCKS', 'Through SOCKS')), h('dd', null, probeText(r.socks)));
         clear(box);
         box.append(notice(kind, r.message, null, dl));
         box.hidden = false;
@@ -637,10 +656,10 @@
   function watchJob(id, kind) {
     S.job = { id, kind };
     S.sheetOpen = true;
-    $('sheet-title').textContent = KIND_TITLES[kind] || 'Операция';
+    $('sheet-title').textContent = KIND_TITLES[kind] || L('Операция', 'Operation');
     clear($('sheet-steps'));
     const msg = $('sheet-msg');
-    msg.textContent = 'Запускаю…';
+    msg.textContent = L('Запускаю…', 'Starting…');
     msg.className = 'sheet-msg';
     $('sheet-log').textContent = '';
     $('sheet-logbox').open = false;
@@ -658,7 +677,7 @@
     try {
       j = (await api('GET', '/job')).job;
     } catch (e) {
-      $('sheet-msg').textContent = 'Нет связи с роутером, повторяю… Операция продолжается на роутере.';
+      $('sheet-msg').textContent = L('Нет связи с роутером, повторяю… Операция продолжается на роутере.', 'No connection to the router, retrying… The operation continues on the router.');
       S.jobTimer = setTimeout(pollJob, 2000);
       return;
     }
@@ -674,7 +693,7 @@
 
   function renderJob(j) {
     const kind = j.kind || (S.job && S.job.kind);
-    $('sheet-title').textContent = KIND_TITLES[kind] || 'Операция';
+    $('sheet-title').textContent = KIND_TITLES[kind] || L('Операция', 'Operation');
     const steps = Array.isArray(j.steps) ? j.steps : [];
     const cur = steps.indexOf(j.step);
     const failedIdx = j.failed_step ? steps.indexOf(j.failed_step) : -1;
@@ -696,7 +715,7 @@
       msg.textContent = `${FINAL_TITLES[j.status]}. ${j.message || ''}`;
       msg.className = 'sheet-msg ' + FINAL_CLASS[j.status];
     } else {
-      msg.textContent = j.message || 'Выполняется…';
+      msg.textContent = j.message || L('Выполняется…', 'In progress…');
       msg.className = 'sheet-msg';
     }
     if (Array.isArray(j.log)) {
@@ -743,7 +762,7 @@
 
   // ---------- Действия на вкладке «Статус» ----------
   async function restartXray() {
-    const ok = await confirmBox('Перезапустить Xray?', 'Туннель прервётся на несколько секунд.', 'Перезапустить');
+    const ok = await confirmBox(L('Перезапустить Xray?', 'Restart Xray?'), L('Туннель прервётся на несколько секунд.', 'The tunnel will be interrupted for a few seconds.'), L('Перезапустить', 'Restart'));
     if (ok) startJob('/xray/restart', {}, 'restart');
   }
 
@@ -763,14 +782,14 @@
     const st = S.status;
     const cb = (st && st.backups && st.backups.config) || {};
     $('cfg-backup').textContent = cb.exists
-      ? `Сохранена ${fmtTime(cb.mtime)}${cb.address ? ` — сервер ${cb.address}:${cb.port}` : ''}. Возврат поменяет текущий и предыдущий конфиги местами.`
-      : 'Резервной копии пока нет: она появится после первого применения конфига.';
+      ? L(`Сохранена ${fmtTime(cb.mtime)}${cb.address ? ` — сервер ${cb.address}:${cb.port}` : ''}. Возврат поменяет текущий и предыдущий конфиги местами.`, `Saved ${fmtTime(cb.mtime)}${cb.address ? `, server ${cb.address}:${cb.port}` : ''}. Restoring swaps the current and the previous configs.`)
+      : L('Резервной копии пока нет: она появится после первого применения конфига.', 'There is no backup yet: it will appear after the first config apply.');
   }
 
   async function loadJson(force) {
     const ta = $('json');
     if (force && S.jsonDirty && ta.value.trim()) {
-      const ok = await confirmBox('Загрузить текущий конфиг?', 'Несохранённые правки в поле будут заменены.', 'Загрузить');
+      const ok = await confirmBox(L('Загрузить текущий конфиг?', 'Load the current config?'), L('Несохранённые правки в поле будут заменены.', 'Unsaved edits in the field will be replaced.'), L('Загрузить', 'Load'));
       if (!ok) return;
     }
     try {
@@ -781,7 +800,7 @@
     } catch (e) {
       if (e.code === 'no_config') {
         S.jsonLoaded = true;
-        toast('Файла config.json пока нет — вставьте конфиг сюда или используйте ссылку.');
+        toast(L('Файла config.json пока нет — вставьте конфиг сюда или используйте ссылку.', 'There is no config.json yet: paste a config here or use a link.'));
       } else {
         showError(e);
       }
@@ -818,20 +837,20 @@
   async function parseLink() {
     const link = $('link').value.trim();
     if (!link) {
-      toast('Вставьте ссылку vless://', 'bad');
+      toast(L('Вставьте ссылку vless://', 'Paste a vless:// link'), 'bad');
       return null;
     }
     try {
       const d = await api('POST', '/link/parse', { link });
       const s = d.server;
       setKV($('parsed-kv'), [
-        ['Название', s.remark],
-        ['Адрес', `${s.address}:${s.port}`],
-        ['Транспорт', s.network],
-        ['Защита', s.security],
+        [L('Название', 'Name'), s.remark],
+        [L('Адрес', 'Address'), `${s.address}:${s.port}`],
+        [L('Транспорт', 'Transport'), s.network],
+        [L('Защита', 'Security'), s.security],
         ['SNI', s.sni],
-        ['Отпечаток', s.fingerprint],
-        ['Flow', s.flow || 'нет'],
+        [L('Отпечаток', 'Fingerprint'), s.fingerprint],
+        ['Flow', s.flow || L('нет', 'none')],
         ['UUID', s.uuid_masked],
       ]);
       const pw = $('parsed-warn');
@@ -844,10 +863,10 @@
       clear(rw);
       if (d.replaces_custom && d.replaces_custom.length) {
         rw.append(h('p', null, h('strong', null,
-          'В текущем конфиге есть ручные настройки, которых нет в шаблоне. После применения ссылки они пропадут:')));
+          L('В текущем конфиге есть ручные настройки, которых нет в шаблоне. После применения ссылки они пропадут:', 'The current config has manual settings that are not in the template. They will be lost after applying the link:'))));
         const ul = h('ul');
         for (const x of d.replaces_custom) ul.append(h('li', null, x));
-        rw.append(ul, h('p', null, 'Если они нужны — правьте конфиг на вкладке JSON.'));
+        rw.append(ul, h('p', null, L('Если они нужны — правьте конфиг на вкладке JSON.', 'If you need them, edit the config on the JSON tab.')));
         rw.hidden = false;
       } else {
         rw.hidden = true;
@@ -866,14 +885,14 @@
     if (S.mode === 'link') {
       const link = $('link').value.trim();
       if (!link) {
-        toast('Вставьте ссылку vless://', 'bad');
+        toast(L('Вставьте ссылку vless://', 'Paste a vless:// link'), 'bad');
         return null;
       }
       return { mode: 'link', link, finalmask: finalmaskBody() };
     }
     const text = $('json').value;
     if (!text.trim()) {
-      toast('Поле конфига пустое', 'bad');
+      toast(L('Поле конфига пустое', 'The config field is empty'), 'bad');
       return null;
     }
     return { mode: 'json', text };
@@ -883,11 +902,11 @@
     const body = buildBody();
     if (!body) return;
     const btn = S.mode === 'link' ? $('btn-link-test') : $('btn-json-test');
-    await withBusy(btn, 'Проверяю…', async () => {
+    await withBusy(btn, L('Проверяю…', 'Checking…'), async () => {
       try {
         const d = await api('POST', '/config/test', body);
-        if (d.passed) showCfgResult('ok', 'Xray принял конфиг — можно применять.', d.warnings);
-        else showCfgResult('bad', 'Xray отклонил конфиг. Рабочий конфиг не изменён.', d.warnings, d.output);
+        if (d.passed) showCfgResult('ok', L('Xray принял конфиг — можно применять.', 'Xray accepted the config: you can apply it.'), d.warnings);
+        else showCfgResult('bad', L('Xray отклонил конфиг. Рабочий конфиг не изменён.', 'Xray rejected the config. The working config is unchanged.'), d.warnings, d.output);
       } catch (e) {
         handleActionError(e);
       }
@@ -898,13 +917,13 @@
     const body = buildBody();
     if (!body) return;
     if (S.mode === 'link' && !(await parseLink())) return;
-    const ok = await confirmBox('Применить новый конфиг?',
-      'Xray перезапустится, туннель прервётся на несколько секунд. Если новый конфиг не заработает, панель сама вернёт предыдущий.',
-      'Применить');
+    const ok = await confirmBox(L('Применить новый конфиг?', 'Apply the new config?'),
+      L('Xray перезапустится, туннель прервётся на несколько секунд. Если новый конфиг не заработает, панель сама вернёт предыдущий.', 'Xray will restart and the tunnel will be interrupted for a few seconds. If the new config does not work, the panel will restore the previous one by itself.'),
+      L('Применить', 'Apply'));
     if (!ok) return;
     try {
       const d = await api('POST', '/config/apply', body);
-      if (d.warnings && d.warnings.length) showCfgResult('warn', 'Применяется с предупреждениями:', d.warnings);
+      if (d.warnings && d.warnings.length) showCfgResult('warn', L('Применяется с предупреждениями:', 'Applying with warnings:'), d.warnings);
       else clear($('cfg-result'));
       watchJob(d.job_id, 'apply');
     } catch (e) {
@@ -913,23 +932,23 @@
   }
 
   async function rollbackConfig() {
-    const ok = await confirmBox('Вернуть предыдущий конфиг?',
-      'Текущий и предыдущий конфиги поменяются местами, Xray перезапустится. Если предыдущий не заработает, панель оставит текущий.',
-      'Вернуть');
+    const ok = await confirmBox(L('Вернуть предыдущий конфиг?', 'Restore the previous config?'),
+      L('Текущий и предыдущий конфиги поменяются местами, Xray перезапустится. Если предыдущий не заработает, панель оставит текущий.', 'The current and the previous configs will be swapped and Xray will restart. If the previous one does not work, the panel will keep the current one.'),
+      L('Вернуть', 'Restore'));
     if (ok) startJob('/config/rollback', {}, 'rollback-config');
   }
 
   // ---------- Серверы (подписка) ----------
   const FO_STATES = {
-    ok: 'сервер отвечает',
-    suspect: 'сервер не ответил на проверку — перепроверяю',
-    offline: 'у роутера нет интернета — серверы не переключаются',
-    switching: 'ищет работающий сервер…',
-    gave_up: 'перестало переключать: за час уже было 3 переключения',
-    busy: 'ждёт окончания операции панели',
-    idle: 'ждёт, пока заработает Xray',
-    na: 'переключить нельзя',
-    off: 'выключено',
+    ok: L('сервер отвечает', 'the server responds'),
+    suspect: L('сервер не ответил на проверку — перепроверяю', 'the server did not answer the check, rechecking'),
+    offline: L('у роутера нет интернета — серверы не переключаются', 'the router has no internet, servers are not switched'),
+    switching: L('ищет работающий сервер…', 'looking for a working server…'),
+    gave_up: L('перестало переключать: за час уже было 3 переключения', 'stopped switching: there were already 3 switches within an hour'),
+    busy: L('ждёт окончания операции панели', 'waiting for a panel operation to finish'),
+    idle: L('ждёт, пока заработает Xray', 'waiting for Xray to start working'),
+    na: L('переключить нельзя', 'cannot switch'),
+    off: L('выключено', 'off'),
   };
   const NET_NAMES = { tcp: 'TCP', ws: 'WebSocket', grpc: 'gRPC', xhttp: 'XHTTP', httpupgrade: 'HTTPUpgrade' };
 
@@ -945,9 +964,9 @@
 
   function daysLeft(expire) {
     const left = expire - Date.now() / 1000;
-    if (left <= 0) return ' (закончилась)';
+    if (left <= 0) return L(' (закончилась)', ' (expired)');
     const days = Math.ceil(left / 86400);
-    return ` (осталось ${days} ${plural(days, 'день', 'дня', 'дней')})`;
+    return L(` (осталось ${days} ${plural(days, 'день', 'дня', 'дней')})`, ` (${days} ${days === 1 ? 'day' : 'days'} left)`);
   }
 
   function renderSub(d) {
@@ -958,7 +977,7 @@
       $('sub-main').hidden = true;
       $('sub-add').hidden = false;
       $('btn-sub-cancel').hidden = true;
-      $('sub-add-title').textContent = 'Подписка провайдера';
+      $('sub-add-title').textContent = L('Подписка провайдера', 'Provider subscription');
       if (d.error) alerts.append(notice('bad', null, null, h('p', null, d.error)));
       updateLocks();
       return;
@@ -968,23 +987,23 @@
 
     for (const a of d.alerts || []) alerts.append(notice(a.level, null, null, h('p', null, a.text)));
     if (d.last_error) {
-      alerts.append(notice('bad', 'Не удалось обновить подписку', null,
-        h('p', null, `${fmtTime(d.last_try)}: ${d.last_error}. Показан список с прошлого обновления.`)));
+      alerts.append(notice('bad', L('Не удалось обновить подписку', 'Could not update the subscription'), null,
+        h('p', null, L(`${fmtTime(d.last_try)}: ${d.last_error}. Показан список с прошлого обновления.`, `${fmtTime(d.last_try)}: ${d.last_error}. The list from the previous update is shown.`))));
     }
-    for (const msg of d.info || []) alerts.append(notice('warn', null, null, h('p', null, `Сообщение провайдера: ${msg}`)));
+    for (const msg of d.info || []) alerts.append(notice('warn', null, null, h('p', null, L(`Сообщение провайдера: ${msg}`, `Message from the provider: ${msg}`))));
 
     const expired = (d.alerts || []).some((a) => a.level === 'bad');
-    if (expired) setBadge($('sub-badge'), 'bad', 'не действует');
-    else if (d.last_error) setBadge($('sub-badge'), 'warn', 'ошибка обновления');
-    else setBadge($('sub-badge'), 'ok', 'подключена');
+    if (expired) setBadge($('sub-badge'), 'bad', L('не действует', 'not valid'));
+    else if (d.last_error) setBadge($('sub-badge'), 'warn', L('ошибка обновления', 'update error'));
+    else setBadge($('sub-badge'), 'ok', L('подключена', 'connected'));
     const ui = d.userinfo;
-    const via = d.via === 'tunnel' ? ' (через туннель)' : (d.via === 'direct' ? ' (напрямую)' : '');
+    const via = d.via === 'tunnel' ? L(' (через туннель)', ' (through the tunnel)') : (d.via === 'direct' ? L(' (напрямую)', ' (directly)') : '');
     setKV($('sub-kv'), [
-      ['Название', d.title],
-      ['Сайт', d.url_host],
-      ['Обновлена', d.updated ? fmtTime(d.updated) + via : ''],
-      ['Следующее', d.prefs.auto_update ? fmtTime(d.next_update) : 'автообновление выключено'],
-      ui && (ui.expire ? ['Действует до', fmtDate(ui.expire) + daysLeft(ui.expire)] : ['Срок', 'бессрочно']),
+      [L('Название', 'Name'), d.title],
+      [L('Сайт', 'Site'), d.url_host],
+      [L('Обновлена', 'Updated'), d.updated ? fmtTime(d.updated) + via : ''],
+      [L('Следующее', 'Next'), d.prefs.auto_update ? fmtTime(d.next_update) : L('автообновление выключено', 'auto-update is off')],
+      ui && (ui.expire ? [L('Действует до', 'Valid until'), fmtDate(ui.expire) + daysLeft(ui.expire)] : [L('Срок', 'Term'), L('бессрочно', 'unlimited')]),
     ]);
     const usage = $('sub-usage');
     clear(usage);
@@ -992,10 +1011,10 @@
       const used = (ui.upload || 0) + (ui.download || 0);
       if (ui.total > 0) {
         const frac = used / ui.total;
-        usage.append(meter('Трафик', `${fmtBytes(used)} из ${fmtBytes(ui.total)}`, frac,
+        usage.append(meter(L('Трафик', 'Traffic'), L(`${fmtBytes(used)} из ${fmtBytes(ui.total)}`, `${fmtBytes(used)} of ${fmtBytes(ui.total)}`), frac,
           frac >= 1 ? 'bad' : (frac >= 0.9 ? 'warn' : '')));
       } else {
-        usage.append(meter('Трафик', `${fmtBytes(used)}, без ограничения`, 0, ''));
+        usage.append(meter(L('Трафик', 'Traffic'), L(`${fmtBytes(used)}, без ограничения`, `${fmtBytes(used)}, unlimited`), 0, ''));
       }
     }
     $('sub-announce').textContent = d.announce || '';
@@ -1003,14 +1022,14 @@
     const sup = $('sub-support');
     clear(sup);
     if (d.support_url) {
-      sup.append('Поддержка провайдера: ',
+      sup.append(L('Поддержка провайдера: ', 'Provider support: '),
         h('a', { href: d.support_url, target: '_blank', rel: 'noopener noreferrer' }, d.support_url));
     }
     sup.hidden = !d.support_url;
 
     $('sub-auto-update').checked = !!d.prefs.auto_update;
     $('sub-auto-update-text').textContent =
-      `Обновлять список серверов (раз в ${d.interval_hours || 12} ч — как советует провайдер)`;
+      L(`Обновлять список серверов (раз в ${d.interval_hours || 12} ч — как советует провайдер)`, `Update the server list (every ${d.interval_hours || 12} h, as the provider recommends)`);
     $('sub-auto-switch').checked = !!d.prefs.auto_switch;
     renderFailover(d);
     renderServers(d);
@@ -1021,25 +1040,25 @@
     const fo = d.failover || {};
     const rows = [];
     if (!fo.enabled) {
-      rows.push(['Сейчас', 'проверка выключена в panel.conf (FAILOVER_INTERVAL=0)', 'warn-text']);
+      rows.push([L('Сейчас', 'Now'), L('проверка выключена в panel.conf (FAILOVER_INTERVAL=0)', 'checks are off in panel.conf (FAILOVER_INTERVAL=0)'), 'warn-text']);
     } else if (!d.prefs.auto_switch) {
-      rows.push(['Сейчас', 'выключено']);
+      rows.push([L('Сейчас', 'Now'), L('выключено', 'off')]);
     } else if (!fo.ready) {
-      rows.push(['Сейчас', `не действует: ${fo.reason}`, 'warn-text']);
+      rows.push([L('Сейчас', 'Now'), L(`не действует: ${fo.reason}`, `not active: ${fo.reason}`), 'warn-text']);
     } else {
-      let st = FO_STATES[fo.state] || 'ждёт первой проверки';
-      if (fo.state === 'ok' && fo.checked) st += ` (проверено ${fmtTime(fo.checked)})`;
+      let st = FO_STATES[fo.state] || L('ждёт первой проверки', 'waiting for the first check');
+      if (fo.state === 'ok' && fo.checked) st += L(` (проверено ${fmtTime(fo.checked)})`, ` (checked ${fmtTime(fo.checked)})`);
       const cls = fo.state === 'ok' ? 'ok' : (['gave_up', 'offline', 'na'].includes(fo.state) ? 'warn-text' : null);
-      rows.push(['Сейчас', st, cls]);
+      rows.push([L('Сейчас', 'Now'), st, cls]);
     }
-    if (fo.last_switch) rows.push(['Переключение', `${fmtTime(fo.last_switch)}; за час — ${fo.switches_hour || 0}`]);
+    if (fo.last_switch) rows.push([L('Переключение', 'Last switch'), L(`${fmtTime(fo.last_switch)}; за час — ${fo.switches_hour || 0}`, `${fmtTime(fo.last_switch)}; within an hour: ${fo.switches_hour || 0}`)]);
     setKV($('fo-kv'), rows);
     $('fo-hint').textContent = fo.enabled
-      ? `Раз в ${fmtEvery(fo.interval)} панель проверяет, открываются ли сайты через текущий сервер. `
-        + 'Если две проверки подряд не прошли, а напрямую интернет у роутера есть, панель пробует серверы '
-        + 'по порядку списка и оставляет первый, через который сайты открываются. Не больше 3 переключений в час. '
-        + 'Серверы без отметки «автовыбор» панель сама не выбирает.'
-      : 'Проверка туннеля выключена настройкой FAILOVER_INTERVAL=0 в panel.conf.';
+      ? L(`Раз в ${fmtEvery(fo.interval)} панель проверяет, открываются ли сайты через текущий сервер. `, `Every ${fmtEvery(fo.interval)} the panel checks whether sites open through the current server. `)
+        + L('Если две проверки подряд не прошли, а напрямую интернет у роутера есть, панель пробует серверы ', 'If two checks in a row fail while the router has direct internet access, the panel tries the servers ')
+        + L('по порядку списка и оставляет первый, через который сайты открываются. Не больше 3 переключений в час. ', 'in list order and keeps the first one through which sites open. At most 3 switches per hour. ')
+        + L('Серверы без отметки «автовыбор» панель сама не выбирает.', 'The panel never picks servers without the “auto-pick” mark by itself.')
+      : L('Проверка туннеля выключена настройкой FAILOVER_INTERVAL=0 в panel.conf.', 'Tunnel checks are turned off by FAILOVER_INTERVAL=0 in panel.conf.');
     const ev = $('fo-events');
     clear(ev);
     for (const line of fo.events || []) ev.append(h('li', null, line));
@@ -1054,34 +1073,34 @@
     clear(note);
     if (!d.active && servers.length) {
       note.append(notice('warn', null, null, h('p', null,
-        'Сейчас работает сервер не из этого списка, поэтому автопереключение не действует. '
-        + 'Чтобы оно заработало, подключите сервер из списка.')));
+        L('Сейчас работает сервер не из этого списка, поэтому автопереключение не действует. ', 'The current server is not from this list, so failover is not active. ')
+        + L('Чтобы оно заработало, подключите сервер из списка.', 'To enable it, connect a server from the list.'))));
     } else if (d.active_stale) {
       note.append(notice('warn', null, null, h('p', null,
-        'Провайдер изменил настройки текущего сервера. Сейчас работают прежние; чтобы применить новые, '
-        + 'нажмите «Обновить» у отмеченного сервера.')));
+        L('Провайдер изменил настройки текущего сервера. Сейчас работают прежние; чтобы применить новые, ', 'The provider changed the settings of the current server. The old ones are still in use; to apply the new ones, ')
+        + L('нажмите «Обновить» у отмеченного сервера.', 'press “Update” next to the marked server.'))));
     }
     if (d.custom_parts && d.custom_parts.length) {
       note.append(notice('warn', null, null, h('p', null,
-        `В текущем конфиге есть ручные настройки (${d.custom_parts.join('; ')}). При переключении на сервер `
-        + 'из списка они пропадут, поэтому автопереключение такой конфиг не трогает.')));
+        L(`В текущем конфиге есть ручные настройки (${d.custom_parts.join('; ')}). При переключении на сервер `, `The current config has manual settings (${d.custom_parts.join('; ')}). Switching to a server `)
+        + L('из списка они пропадут, поэтому автопереключение такой конфиг не трогает.', 'from the list would lose them, so failover leaves such a config alone.'))));
     }
-    if (d.skipped) note.append(h('p', { class: 'hint' }, `Пропущены: ${d.skipped}.`));
+    if (d.skipped) note.append(h('p', { class: 'hint' }, L(`Пропущены: ${d.skipped}.`, `Skipped: ${d.skipped}.`)));
     for (const s of servers) {
       const isCur = !!s.active;
       const stale = !isCur && d.active_stale && s.key === d.active;
       const meta = [`${s.address}:${s.port}`, NET_NAMES[s.network] || s.network, s.security,
         s.flow ? 'Vision' : null].filter(Boolean).join(' · ');
       const name = h('div', { class: 'server-name' }, s.name,
-        isCur ? h('span', { class: 'badge ok' }, 'сейчас') : null,
-        stale ? h('span', { class: 'badge warn' }, 'настройки изменились') : null);
+        isCur ? h('span', { class: 'badge ok' }, L('сейчас', 'current')) : null,
+        stale ? h('span', { class: 'badge warn' }, L('настройки изменились', 'settings changed')) : null);
       const cb = h('input', { type: 'checkbox', 'data-key': s.key });
       cb.checked = !s.excluded;
       cb.addEventListener('change', saveExcluded);
       const side = h('div', { class: 'server-side' },
-        h('label', { class: 'check', title: 'Панель может выбрать этот сервер автоматически' }, cb, 'автовыбор'));
+        h('label', { class: 'check', title: L('Панель может выбрать этот сервер автоматически', 'The panel may pick this server automatically') }, cb, L('автовыбор', 'auto-pick')));
       const btn = h('button', { type: 'button', class: 'btn', 'data-busy-lock': true },
-        isCur ? 'Переподключить' : (stale ? 'Обновить' : 'Подключить'));
+        isCur ? L('Переподключить', 'Reconnect') : (stale ? L('Обновить', 'Update') : L('Подключить', 'Connect')));
       btn.addEventListener('click', () => subApply(s));
       side.append(btn);
       list.append(h('li', { class: 'server' + (isCur ? ' active' : '') + (s.excluded ? ' excluded' : '') },
@@ -1093,7 +1112,7 @@
     const input = $('sub-url');
     const url = input.value.trim();
     if (!url) {
-      toast('Вставьте ссылку на подписку', 'bad');
+      toast(L('Вставьте ссылку на подписку', 'Paste the subscription link'), 'bad');
       return;
     }
     try {
@@ -1112,36 +1131,36 @@
     S.subEditing = show;
     $('sub-add').hidden = !show;
     $('btn-sub-cancel').hidden = !show;
-    $('sub-add-title').textContent = 'Новая ссылка на подписку';
+    $('sub-add-title').textContent = L('Новая ссылка на подписку', 'New subscription link');
     $('sub-url').value = '';
     if (show) $('sub-url').focus();
   }
 
   async function subDelete() {
-    const ok = await confirmBox('Удалить подписку?',
-      'Список серверов и настройки автопереключения будут удалены. Текущий сервер продолжит работать.', 'Удалить', true);
+    const ok = await confirmBox(L('Удалить подписку?', 'Delete the subscription?'),
+      L('Список серверов и настройки автопереключения будут удалены. Текущий сервер продолжит работать.', 'The server list and the failover settings will be deleted. The current server will keep working.'), L('Удалить', 'Delete'), true);
     if (ok) startJob('/sub/delete', {}, 'sub-delete');
   }
 
   async function subApply(s) {
     const d = S.sub || {};
-    let text = 'Xray перезапустится, туннель прервётся на несколько секунд. Если сервер не заработает, '
-      + 'панель сама вернёт предыдущий конфиг.';
-    if (d.custom_parts && d.custom_parts.length) text += ' Ручные настройки текущего конфига пропадут.';
+    let text = L('Xray перезапустится, туннель прервётся на несколько секунд. Если сервер не заработает, ', 'Xray will restart and the tunnel will be interrupted for a few seconds. If the server does not work, ')
+      + L('панель сама вернёт предыдущий конфиг.', 'the panel will restore the previous config by itself.');
+    if (d.custom_parts && d.custom_parts.length) text += L(' Ручные настройки текущего конфига пропадут.', ' The manual settings of the current config will be lost.');
     // По умолчанию — как выберет и автопереключение: для XHTTP выключена, для остальных включена.
     const xhttp = s.network === 'xhttp';
     const frag = h('input', { type: 'checkbox' });
     frag.checked = !xhttp;
     const extra = h('div', { class: 'stack' },
-      h('label', { class: 'check' }, frag, 'Фрагментация ClientHello (finalmask)'),
+      h('label', { class: 'check' }, frag, L('Фрагментация ClientHello (finalmask)', 'ClientHello fragmentation (finalmask)')),
       h('p', { class: 'hint' }, xhttp
-        ? 'Для XHTTP фрагментация по умолчанию выключена: этому транспорту она иногда мешает. Если сервер '
-          + 'без неё не заработает, нажмите «Переподключить» и включите её.'
-        : 'Помогает, когда провайдер интернета блокирует соединение по имени сайта. Параметры — как в текущем '
-          + 'конфиге, а если в нём фрагментации нет, — рекомендуемые.'));
+        ? L('Для XHTTP фрагментация по умолчанию выключена: этому транспорту она иногда мешает. Если сервер ', 'For XHTTP, fragmentation is off by default: it sometimes gets in the way of this transport. If the server ')
+          + L('без неё не заработает, нажмите «Переподключить» и включите её.', 'does not work without it, press “Reconnect” and turn it on.')
+        : L('Помогает, когда провайдер интернета блокирует соединение по имени сайта. Параметры — как в текущем ', 'Helps when the internet provider blocks connections by site name. The parameters are taken from the current ')
+          + L('конфиге, а если в нём фрагментации нет, — рекомендуемые.', 'config, or the recommended ones if it has no fragmentation.')));
     const again = !!s.active;
-    if (!(await confirmBox(`${again ? 'Переподключить' : 'Подключить'} «${s.name}»?`, text,
-      again ? 'Переподключить' : 'Подключить', false, extra))) return;
+    if (!(await confirmBox(L(`${again ? 'Переподключить' : 'Подключить'} «${s.name}»?`, `${again ? 'Reconnect' : 'Connect'} “${s.name}”?`), text,
+      again ? L('Переподключить', 'Reconnect') : L('Подключить', 'Connect'), false, extra))) return;
     try {
       const r = await api('POST', '/sub/apply', { key: s.key, fragment: frag.checked });
       S.afterJob = { kind: 'sub-check', name: s.name };
@@ -1156,7 +1175,7 @@
   async function subTunnelCheck(name) {
     const box = $('sub-check');
     clear(box);
-    box.append(notice('', null, null, h('p', null, `Проверяю, открываются ли сайты через «${name}»…`)));
+    box.append(notice('', null, null, h('p', null, L(`Проверяю, открываются ли сайты через «${name}»…`, `Checking whether sites open through “${name}”…`))));
     box.hidden = false;
     try {
       const r = await api('POST', '/tunnel-check', {});
@@ -1172,7 +1191,7 @@
   async function savePref(name, value) {
     try {
       await api('POST', '/sub/prefs', { [name]: value });
-      toast(value ? 'Включено' : 'Выключено', 'ok');
+      toast(value ? L('Включено', 'On') : L('Выключено', 'Off'), 'ok');
     } catch (e) {
       showError(e);
     }
@@ -1186,7 +1205,7 @@
     }
     try {
       await api('POST', '/sub/prefs', { exclude });
-      toast('Сохранено', 'ok');
+      toast(L('Сохранено', 'Saved'), 'ok');
     } catch (e) {
       showError(e);
     }
@@ -1202,47 +1221,47 @@
       const needInit = !d.init_exists;
       $('core-install-card').hidden = !(needBin || needInit);
       if (needBin) {
-        $('core-install-title').textContent = 'Ядро Xray не установлено';
-        $('core-install-text').textContent = 'Панель установит пакет xray-core из Entware'
-          + (needInit ? ' и создаст скрипт автозапуска S24xray с лимитами памяти под объём памяти этого роутера' : '')
-          + '. Нужен интернет на самом роутере. После установки вставьте ссылку vless:// на вкладке «Конфиг».';
-        $('btn-core-install').textContent = 'Установить ядро';
+        $('core-install-title').textContent = L('Ядро Xray не установлено', 'The Xray core is not installed');
+        $('core-install-text').textContent = L('Панель установит пакет xray-core из Entware', 'The panel will install the xray-core package from Entware')
+          + (needInit ? L(' и создаст скрипт автозапуска S24xray с лимитами памяти под объём памяти этого роутера', ' and create the S24xray startup script with memory limits that fit the memory of this router') : '')
+          + L('. Нужен интернет на самом роутере. После установки вставьте ссылку vless:// на вкладке «Конфиг».', '. The router itself needs internet access. After the installation, paste a vless:// link on the “Config” tab.');
+        $('btn-core-install').textContent = L('Установить ядро', 'Install the core');
       } else if (needInit) {
-        $('core-install-title').textContent = 'Нет скрипта автозапуска Xray';
-        $('core-install-text').textContent = `Без ${d.init} Xray не запустится после перезагрузки роутера. `
-          + 'Панель создаст его с лимитами памяти под объём памяти этого роутера.';
-        $('btn-core-install').textContent = 'Создать скрипт автозапуска';
+        $('core-install-title').textContent = L('Нет скрипта автозапуска Xray', 'There is no Xray startup script');
+        $('core-install-text').textContent = L(`Без ${d.init} Xray не запустится после перезагрузки роутера. `, `Without ${d.init}, Xray will not start after a router reboot. `)
+          + L('Панель создаст его с лимитами памяти под объём памяти этого роутера.', 'The panel will create it with memory limits that fit the memory of this router.');
+        $('btn-core-install').textContent = L('Создать скрипт автозапуска', 'Create the startup script');
       }
       $('btn-core-upgrade').hidden = needBin;
       setKV($('core-kv'), [
-        ['Установлено', d.version || (needBin ? 'ядра нет' : 'не определено')],
-        ['По данным opkg', d.opkg_version || 'нет данных'],
-        d.mismatch && ['Внимание', 'версия файла и запись opkg различаются (после отката ядра это нормально)', 'warn-text'],
-        !needBin && ['Фрагментация', d.finalmask_supported ? 'поддерживается' : `нужна версия ${d.finalmask_min} или новее`,
+        [L('Установлено', 'Installed'), d.version || (needBin ? L('ядра нет', 'no core') : L('не определено', 'unknown'))],
+        [L('По данным opkg', 'According to opkg'), d.opkg_version || L('нет данных', 'no data')],
+        d.mismatch && [L('Внимание', 'Warning'), L('версия файла и запись opkg различаются (после отката ядра это нормально)', 'the file version and the opkg record differ (this is normal after a core rollback)'), 'warn-text'],
+        !needBin && [L('Фрагментация', 'Fragmentation'), d.finalmask_supported ? L('поддерживается', 'supported') : L(`нужна версия ${d.finalmask_min} или новее`, `version ${d.finalmask_min} or newer is needed`),
           d.finalmask_supported ? 'ok' : 'warn-text'],
       ]);
       const box = $('core-check');
       const lc = d.last_check;
       clear(box);
       if (lc && lc.missing) {
-        box.append(notice('warn', 'Пакет xray-core не установлен', null, h('p', null, d.binary_exists
-          ? `Проверено ${fmtTime(lc.time)}. Ядро поставлено не из opkg — панель обновляет только пакет xray-core.`
-          : `Проверено ${fmtTime(lc.time)}. В Entware доступна версия ${lc.available || '?'} — установите её кнопкой «Установить ядро».`)));
+        box.append(notice('warn', L('Пакет xray-core не установлен', 'The xray-core package is not installed'), null, h('p', null, d.binary_exists
+          ? L(`Проверено ${fmtTime(lc.time)}. Ядро поставлено не из opkg — панель обновляет только пакет xray-core.`, `Checked ${fmtTime(lc.time)}. The core was not installed with opkg, and the panel upgrades only the xray-core package.`)
+          : L(`Проверено ${fmtTime(lc.time)}. В Entware доступна версия ${lc.available || '?'} — установите её кнопкой «Установить ядро».`, `Checked ${fmtTime(lc.time)}. Entware has version ${lc.available || '?'}: install it with the “Install the core” button.`))));
         box.hidden = false;
       } else if (lc) {
         box.append(lc.upgradable
-          ? notice('warn', `Доступна версия ${lc.available}`, null,
-            h('p', null, `Проверено ${fmtTime(lc.time)}. Установлена ${lc.installed || '?'}.`))
-          : notice('ok', 'Установлена последняя версия', null,
-            h('p', null, `Проверено ${fmtTime(lc.time)}: ${lc.installed || '?'}.`)));
+          ? notice('warn', L(`Доступна версия ${lc.available}`, `Version ${lc.available} is available`), null,
+            h('p', null, L(`Проверено ${fmtTime(lc.time)}. Установлена ${lc.installed || '?'}.`, `Checked ${fmtTime(lc.time)}. Installed: ${lc.installed || '?'}.`)))
+          : notice('ok', L('Установлена последняя версия', 'The latest version is installed'), null,
+            h('p', null, L(`Проверено ${fmtTime(lc.time)}: ${lc.installed || '?'}.`, `Checked ${fmtTime(lc.time)}: ${lc.installed || '?'}.`))));
         box.hidden = false;
       } else {
         box.hidden = true;
       }
       const b = d.backup || {};
       $('core-backup').textContent = b.exists
-        ? `Сохранена версия ${b.version || '?'} (${fmtTime(b.mtime)}). К ней можно вернуться, если новое ядро работает хуже.`
-        : 'Резервной копии ядра нет. Она создаётся автоматически перед обновлением.';
+        ? L(`Сохранена версия ${b.version || '?'} (${fmtTime(b.mtime)}). К ней можно вернуться, если новое ядро работает хуже.`, `Version ${b.version || '?'} is saved (${fmtTime(b.mtime)}). You can switch back to it if the new core works worse.`)
+        : L('Резервной копии ядра нет. Она создаётся автоматически перед обновлением.', 'There is no core backup. It is created automatically before an upgrade.');
       if (S.status && S.status.backups) S.status.backups.core = { exists: !!b.exists, mtime: b.mtime };
       if (S.status) S.status.busy = d.busy;
       updateLocks();
@@ -1253,30 +1272,30 @@
 
   async function coreInstall() {
     const c = S.core || {};
-    const ok = await confirmBox(c.binary_exists ? 'Создать скрипт автозапуска?' : 'Установить ядро Xray?',
+    const ok = await confirmBox(c.binary_exists ? L('Создать скрипт автозапуска?', 'Create the startup script?') : L('Установить ядро Xray?', 'Install the Xray core?'),
       c.binary_exists
-        ? `Панель создаст ${c.init || 'S24xray'} с лимитами памяти и, если конфиг уже есть, запустит Xray.`
-        : 'Панель скачает пакет xray-core (около 11 МБ) из Entware и, если нужно, создаст скрипт автозапуска с лимитами памяти. Если конфиг уже есть, Xray запустится. Ядро, которое не заработает на роутере, панель удалит сама.',
-      c.binary_exists ? 'Создать' : 'Установить');
+        ? L(`Панель создаст ${c.init || 'S24xray'} с лимитами памяти и, если конфиг уже есть, запустит Xray.`, `The panel will create ${c.init || 'S24xray'} with memory limits and, if a config already exists, start Xray.`)
+        : L('Панель скачает пакет xray-core (около 11 МБ) из Entware и, если нужно, создаст скрипт автозапуска с лимитами памяти. Если конфиг уже есть, Xray запустится. Ядро, которое не заработает на роутере, панель удалит сама.', 'The panel will download the xray-core package (about 11 MB) from Entware and, if needed, create a startup script with memory limits. If a config already exists, Xray will start. If the core does not work on the router, the panel will remove it by itself.'),
+      c.binary_exists ? L('Создать', 'Create') : L('Установить', 'Install'));
     if (ok) startJob('/core/install', {}, 'core-install');
   }
 
   async function coreUpgrade() {
-    const ok = await confirmBox('Обновить ядро Xray?',
-      'Панель обновит только пакет xray-core, сохранит копию текущего ядра и перезапустит Xray. Туннель прервётся примерно на полминуты. Если новое ядро не заработает, панель вернёт старое.',
-      'Обновить');
+    const ok = await confirmBox(L('Обновить ядро Xray?', 'Upgrade the Xray core?'),
+      L('Панель обновит только пакет xray-core, сохранит копию текущего ядра и перезапустит Xray. Туннель прервётся примерно на полминуты. Если новое ядро не заработает, панель вернёт старое.', 'The panel will upgrade only the xray-core package, keep a copy of the current core and restart Xray. The tunnel will be interrupted for about half a minute. If the new core does not work, the panel will restore the old one.'),
+      L('Обновить', 'Upgrade'));
     if (ok) startJob('/core/upgrade', {}, 'core-upgrade');
   }
 
   async function coreRollback() {
-    const ok = await confirmBox('Вернуться к резервному ядру?',
-      'Текущее и резервное ядра поменяются местами, Xray перезапустится.', 'Вернуться');
+    const ok = await confirmBox(L('Вернуться к резервному ядру?', 'Switch back to the backup core?'),
+      L('Текущее и резервное ядра поменяются местами, Xray перезапустится.', 'The current and the backup cores will be swapped and Xray will restart.'), L('Вернуться', 'Switch back'));
     if (ok) startJob('/core/rollback', {}, 'core-rollback');
   }
 
   async function coreDeleteBackup() {
-    const ok = await confirmBox('Удалить резервную копию ядра?',
-      'Освободится место на накопителе, но вернуться к этой версии будет нельзя.', 'Удалить', true);
+    const ok = await confirmBox(L('Удалить резервную копию ядра?', 'Delete the core backup?'),
+      L('Освободится место на накопителе, но вернуться к этой версии будет нельзя.', 'This frees space on the storage, but you will not be able to switch back to this version.'), L('Удалить', 'Delete'), true);
     if (ok) startJob('/core/backup/delete', {}, 'core-delete-backup');
   }
 
@@ -1284,8 +1303,8 @@
   function updateThemeButton() {
     const b = $('theme');
     b.textContent = THEME_ICONS[theme];
-    b.title = 'Тема: ' + THEME_NAMES[theme];
-    b.setAttribute('aria-label', `Сменить тему (сейчас: ${THEME_NAMES[theme]})`);
+    b.title = L('Тема: ', 'Theme: ') + THEME_NAMES[theme];
+    b.setAttribute('aria-label', L(`Сменить тему (сейчас: ${THEME_NAMES[theme]})`, `Change the theme (now: ${THEME_NAMES[theme]})`));
   }
 
   function cycleTheme() {
@@ -1295,8 +1314,76 @@
     updateThemeButton();
   }
 
+  // ---------- Язык интерфейса ----------
+  // Запомнить язык и перезагрузить страницу: тексты собираются при загрузке.
+  // false — перезагрузка не нужна или не удалась (тогда остаёмся на текущем языке).
+  function reloadInLang(lang) {
+    if (lang === LANG) return false;
+    let saved = false;
+    try {
+      localStorage.setItem('xp-lang', lang);
+      saved = localStorage.getItem('xp-lang') === lang;
+    } catch (e) { /* приватный режим */ }
+    const url = new URL(location.href);
+    if (saved && !url.searchParams.has('lang')) {
+      location.reload();
+      return true;
+    }
+    if (saved) url.searchParams.delete('lang');
+    else url.searchParams.set('lang', lang);
+    location.replace(url.href);
+    return true;
+  }
+
+  // Кнопка показывает язык, на который переключит, и подсказку на нём же.
+  function updateLangButton() {
+    const b = $('lang');
+    const other = LANG === 'en' ? 'ru' : 'en';
+    b.textContent = other.toUpperCase();
+    b.title = other === 'en' ? 'Switch to English' : 'Переключить на русский'; // i18n-ok: подсказка на языке, на который переключаем
+    b.setAttribute('aria-label', b.title);
+  }
+
+  async function switchLang() {
+    const other = LANG === 'en' ? 'ru' : 'en';
+    const b = $('lang');
+    b.disabled = true;
+    try {
+      await api('POST', '/lang', { lang: other });
+      reloadInLang(other);
+    } catch (e) {
+      showError(e);
+    } finally {
+      b.disabled = false;
+    }
+  }
+
+  // Статичные тексты страницы: у элементов с английским вариантом — атрибуты data-en
+  // (текст; `так` — фрагмент <code>), data-en-title, data-en-placeholder, data-en-aria-label,
+  // data-en-href (английский манифест).
+  // Текст собирается через DOM (текстовые узлы и <code>): HTML из атрибутов не вставляется.
+  function translateStatic() {
+    if (LANG !== 'en') return;
+    for (const el of document.querySelectorAll('[data-en]')) {
+      const parts = el.dataset.en.split('`');
+      clear(el);
+      parts.forEach((part, i) => {
+        if (part) el.append(i % 2 ? h('code', null, part) : part);
+      });
+    }
+    for (const attr of ['title', 'placeholder', 'aria-label', 'href']) {
+      const key = 'data-en-' + attr;
+      for (const el of document.querySelectorAll('[' + key + ']')) {
+        el.setAttribute(attr, el.getAttribute(key));
+      }
+    }
+  }
+
   // ---------- Запуск ----------
   function init() {
+    translateStatic();
+    updateLangButton();
+    $('lang').addEventListener('click', switchLang);
     updateThemeButton();
     $('theme').addEventListener('click', cycleTheme);
     for (const b of document.querySelectorAll('.tabs [data-tab]')) {

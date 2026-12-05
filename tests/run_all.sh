@@ -96,7 +96,18 @@ js_check() {
 }
 
 json_files() {
-    lua5.4 tests/tools/jcheck.lua www/manifest.webmanifest
+    lua5.4 tests/tools/jcheck.lua www/manifest.webmanifest &&
+        lua5.4 tests/tools/jcheck.lua www/manifest.en.webmanifest
+}
+
+# Сообщения для пользователя — на двух языках (L(ru, en), "ru" "en", data-en).
+i18n_lint() {
+    lua5.4 tests/lint_i18n.lua
+}
+
+# Документация: ссылки, якоря, английские копии в docs/en/.
+docs_lint() {
+    lua5.4 tests/lint_docs.lua
 }
 
 unit_tests() {
@@ -117,7 +128,9 @@ step "Синтаксис Lua (luac5.4 -p)" lua_syntax
 step "shellcheck -s sh" shell_lint
 step "Разбор busybox sh и dash" shell_parse
 step "Синтаксис JS" js_check
-step "manifest.webmanifest — корректный JSON" json_files
+step "Манифесты (manifest*.webmanifest) — корректный JSON" json_files
+step "Двуязычные сообщения (ru/en)" i18n_lint
+step "Документация: ссылки и английские копии" docs_lint
 step "Юнит-тесты Lua" unit_tests
 
 if [ "$QUICK" = 0 ]; then

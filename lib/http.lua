@@ -1,6 +1,7 @@
 -- http.lua — CGI: разбор запроса, защита (Host, CSRF, размер тела), ответы.
 
 local json = require("json")
+local L = require("i18n").L
 
 local M = {}
 
@@ -74,14 +75,14 @@ end
 --- CSRF: POST только с X-Requested-With: xray-panel и application/json;
 --- если браузер прислал Origin / Sec-Fetch-Site — они должны быть своими.
 function M.check_csrf(req, allowed)
-  if req.x_requested_with ~= "xray-panel" then return false, "нет заголовка X-Requested-With" end
+  if req.x_requested_with ~= "xray-panel" then return false, L("нет заголовка X-Requested-With", "the X-Requested-With header is missing") end
   local ct = req.content_type:lower()
   if not (ct == "application/json" or ct:match("^application/json%s*;")) then
-    return false, "Content-Type должен быть application/json"
+    return false, L("Content-Type должен быть application/json", "Content-Type must be application/json")
   end
   local sfs = req.sec_fetch_site
   if sfs and sfs ~= "" and sfs ~= "same-origin" and sfs ~= "none" then
-    return false, "запрос с чужого сайта"
+    return false, L("запрос с чужого сайта", "request from another site")
   end
   local origin = req.origin
   if origin and origin ~= "" and origin ~= "null" then
@@ -92,7 +93,7 @@ function M.check_csrf(req, allowed)
         if o == h then ok = true break end
       end
     end
-    if not ok then return false, "запрос с чужого сайта" end
+    if not ok then return false, L("запрос с чужого сайта", "request from another site") end
   end
   return true
 end
@@ -101,18 +102,18 @@ end
 --- Возвращает строку или nil, http-статус, сообщение.
 function M.read_body(req, stdin)
   local n = req.content_length
-  if n == nil or n < 0 then return nil, 400, "Некорректный Content-Length" end
-  if n > M.MAX_BODY then return nil, 413, "Слишком большой запрос (максимум 64 КБ)" end
+  if n == nil or n < 0 then return nil, 400, L("Некорректный Content-Length", "Invalid Content-Length") end
+  if n > M.MAX_BODY then return nil, 413, L("Слишком большой запрос (максимум 64 КБ)", "The request is too large (64 KB at most)") end
   if n == 0 then return "" end
   stdin = stdin or io.stdin
   local body = stdin:read(n) or ""
-  if #body ~= n then return nil, 400, "Тело запроса получено не полностью" end
+  if #body ~= n then return nil, 400, L("Тело запроса получено не полностью", "The request body was not received in full") end
   return body
 end
 
 --- Сформировать CGI-ответ. Возвращает строку.
 function M.response(status, payload, extra_headers)
-  local body = json.encode(payload) or '{"ok":false,"error":{"code":"encode","message":"Ошибка формирования ответа"}}'
+  local body = json.encode(payload) or L('{"ok":false,"error":{"code":"encode","message":"Ошибка формирования ответа"}}', '{"ok":false,"error":{"code":"encode","message":"Response encoding error"}}')
   local lines = {
     ("Status: %d %s"):format(status, M.STATUS_TEXT[status] or "Error"),
     "Content-Type: application/json; charset=utf-8",

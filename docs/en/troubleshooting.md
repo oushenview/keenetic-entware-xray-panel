@@ -1,0 +1,65 @@
+# Troubleshooting
+
+[Русский](../troubleshooting.md) · **English**
+
+The fastest way to get help is the **diagnostic report**: “Status” → “Diagnostic
+report” → “Copy” or “Download the file”. It contains no secrets
+(see [“Diagnostic report”](manual.md#diagnostic-report)).
+
+## Common problems
+
+| What you see | What to do |
+|---|---|
+| The page does not open | see [below](#the-panel-does-not-open) |
+| “Open the panel at its address” | open it at the LAN address from `panel.conf`, or add the name you use to open it to `PANEL_EXTRA_HOSTS` |
+| You forgot the password | `sh /opt/share/xray-panel/scripts/set-password.sh` |
+| The panel is in the wrong language | the `EN` / `RU` button at the top. Without the panel, over SSH: `echo en > /opt/etc/xray-panel/lang` (or `ru`), see [“Language”](settings.md#language) |
+| “Another operation is in progress” | wait for the current operation to finish (it is shown in the operation window) |
+| Sites open, but messenger calls and games do not work through the tunnel | UDP is not turned on for Proxy0: see [“First setup”](setup.md#3-proxy0-in-the-keenetic-web-interface), step 3 |
+| Tunnel check: “…traffic does not pass through Proxy0” | Xray works, but Proxy0 does not: check Proxy0 and the policy in the Keenetic web interface |
+| “The Xray core is not installed” | the “Core” tab → “Install the core” (the router itself needs internet access); if it fails, the reason is in the operation log |
+| Core installation: “Xray is already started by the script …” | another script starts Xray on your router: set it in `XRAY_INIT` in `panel.conf`, and the panel will not create a second script |
+| “Xray keeps crashing” | the watchdog restarted Xray three times within an hour and stopped. The reason is in the Xray log (often a lack of memory or an error in the config). Fix it and click “Restart Xray”: the watchdog starts watching again |
+| Watchdog: “not watching: the startup script does not write a PID file” | your `S24xray` starts Xray without a PID file (`/var/run/opt-xray.pid`), so the watchdog cannot tell a crash from a stop. The script the panel creates does write a PID file |
+| Watchdog: “not responding” | `/opt/etc/init.d/S85xray-panel restart` |
+| Xray does not start after a package upgrade | check `S24xray`: `grep GOMEMLIMIT /opt/etc/init.d/S24xray`; if needed, restore the copy from `/opt/root/S24xray.backup` (see [“Do not upgrade all packages at once”](manual.md#do-not-upgrade-all-packages-at-once)) |
+| A warning about extra `*.json` files | the stock `S24xray` starts Xray with `-confdir`: it reads **all** `*.json` files in `/opt/etc/xray`. Remove the extra files from that directory |
+| “Memory limit: not set in the startup script” | `S24xray` has no `GOMEMLIMIT`, usually because `opkg upgrade` overwrote it. Restore the copy from `/opt/root/S24xray.backup` |
+| Subscription: “The provider returned a web page…”, “…a JSON config” or “…a Clash subscription” | providers serve different content to different apps. Set `SUB_USER_AGENT=v2rayN` in `panel.conf` (or the app the provider recommends) and click “Update the list” |
+| Subscription: “…(403)” or “…(404)” | the link has changed or the subscription has ended: copy the new one from the provider’s account page and click “Change the link” |
+| Subscription: “Could not download the subscription” | the subscription site is reachable neither through the tunnel nor directly. The panel tries again in 15 minutes; the previous server list stays |
+| Subscription: “The subscription has no servers the panel supports” | the panel works only with VLESS servers (REALITY or TLS); ask the provider whether it has such servers |
+| Failover: “the current server is not from the subscription” | the server was set up with a link on the “Config” tab: connect any server from the list on the “Servers” tab |
+| Failover “stopped switching” | there were already 3 switches within an hour, so the servers are most likely not the problem (the subscription has ended, the provider blocks something). Check the subscription; when the tunnel works again, failover resumes by itself |
+| A subscription server connected, but sites do not open | try the other fragmentation setting: click “Reconnect” next to the server and change the checkbox. For XHTTP it is off by default, for the others it is on |
+
+## The panel does not open
+
+1. Check that the device is on the home network and that you open the address the
+   installer showed (usually `http://192.168.1.1:8088/`).
+2. Log in to the router over SSH and check the panel web server:
+   `/opt/etc/init.d/S85xray-panel status`, and `restart` if needed.
+3. Web server errors are in `/tmp/xray-panel-httpd.log`.
+
+## Devices lost internet access
+
+1. “Status” → “Check the tunnel”: the panel tells you where the problem is: in Xray,
+   in the server or in Proxy0.
+2. If Xray does not start, look at the Xray log on the “Status” tab (or the
+   `/tmp/opt-xray.log` file). If the problem appeared after applying a config, use
+   “Restore the previous config”.
+3. To get internet back while you investigate, assign the devices a policy without
+   Proxy0 in the Keenetic web interface, or turn Proxy0 off in “Connection priorities”.
+
+## Logs
+
+| File | What is in it |
+|---|---|
+| `/tmp/opt-xray.log` | the Xray log (shown on the “Status” tab) |
+| `/tmp/xray-panel-job.log` | the log of the last panel operation |
+| `/tmp/xray-panel-watchdog.log` | watchdog events, including failover |
+| `/tmp/xray-panel-httpd.log` | panel web server errors |
+
+All of them are kept in RAM and disappear after a router reboot. Panel logs contain
+no secrets. The [diagnostic report](manual.md#diagnostic-report) collects all logs at
+once, with the server address masked.

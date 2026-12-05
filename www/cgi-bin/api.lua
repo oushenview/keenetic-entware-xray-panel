@@ -13,7 +13,7 @@ if not ok then
   io.write("Status: 500 Internal Server Error\r\n",
     "Content-Type: application/json; charset=utf-8\r\n",
     "Cache-Control: no-store\r\n\r\n",
-    '{"ok":false,"error":{"code":"bootstrap","message":"Панель установлена не полностью: не найдены модули lib/"}}')
+    '{"ok":false,"error":{"code":"bootstrap","message":"Панель установлена не полностью: не найдены модули lib/ (the panel is not fully installed: lib/ modules not found)"}}') -- i18n-ok: на двух языках
   return
 end
 

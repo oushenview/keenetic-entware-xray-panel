@@ -2,6 +2,7 @@
 -- Только чтение: панель никогда не меняет настройки KeeneticOS.
 
 local util = require("util")
+local L = require("i18n").L
 
 local M = {}
 
@@ -52,22 +53,22 @@ function M.proxy_status(conf)
   local iface = conf.PROXY_IFACE or "Proxy0"
   local res = { available = false, found = false, name = iface }
   if not iface:match("^[%w_%-]+$") then
-    res.error = "Некорректное имя интерфейса в panel.conf"
+    res.error = L("Некорректное имя интерфейса в panel.conf", "Invalid interface name in panel.conf")
     return res
   end
   if not util.exists(conf.NDMC_BIN) then
-    res.error = "ndmc не найден — это не Keenetic или путь в panel.conf неверный"
+    res.error = L("ndmc не найден — это не Keenetic или путь в panel.conf неверный", "ndmc not found: this is not a Keenetic, or the path in panel.conf is wrong")
     return res
   end
   res.available = true
   local out = util.capture({ conf.NDMC_BIN, "-c", "show interface " .. iface }, { stderr = true })
   if out == "" or looks_like_error(out) then
-    res.error = "Интерфейс " .. iface .. " не найден в KeeneticOS"
+    res.error = L("Интерфейс ", "Interface ") .. iface .. L(" не найден в KeeneticOS", " not found in KeeneticOS")
     return res
   end
   local kv, names = M.parse(out)
   if next(kv) == nil then
-    res.error = "Не удалось разобрать ответ ndmc"
+    res.error = L("Не удалось разобрать ответ ndmc", "Could not parse the ndmc output")
     return res
   end
   res.found = true

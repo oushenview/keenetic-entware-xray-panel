@@ -31,18 +31,24 @@ T.test("все ключи имеют значения по умолчанию", 
   T.eq(n, #conf.KEYS, "лишние ключи в DEFAULTS")
 end)
 
-T.test("panel.conf.example совпадает с lib/conf.lua", function()
-  local text = assert(T.read(T.root .. "/etc/panel.conf.example"))
-  local seen = {}
-  for line in text:gmatch("[^\n]+") do
-    local k, v = line:match("^#?%s*([A-Z][A-Z0-9_]*)=(.*)$")
-    if k then
-      T.ok(conf.DEFAULTS[k] ~= nil, "неизвестный ключ в примере: " .. k)
-      T.eq(v, conf.DEFAULTS[k], "значение " .. k .. " в panel.conf.example")
-      seen[k] = true
+T.test("panel.conf.example и panel.conf.example.en совпадают с lib/conf.lua и между собой", function()
+  local order = {}
+  for _, name in ipairs({ "panel.conf.example", "panel.conf.example.en" }) do
+    local text = assert(T.read(T.root .. "/etc/" .. name))
+    local seen, keys = {}, {}
+    for line in text:gmatch("[^\n]+") do
+      local k, v = line:match("^#?%s*([A-Z][A-Z0-9_]*)=(.*)$")
+      if k then
+        T.ok(conf.DEFAULTS[k] ~= nil, "неизвестный ключ в " .. name .. ": " .. k)
+        T.eq(v, conf.DEFAULTS[k], "значение " .. k .. " в " .. name)
+        seen[k] = true
+        keys[#keys + 1] = k
+      end
     end
+    for _, k in ipairs(conf.KEYS) do T.ok(seen[k], "ключа нет в " .. name .. ": " .. k) end
+    order[#order + 1] = table.concat(keys, " ")
   end
-  for _, k in ipairs(conf.KEYS) do T.ok(seen[k], "ключа нет в panel.conf.example: " .. k) end
+  T.eq(order[2], order[1], "в английском примере те же ключи и в том же порядке")
 end)
 
 T.test("bin/common.sh совпадает с lib/conf.lua", function()

@@ -44,7 +44,7 @@ auth.backend.htdigest.userfile = "@CONF_DIR@/htdigest"
 
 # Значки и манифест открыты без пароля: телефоны запрашивают их без
 # авторизации при добавлении панели на главный экран. Секретов в них нет.
-$HTTP["url"] !~ "^/(manifest\.webmanifest|icon\.svg|icon-(180|192|512)\.png|favicon\.ico)$" {
+$HTTP["url"] !~ "^/(manifest(\.en)?\.webmanifest|icon\.svg|icon-(180|192|512)\.png|favicon\.ico)$" {
     auth.require = ( "/" => (
         "method" => "digest",
         "realm" => "@PANEL_REALM@",

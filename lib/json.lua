@@ -13,6 +13,8 @@
 --     так же, как загрузчик конфигов Xray;
 --   * ошибки возвращаются как nil, "сообщение (строка N, столбец M)".
 
+local L = require("i18n").L
+
 local M = {}
 
 local byte, sub, find, format = string.byte, string.sub, string.find, string.format
@@ -145,7 +147,7 @@ end
 --- Разобрать JSON-строку. opts: { comments = bool, max_depth = int }.
 --- Возвращает значение или nil, сообщение об ошибке.
 function M.decode(s, opts)
-  if type(s) ~= "string" then return nil, "ожидалась строка с JSON" end
+  if type(s) ~= "string" then return nil, L("ожидалась строка с JSON", "a JSON string was expected") end
   opts = opts or {}
   local allow_comments = opts.comments and true or false
   local max_depth = opts.max_depth or 128
@@ -154,7 +156,7 @@ function M.decode(s, opts)
   local valid, bad = utf8.len(s)
   if not valid then
     local line, col = position(s, bad)
-    return nil, format("некорректная кодировка UTF-8 (строка %d, столбец %d)", line, col)
+    return nil, format(L("некорректная кодировка UTF-8 (строка %d, столбец %d)", "invalid UTF-8 encoding (line %d, column %d)"), line, col)
   end
 
   local function fail(i, msg)
@@ -175,7 +177,7 @@ function M.decode(s, opts)
           i = e and e + 1 or len + 1
         elseif c2 == 42 then
           local e = find(s, "*/", i + 2, true)
-          if not e then fail(i, "незакрытый комментарий /*") end
+          if not e then fail(i, L("незакрытый комментарий /*", "unclosed comment /*")) end
           i = e + 2
         else
           return i
@@ -194,7 +196,7 @@ function M.decode(s, opts)
     local j = i + 1
     while true do
       local k = find(s, '["\\\0-\31]', j)
-      if not k then fail(i, "незакрытая строка") end
+      if not k then fail(i, L("незакрытая строка", "unterminated string")) end
       local c = byte(s, k)
       if c == 34 then
         if buf then
@@ -210,32 +212,32 @@ function M.decode(s, opts)
         local e = byte(s, k + 1)
         if e == 117 then -- \uXXXX
           local hex = sub(s, k + 2, k + 5)
-          if not find(hex, "^%x%x%x%x$") then fail(k, "некорректная escape-последовательность \\u") end
+          if not find(hex, "^%x%x%x%x$") then fail(k, L("некорректная escape-последовательность \\u", "invalid \\u escape sequence")) end
           local cp = tonumber(hex, 16)
           local nexti = k + 6
           if cp >= 0xD800 and cp <= 0xDBFF then
-            if sub(s, nexti, nexti + 1) ~= "\\u" then fail(k, "одиночный суррогат UTF-16") end
+            if sub(s, nexti, nexti + 1) ~= "\\u" then fail(k, L("одиночный суррогат UTF-16", "lone UTF-16 surrogate")) end
             local hex2 = sub(s, nexti + 2, nexti + 5)
-            if not find(hex2, "^%x%x%x%x$") then fail(nexti, "некорректная escape-последовательность \\u") end
+            if not find(hex2, "^%x%x%x%x$") then fail(nexti, L("некорректная escape-последовательность \\u", "invalid \\u escape sequence")) end
             local lo = tonumber(hex2, 16)
-            if lo < 0xDC00 or lo > 0xDFFF then fail(nexti, "некорректная суррогатная пара UTF-16") end
+            if lo < 0xDC00 or lo > 0xDFFF then fail(nexti, L("некорректная суррогатная пара UTF-16", "invalid UTF-16 surrogate pair")) end
             cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
             nexti = nexti + 6
           elseif cp >= 0xDC00 and cp <= 0xDFFF then
-            fail(k, "одиночный суррогат UTF-16")
+            fail(k, L("одиночный суррогат UTF-16", "lone UTF-16 surrogate"))
           end
           n = n + 1
           buf[n] = utf8char(cp)
           j = nexti
         else
           local r = e and ESCAPES[e]
-          if not r then fail(k, "недопустимая escape-последовательность") end
+          if not r then fail(k, L("недопустимая escape-последовательность", "invalid escape sequence")) end
           n = n + 1
           buf[n] = r
           j = k + 2
         end
       else
-        fail(k, "управляющий символ внутри строки (используйте \\n, \\t и т.п.)")
+        fail(k, L("управляющий символ внутри строки (используйте \\n, \\t и т.п.)", "control character inside a string (use \\n, \\t and so on)"))
       end
     end
   end
@@ -249,12 +251,12 @@ function M.decode(s, opts)
     elseif c and c >= 49 and c <= 57 then
       p = find(s, "[^0-9]", p) or len + 1
     else
-      fail(i, "некорректное число")
+      fail(i, L("некорректное число", "invalid number"))
     end
     local is_float = false
     if byte(s, p) == 46 then
       local q = find(s, "[^0-9]", p + 1) or len + 1
-      if q == p + 1 then fail(p, "некорректное число: после точки нужны цифры") end
+      if q == p + 1 then fail(p, L("некорректное число: после точки нужны цифры", "invalid number: digits are required after the point")) end
       p = q
       is_float = true
     end
@@ -264,7 +266,7 @@ function M.decode(s, opts)
       c = byte(s, p)
       if c == 43 or c == 45 then p = p + 1 end
       local q = find(s, "[^0-9]", p) or len + 1
-      if q == p then fail(p, "некорректное число: неполная экспонента") end
+      if q == p then fail(p, L("некорректное число: неполная экспонента", "invalid number: incomplete exponent")) end
       p = q
       is_float = true
     end
@@ -281,7 +283,7 @@ function M.decode(s, opts)
   local parse_value
 
   local function parse_array(i, depth)
-    if depth > max_depth then fail(i, "слишком глубокая вложенность") end
+    if depth > max_depth then fail(i, L("слишком глубокая вложенность", "nesting is too deep")) end
     local arr, n = {}, 0
     i = skip(i + 1)
     if byte(s, i) == 93 then return setmetatable(arr, ARRAY_MT), i + 1 end
@@ -297,15 +299,15 @@ function M.decode(s, opts)
       elseif c == 93 then
         return setmetatable(arr, ARRAY_MT), i + 1
       elseif not c then
-        fail(i, "неожиданный конец данных: не закрыт массив")
+        fail(i, L("неожиданный конец данных: не закрыт массив", "unexpected end of data: an array is not closed"))
       else
-        fail(i, "ожидалась ',' или ']'")
+        fail(i, L("ожидалась ',' или ']'", "',' or ']' expected"))
       end
     end
   end
 
   local function parse_object(i, depth)
-    if depth > max_depth then fail(i, "слишком глубокая вложенность") end
+    if depth > max_depth then fail(i, L("слишком глубокая вложенность", "nesting is too deep")) end
     local keys, nk = {}, 0
     local obj = new_object(keys)
     i = skip(i + 1)
@@ -313,13 +315,13 @@ function M.decode(s, opts)
     while true do
       local c = byte(s, i)
       if c ~= 34 then
-        if not c then fail(i, "неожиданный конец данных: не закрыт объект") end
-        fail(i, "ожидался ключ в двойных кавычках")
+        if not c then fail(i, L("неожиданный конец данных: не закрыт объект", "unexpected end of data: an object is not closed")) end
+        fail(i, L("ожидался ключ в двойных кавычках", "a key in double quotes expected"))
       end
       local k
       k, i = parse_string(i)
       i = skip(i)
-      if byte(s, i) ~= 58 then fail(i, "ожидалось ':' после ключа") end
+      if byte(s, i) ~= 58 then fail(i, L("ожидалось ':' после ключа", "':' expected after the key")) end
       local v
       v, i = parse_value(i + 1, depth)
       if obj[k] == nil then
@@ -334,9 +336,9 @@ function M.decode(s, opts)
       elseif c == 125 then
         return obj, i + 1
       elseif not c then
-        fail(i, "неожиданный конец данных: не закрыт объект")
+        fail(i, L("неожиданный конец данных: не закрыт объект", "unexpected end of data: an object is not closed"))
       else
-        fail(i, "ожидалась ',' или '}'")
+        fail(i, L("ожидалась ',' или '}'", "',' or '}' expected"))
       end
     end
   end
@@ -359,9 +361,9 @@ function M.decode(s, opts)
     elseif c == 45 or (c and c >= 48 and c <= 57) then
       return parse_number(i)
     elseif not c then
-      fail(i, "неожиданный конец данных")
+      fail(i, L("неожиданный конец данных", "unexpected end of data"))
     end
-    fail(i, "неожиданный символ")
+    fail(i, L("неожиданный символ", "unexpected character"))
   end
 
   local ok, res = pcall(function()
@@ -370,15 +372,15 @@ function M.decode(s, opts)
     local v
     v, i = parse_value(i, 0)
     i = skip(i)
-    if i <= len then fail(i, "лишние данные после JSON") end
+    if i <= len then fail(i, L("лишние данные после JSON", "extra data after JSON")) end
     return v
   end)
   if ok then return res end
   if type(res) == "table" and res.json_error then
     local line, col = position(s, res.pos)
-    return nil, format("%s (строка %d, столбец %d)", res.msg, line, col)
+    return nil, format(L("%s (строка %d, столбец %d)", "%s (line %d, column %d)"), res.msg, line, col)
   end
-  return nil, "внутренняя ошибка разбора JSON: " .. tostring(res)
+  return nil, L("внутренняя ошибка разбора JSON: ", "internal JSON parser error: ") .. tostring(res)
 end
 
 ---------------------------------------------------------------------------
@@ -396,7 +398,7 @@ end
 
 local function encode_string(str)
   if not utf8.len(str) then
-    error({ json_error = true, msg = "строка содержит некорректный UTF-8" }, 0)
+    error({ json_error = true, msg = L("строка содержит некорректный UTF-8", "the string contains invalid UTF-8") }, 0)
   end
   return '"' .. str:gsub('[%c"\\]', esc_char) .. '"'
 end
@@ -404,7 +406,7 @@ end
 local function encode_number(n)
   if mtype(n) == "integer" then return format("%d", n) end
   if n ~= n or n == math.huge or n == -math.huge then
-    error({ json_error = true, msg = "недопустимое число (NaN или бесконечность)" }, 0)
+    error({ json_error = true, msg = L("недопустимое число (NaN или бесконечность)", "invalid number (NaN or infinity)") }, 0)
   end
   local iv = tointeger(n)
   if iv and n > -2 ^ 53 and n < 2 ^ 53 then return format("%d", iv) end
@@ -443,7 +445,7 @@ function M.encode(value, opts)
     elseif t == "string" then
       put(encode_string(v))
     elseif t == "table" then
-      if seen[v] then error({ json_error = true, msg = "циклическая ссылка в данных" }, 0) end
+      if seen[v] then error({ json_error = true, msg = L("циклическая ссылка в данных", "circular reference in the data") }, 0) end
       seen[v] = true
       if M.is_array(v) then
         local count = #v
@@ -467,7 +469,7 @@ function M.encode(value, opts)
           put("{")
           for i, k in ipairs(keys) do
             if type(k) ~= "string" then
-              error({ json_error = true, msg = "ключ объекта должен быть строкой" }, 0)
+              error({ json_error = true, msg = L("ключ объекта должен быть строкой", "an object key must be a string") }, 0)
             end
             if i > 1 then put(",") end
             newline(level + 1)
@@ -481,7 +483,7 @@ function M.encode(value, opts)
       end
       seen[v] = nil
     else
-      error({ json_error = true, msg = "тип " .. t .. " нельзя записать в JSON" }, 0)
+      error({ json_error = true, msg = L("тип ", "type ") .. t .. L(" нельзя записать в JSON", " cannot be written to JSON") }, 0)
     end
   end
 

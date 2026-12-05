@@ -7,6 +7,8 @@
 -- Тест tests/lua/test_security.lua проверяет, что os.execute/io.popen
 -- не встречаются в других модулях.
 
+local L = require("i18n").L
+
 local M = {}
 
 --- Экранировать строку для POSIX sh (одинарные кавычки).
@@ -128,26 +130,25 @@ function M.tail_lines(path, n, max_bytes)
 end
 
 --- Понятное описание кода ошибки curl.
-M.CURL_ERRORS = {
-  [1] = "сайт перенаправил на адрес без https",
-  [5] = "не удалось найти прокси",
-  [6] = "не удалось определить адрес сайта (DNS)",
-  [7] = "не удалось подключиться",
-  [28] = "превышено время ожидания",
-  [35] = "ошибка TLS-рукопожатия",
-  [45] = "интерфейс туннеля недоступен (Proxy0 выключен?)",
-  [47] = "слишком много перенаправлений",
-  [52] = "сервер не прислал ответ",
-  [56] = "соединение оборвалось",
-  [60] = "сертификат сайта не прошёл проверку",
-  [63] = "ответ слишком большой",
-  [97] = "ошибка SOCKS5 — Xray не отвечает или сервер недоступен",
-  [127] = "curl не установлен (opkg install curl)",
-}
-
 function M.curl_error(rc)
-  if rc == nil then return "проверка не выполнялась" end
-  return M.CURL_ERRORS[rc] or ("ошибка curl, код " .. tostring(rc))
+  if rc == nil then return L("проверка не выполнялась", "not checked") end
+  local known = ({
+    [1] = L("сайт перенаправил на адрес без https", "the site redirected to an address without https"),
+    [5] = L("не удалось найти прокси", "could not resolve the proxy"),
+    [6] = L("не удалось определить адрес сайта (DNS)", "could not resolve the site address (DNS)"),
+    [7] = L("не удалось подключиться", "could not connect"),
+    [28] = L("превышено время ожидания", "timed out"),
+    [35] = L("ошибка TLS-рукопожатия", "TLS handshake error"),
+    [45] = L("интерфейс туннеля недоступен (Proxy0 выключен?)", "the tunnel interface is unavailable (is Proxy0 off?)"),
+    [47] = L("слишком много перенаправлений", "too many redirects"),
+    [52] = L("сервер не прислал ответ", "the server sent no response"),
+    [56] = L("соединение оборвалось", "the connection was dropped"),
+    [60] = L("сертификат сайта не прошёл проверку", "the site certificate failed verification"),
+    [63] = L("ответ слишком большой", "the response is too large"),
+    [97] = L("ошибка SOCKS5 — Xray не отвечает или сервер недоступен", "SOCKS5 error: Xray is not responding or the server is unreachable"),
+    [127] = L("curl не установлен (opkg install curl)", "curl is not installed (opkg install curl)"),
+  })[rc]
+  return known or (L("ошибка curl, код ", "curl error, code ") .. tostring(rc))
 end
 
 --- Обрезать пробелы по краям.

@@ -1,0 +1,110 @@
+# panel.conf — xray-panel settings.
+#
+# Format: KEY=value, one per line. The file is read as data (it is not
+# executed). Commented-out lines show the default values: to change a
+# setting, remove the "#" and edit the value.
+# After changing the address or the port, run install.sh again: it rebuilds
+# the web server config.
+# The panel language is not set here: it is stored in the lang file next to
+# this one (ru or en) and is switched in the panel itself (the RU/EN button).
+
+# --- Web panel ----------------------------------------------------------
+# Router LAN address and panel port (http://192.168.1.1:8088/).
+PANEL_HOST=192.168.1.1
+PANEL_PORT=8088
+# Realm for Digest authentication. After changing it, set the password again.
+# PANEL_REALM=xray-panel
+# Extra host names the panel opens under (space-separated).
+# PANEL_EXTRA_HOSTS=my.keenetic.net
+# Directory with the panel files.
+# SHARE_DIR=/opt/share/xray-panel
+
+# --- Xray ---------------------------------------------------------------
+# XRAY_BIN=/opt/sbin/xray
+# XRAY_CONFIG=/opt/etc/xray/config.json
+# XRAY_INIT=/opt/etc/init.d/S24xray
+# XRAY_PIDFILE=/var/run/opt-xray.pid
+# XRAY_LOG=/tmp/opt-xray.log
+# The Xray log lives in RAM: above XRAY_LOG_MAX_KB it is trimmed to the last
+# XRAY_LOG_KEEP_KB. The background watchdog checks it every LOG_GUARD_INTERVAL
+# seconds (at most once per 10 seconds). LOG_GUARD_INTERVAL=0 means no
+# background process (saves about a megabyte of memory): the log is trimmed
+# only while the panel is open or an operation runs. After a change:
+# /opt/etc/init.d/S85xray-panel restart
+# XRAY_LOG_MAX_KB=512
+# XRAY_LOG_KEEP_KB=64
+# LOG_GUARD_INTERVAL=300
+# Xray watchdog: every WATCHDOG_INTERVAL seconds it checks that Xray is alive
+# and listens on the SOCKS port. If Xray has crashed (rather than been stopped
+# with the stop command), it restarts it, at most 3 times per hour.
+# 0 turns the Xray watchdog off.
+# After a change: /opt/etc/init.d/S85xray-panel restart
+# WATCHDOG_INTERVAL=60
+# Go memory limits for Xray: the panel writes them into a new S24xray startup
+# script (an existing one is not changed) and uses them when checking a config.
+# auto picks them by router memory: 128 MB gets 24MiB and 25, 256 MB gets 64MiB
+# and 50, 512 MB and more gets 128MiB and 100. You can set your own values,
+# for example XRAY_GOMEMLIMIT=48MiB.
+# XRAY_GOMEMLIMIT=auto
+# XRAY_GOGC=auto
+# The Xray SOCKS inbound that Proxy0 connects to.
+# SOCKS_HOST=127.0.0.1
+# SOCKS_PORT=1080
+
+# --- KeeneticOS ---------------------------------------------------------
+# NDMC_BIN=/bin/ndmc
+# PROXY_IFACE=Proxy0
+# PROXY_TUN_DEV=t2s0
+
+# --- Programs -----------------------------------------------------------
+# CURL_BIN=/opt/bin/curl
+# OPKG_BIN=/opt/bin/opkg
+# OPKG_STATUS=/opt/lib/opkg/status
+# OPKG_TMP_DIR=/opt/tmp
+# FLOCK_BIN=/opt/bin/flock
+# SH_BIN=/bin/sh
+# Lua 5.4 for the subscription helper commands (package lua5.4; not
+# /opt/bin/lua, which is Lua 5.1).
+# LUA_BIN=/opt/bin/lua5.4
+
+# --- Tunnel check -------------------------------------------------------
+# CHECK_IP_URL=https://api.ipify.org
+# CHECK_URL=https://www.gstatic.com/generate_204
+# CHECK_TIMEOUT=6
+
+# --- Provider subscription ----------------------------------------------
+# Subscription file: the address (with a token, so it is a secret), the
+# servers and the provider details. Next to it the panel keeps
+# subscription.prefs (auto-update, failover, excluded servers) and
+# subscription.active.
+# SUB_FILE=/opt/etc/xray-panel/subscription.json
+# How the panel introduces itself to the subscription site. If the provider
+# returns a web page or JSON instead of a server list, try another value,
+# for example SUB_USER_AGENT=v2rayN
+# SUB_USER_AGENT=xray-panel
+# Failover: every FAILOVER_INTERVAL seconds (at most once per 30 seconds) the
+# watchdog checks that sites open through Xray (CHECK_URL, CHECK_IP_URL).
+# After two failed checks in a row, and if DIRECT_CHECK_URL or CHECK_URL opens
+# directly (the router has internet), the panel switches to a working
+# subscription server. 0 means no checks and no failover.
+# After a change: /opt/etc/init.d/S85xray-panel restart
+# FAILOVER_INTERVAL=120
+# DIRECT_CHECK_URL=https://ya.ru
+
+# --- Applying configs and upgrading the core ----------------------------
+# How many seconds to wait for Xray to start after applying a config.
+# APPLY_TIMEOUT=10
+# The same after a core upgrade, and how many seconds to watch the new core.
+# UPGRADE_TIMEOUT=15
+# UPGRADE_SOAK=15
+# How many seconds a process must live to count as started.
+# STABLE_SECONDS=2
+# Minimum free space on /opt for a core upgrade, MB.
+# UPGRADE_MIN_FREE_MB=128
+
+# --- Service paths (RAM only!) ------------------------------------------
+# RUN_DIR=/tmp
+# LOCK_FILE=/var/run/xray-panel.lock
+# PROC_DIR=/proc
+# Directory for backup profiles (reserved for the future).
+# PROFILES_DIR=/opt/etc/xray-panel/profiles

@@ -146,17 +146,21 @@ wd_check() {
     fi
     if xp_xray_pid >/dev/null; then
         if xp_listening; then
-            [ "$WD_GAVE_UP" = 1 ] && xp_guard_event "Xray снова работает — сторож продолжает следить"
+            [ "$WD_GAVE_UP" = 1 ] && xp_guard_event "Xray снова работает — сторож продолжает следить" \
+                "Xray is working again, the watchdog keeps watching"
             WD_FAILS=0
             WD_GAVE_UP=0
             wd_save ok
             return 0
         fi
         _wc_reason=port
-        _wc_why="Xray работает, но не слушает $SOCKS_HOST:$SOCKS_PORT"
+        xp_tr "Xray работает, но не слушает $SOCKS_HOST:$SOCKS_PORT" \
+            "Xray is running but does not listen on $SOCKS_HOST:$SOCKS_PORT"
+        _wc_why=$XP_T
     elif [ -f "$XRAY_PIDFILE" ]; then
         _wc_reason=dead
-        _wc_why="процесс Xray завершился"
+        xp_tr "процесс Xray завершился" "the Xray process has exited"
+        _wc_why=$XP_T
     else
         # Остановлен командой stop (она удаляет PID-файл) или не запускался.
         WD_FAILS=0
@@ -174,7 +178,8 @@ wd_check() {
     fi
     if [ "$WD_RECENT" -ge "$WD_MAX_RESTARTS" ]; then
         WD_GAVE_UP=1
-        xp_guard_event "$_wc_why. За последний час сторож уже перезапускал Xray $WD_RECENT раза — больше не перезапускает: причину ищите в журнале Xray"
+        xp_guard_event "$_wc_why. За последний час сторож уже перезапускал Xray $WD_RECENT раза — больше не перезапускает: причину ищите в журнале Xray" \
+            "$_wc_why. The watchdog has already restarted Xray $WD_RECENT times in the last hour and stops restarting it: look for the cause in the Xray log"
         wd_save gave_up
         return 0
     fi
@@ -184,10 +189,11 @@ wd_check() {
         WD_LAST_RESTART=$_wc_now
         WD_LAST_REASON=$_wc_reason
         WD_FAILS=0
-        xp_guard_event "$_wc_why — перезапускаю Xray"
+        xp_guard_event "$_wc_why — перезапускаю Xray" "$_wc_why, restarting Xray"
         wd_save restarted
     else
-        xp_guard_event "$_wc_why, но сейчас идёт другая операция — повторю при следующей проверке"
+        xp_guard_event "$_wc_why, но сейчас идёт другая операция — повторю при следующей проверке" \
+            "$_wc_why, but another operation is in progress; will retry at the next check"
         wd_save busy
     fi
 }
@@ -272,9 +278,10 @@ fo_ready() {
     [ "$FO_READY" = 1 ]
 }
 
-# Событие — только при смене состояния (иначе журнал заполнился бы повторами).
+# Событие — только при смене состояния (иначе журнал заполнился бы повторами):
+# fo_event_once СОСТОЯНИЕ "по-русски" "in English".
 fo_event_once() {
-    [ "$FO_STATE" = "$1" ] || xp_guard_event "автопереключение: $2"
+    [ "$FO_STATE" = "$1" ] || xp_guard_event "автопереключение: $2" "failover: ${3:-$2}"
 }
 
 # Переключения за последний час — в FO_RECENT.
@@ -323,7 +330,8 @@ fo_check() {
     fi
     FO_CHECKED=$_fo_now
     if xp_probe_socks; then
-        [ "$FO_GAVE_UP" = 1 ] && xp_guard_event "автопереключение: туннель снова работает — проверки продолжаются"
+        [ "$FO_GAVE_UP" = 1 ] && xp_guard_event "автопереключение: туннель снова работает — проверки продолжаются" \
+            "failover: the tunnel works again, checks continue"
         FO_FAILS=0
         FO_GAVE_UP=0
         fo_save ok
@@ -335,7 +343,8 @@ fo_check() {
         return 0
     fi
     if ! xp_probe_direct; then
-        fo_event_once offline "сайты не открываются и напрямую — у роутера нет интернета, серверы не переключаю"
+        fo_event_once offline "сайты не открываются и напрямую — у роутера нет интернета, серверы не переключаю" \
+            "sites do not open directly either: the router has no internet, servers are not switched"
         FO_FAILS=0
         fo_save offline
         return 0
@@ -346,7 +355,8 @@ fo_check() {
     fi
     if [ "$FO_RECENT" -ge "$FO_MAX_SWITCHES" ]; then
         FO_GAVE_UP=1
-        xp_guard_event "автопереключение: сервер не отвечает, но за последний час серверы переключались уже $FO_RECENT раза — больше не переключаю, проверьте подписку"
+        xp_guard_event "автопереключение: сервер не отвечает, но за последний час серверы переключались уже $FO_RECENT раза — больше не переключаю, проверьте подписку" \
+            "failover: the server is not responding, but servers have already been switched $FO_RECENT times in the last hour; no more switching, check the subscription"
         fo_save gave_up
         return 0
     fi
@@ -355,7 +365,8 @@ fo_check() {
         FO_SWITCHES="$FO_SWITCHES${FO_SWITCHES:+ }$_fo_now"
         FO_LAST_SWITCH=$_fo_now
         FO_FAILS=0
-        xp_guard_event "автопереключение: сервер не отвечает — ищу работающий в подписке"
+        xp_guard_event "автопереключение: сервер не отвечает — ищу работающий в подписке" \
+            "failover: the server is not responding, looking for a working one in the subscription"
         fo_save switching
     else
         fo_save busy
@@ -407,6 +418,8 @@ _sleep_pid=""
 trap '[ -n "$_sleep_pid" ] && kill "$_sleep_pid" 2>/dev/null; exit 0' HUP INT TERM
 
 while :; do
+    # Язык могли сменить в панели (POST /lang): события — на текущем.
+    xp_load_lang
     xp_log_trim
     [ "$LG_WATCHDOG" = 0 ] || wd_check
     sub_tick

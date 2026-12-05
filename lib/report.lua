@@ -12,24 +12,25 @@ local ndm = require("ndm")
 local xray = require("xray")
 local jobs = require("jobs")
 local sub = require("sub")
+local L = require("i18n").L
 
 local M = {}
 
 local function mb(kb)
   if not kb then return "?" end
-  return ("%d МБ"):format(math.floor(kb / 1024 + 0.5))
+  return (L("%d МБ", "%d MB")):format(math.floor(kb / 1024 + 0.5))
 end
 
 local function duration(sec)
   sec = tonumber(sec)
   if not sec then return "?" end
   local d, h, m = sec // 86400, (sec % 86400) // 3600, (sec % 3600) // 60
-  if d > 0 then return ("%d д %d ч"):format(d, h) end
-  if h > 0 then return ("%d ч %d мин"):format(h, m) end
-  return ("%d мин"):format(m)
+  if d > 0 then return (L("%d д %d ч", "%d d %d h")):format(d, h) end
+  if h > 0 then return (L("%d ч %d мин", "%d h %d min")):format(h, m) end
+  return (L("%d мин", "%d min")):format(m)
 end
 
-local function yesno(v) return v and "да" or "нет" end
+local function yesno(v) return v and L("да", "yes") or L("нет", "no") end
 
 local function when(t)
   t = tonumber(t)
@@ -44,152 +45,158 @@ local function entware_arch(conf)
   return text and text:match("src/gz%s+%S+%s+%S-/([%w%-_.]+)/?%s") or nil
 end
 
-local WD_STATES = {
-  ok = "Xray работает", busy = "идёт операция панели", idle = "нечего сторожить (нет ядра или конфига)",
-  stopped = "Xray остановлен командой stop", suspect = "Xray не отвечает — проверю ещё раз",
-  gave_up = "перестал перезапускать (слишком часто падает)", restarted = "только что перезапустил Xray",
-}
+local function wd_states()
+  return {
+    ok = L("Xray работает", "Xray is running"),
+    busy = L("идёт операция панели", "a panel operation is in progress"),
+    idle = L("нечего сторожить (нет ядра или конфига)", "nothing to watch (no core or config)"),
+    stopped = L("Xray остановлен командой stop", "Xray was stopped with the stop command"),
+    suspect = L("Xray не отвечает — проверю ещё раз", "Xray is not responding, will check again"),
+    gave_up = L("перестал перезапускать (слишком часто падает)", "stopped restarting (crashes too often)"),
+    restarted = L("только что перезапустил Xray", "has just restarted Xray"),
+  }
+end
 
 --- Собрать отчёт. st — данные /status (app.lua), conf — настройки панели.
 function M.build(conf, st, now)
   now = now or os.time()
   local out = {}
-  local function L(s) out[#out + 1] = s or "" end
-  local function section(t) L(); L("== " .. t) end
+  local function put(s) out[#out + 1] = s or "" end
+  local function section(t) put(); put("== " .. t) end
 
-  L(("Отчёт keenetic-entware-xray-panel %s — %s"):format(st.panel and st.panel.version or "?",
+  put((L("Отчёт keenetic-entware-xray-panel %s — %s", "keenetic-entware-xray-panel report %s, %s")):format(st.panel and st.panel.version or "?",
     os.date("%Y-%m-%d %H:%M", now)))
-  L("Секреты (UUID, ключи, shortId, пароли, ссылки) скрыты, адрес сервера замаскирован.")
+  put(L("Секреты (UUID, ключи, shortId, пароли, ссылки) скрыты, адрес сервера замаскирован.", "Secrets (UUIDs, keys, shortId, passwords, links) are hidden, the server address is masked."))
 
-  section("Роутер")
+  section(L("Роутер", "Router"))
   local v = ndm.version(conf)
   if v then
-    L(("Модель: %s, KeeneticOS %s"):format(v.model or v.device or "?", v.title or v.release or "?"))
+    put((L("Модель: %s, KeeneticOS %s", "Model: %s, KeeneticOS %s")):format(v.model or v.device or "?", v.title or v.release or "?"))
   end
   local machine = util.trim(util.capture({ "uname", "-m" }))
   local kernel = util.trim(util.read_file(conf.PROC_DIR .. "/sys/kernel/osrelease", 128) or "")
-  L(("Процессор: %s, ядро Linux %s, Entware: %s"):format(machine ~= "" and machine or "?",
+  put((L("Процессор: %s, ядро Linux %s, Entware: %s", "CPU: %s, Linux kernel %s, Entware: %s")):format(machine ~= "" and machine or "?",
     kernel ~= "" and kernel or "?", entware_arch(conf) or "?"))
   local m = st.memory
   if type(m) == "table" and m.ram_total_kb then
-    L(("Память: всего %s, доступно %s; подкачка: занято %s из %s"):format(mb(m.ram_total_kb),
+    put((L("Память: всего %s, доступно %s; подкачка: занято %s из %s", "Memory: total %s, available %s; swap: %s used of %s")):format(mb(m.ram_total_kb),
       mb(m.ram_available_kb), mb(m.swap_used_kb), mb(m.swap_total_kb)))
   end
   local p = st.mem_profile
   if type(p) == "table" then
-    L(("Лимиты для Xray (класс %d МБ%s): GOMEMLIMIT=%s, GOGC=%s"):format(p.class or 0,
-      p.auto and "" or ", из panel.conf", tostring(p.gomemlimit), tostring(p.gogc)))
+    put((L("Лимиты для Xray (класс %d МБ%s): GOMEMLIMIT=%s, GOGC=%s", "Xray limits (class %d MB%s): GOMEMLIMIT=%s, GOGC=%s")):format(p.class or 0,
+      p.auto and "" or L(", из panel.conf", ", from panel.conf"), tostring(p.gomemlimit), tostring(p.gogc)))
   end
 
   section("Xray")
   local x = st.xray or {}
-  L(("Ядро: %s%s"):format(x.version or (x.binary_exists and "версия не определена" or "не установлено"),
-    (x.version and not x.finalmask_supported) and " (без finalmask)" or ""))
+  put((L("Ядро: %s%s", "Core: %s%s")):format(x.version or (x.binary_exists and L("версия не определена", "version unknown") or L("не установлено", "not installed")),
+    (x.version and not x.finalmask_supported) and L(" (без finalmask)", " (no finalmask)") or ""))
   if x.running then
-    L(("Работает: да, PID %s, %s, память %s (пик %s)"):format(tostring(x.pid), duration(x.uptime_sec),
+    put((L("Работает: да, PID %s, %s, память %s (пик %s)", "Running: yes, PID %s, %s, memory %s (peak %s)")):format(tostring(x.pid), duration(x.uptime_sec),
       mb(x.rss_kb), mb(x.hwm_kb)))
   else
-    L("Работает: нет")
+    put(L("Работает: нет", "Running: no"))
   end
-  L("SOCKS-порт слушается: " .. yesno(x.listen_tcp))
+  put(L("SOCKS-порт слушается: ", "SOCKS port listening: ") .. yesno(x.listen_tcp))
   local lim = x.init_limits
   if type(lim) == "table" then
-    L(("Скрипт запуска %s: есть, создан панелью: %s, GOMEMLIMIT=%s, GOGC=%s"):format(conf.XRAY_INIT,
-      yesno(lim.by_panel), lim.gomemlimit or "не задан", lim.gogc or "не задан"))
+    put((L("Скрипт запуска %s: есть, создан панелью: %s, GOMEMLIMIT=%s, GOGC=%s", "Startup script %s: present, created by the panel: %s, GOMEMLIMIT=%s, GOGC=%s")):format(conf.XRAY_INIT,
+      yesno(lim.by_panel), lim.gomemlimit or L("не задан", "not set"), lim.gogc or L("не задан", "not set")))
   else
-    L(("Скрипт запуска %s: нет"):format(conf.XRAY_INIT))
+    put((L("Скрипт запуска %s: нет", "Startup script %s: missing")):format(conf.XRAY_INIT))
   end
-  L("Пакет xray-core: " .. (xray.opkg_version(conf, "xray-core") or "не установлен"))
+  put(L("Пакет xray-core: ", "xray-core package: ") .. (xray.opkg_version(conf, "xray-core") or L("не установлен", "not installed")))
   local b = st.backups or {}
-  L(("Резервные копии: конфиг — %s, ядро — %s"):format(
-    (b.config and b.config.exists) and when(b.config.mtime) or "нет",
-    (b.core and b.core.exists) and when(b.core.mtime) or "нет"))
+  put((L("Резервные копии: конфиг — %s, ядро — %s", "Backups: config %s, core %s")):format(
+    (b.config and b.config.exists) and when(b.config.mtime) or L("нет", "none"),
+    (b.core and b.core.exists) and when(b.core.mtime) or L("нет", "none")))
   local w = st.watchdog
   if type(w) == "table" then
     if not w.enabled then
-      L("Сторож: выключен")
+      put(L("Сторож: выключен", "Watchdog: off"))
     else
-      L(("Сторож: %s; перезапусков за час: %d; последний: %s%s"):format(
-        w.stale and "не отвечает" or (WD_STATES[w.state] or "нет данных"), w.restarts_hour or 0,
-        when(w.last_restart), w.pidfile == false and "; скрипт запуска не пишет PID-файл" or ""))
+      put((L("Сторож: %s; перезапусков за час: %d; последний: %s%s", "Watchdog: %s; restarts in the last hour: %d; last: %s%s")):format(
+        w.stale and L("не отвечает", "not responding") or (wd_states()[w.state] or L("нет данных", "no data")), w.restarts_hour or 0,
+        when(w.last_restart), w.pidfile == false and L("; скрипт запуска не пишет PID-файл", "; the startup script does not write a PID file") or ""))
     end
   end
 
-  section("Сервер (из config.json)")
+  section(L("Сервер (из config.json)", "Server (from config.json)"))
   local s = st.server
   if type(s) == "table" then
     local fm = s.finalmask or {}
-    L(("Адрес: %s:%s"):format(redact.mask_host(s.address), tostring(s.port or "?")))
-    L(("Протокол: %s / %s / %s, flow: %s"):format(s.protocol or "?", s.network or "?", s.security or "?",
+    put((L("Адрес: %s:%s", "Address: %s:%s")):format(redact.mask_host(s.address), tostring(s.port or "?")))
+    put((L("Протокол: %s / %s / %s, flow: %s", "Protocol: %s / %s / %s, flow: %s")):format(s.protocol or "?", s.network or "?", s.security or "?",
       (s.flow and s.flow ~= "") and s.flow or "—"))
-    L(("SNI: %s, отпечаток: %s"):format(redact.mask_host(s.sni), (s.fingerprint ~= "" and s.fingerprint) or "—"))
-    L(("Фрагментация: %s"):format(fm.enabled and ((fm.packets or "?") .. ", " .. (fm.length or "?")
-      .. (fm.delay and (", задержка " .. fm.delay) or "")) or "выключена"))
+    put((L("SNI: %s, отпечаток: %s", "SNI: %s, fingerprint: %s")):format(redact.mask_host(s.sni), (s.fingerprint ~= "" and s.fingerprint) or "—"))
+    put((L("Фрагментация: %s", "Fragmentation: %s")):format(fm.enabled and ((fm.packets or "?") .. ", " .. (fm.length or "?")
+      .. (fm.delay and (L(", задержка ", ", delay ") .. fm.delay) or "")) or L("выключена", "off")))
   else
-    L(st.config_error or "Конфига нет")
+    put(st.config_error or L("Конфига нет", "No config"))
   end
 
-  section("Подписка")
+  section(L("Подписка", "Subscription"))
   local sd = sub.load(conf)
   if sd then
     local ss = sub.summary(conf, nil, now)
-    L(("Серверов: %d, обновлена: %s%s, автообновление: %s, автопереключение: %s"):format(#sd.servers,
-      when(ss.updated), ss.via == "tunnel" and " (через туннель)" or (ss.via == "direct" and " (напрямую)" or ""),
+    put((L("Серверов: %d, обновлена: %s%s, автообновление: %s, автопереключение: %s", "Servers: %d, updated: %s%s, auto-update: %s, failover: %s")):format(#sd.servers,
+      when(ss.updated), ss.via == "tunnel" and L(" (через туннель)", " (through the tunnel)") or (ss.via == "direct" and L(" (напрямую)", " (directly)") or ""),
       yesno(ss.prefs.auto_update), yesno(ss.prefs.auto_switch)))
-    if ss.last_error then L(("Последняя попытка обновления (%s): %s"):format(when(ss.last_try), ss.last_error)) end
-    if ss.skipped then L("Пропущено при разборе: " .. ss.skipped) end
+    if ss.last_error then put((L("Последняя попытка обновления (%s): %s", "Last update attempt (%s): %s")):format(when(ss.last_try), ss.last_error)) end
+    if ss.skipped then put(L("Пропущено при разборе: ", "Skipped while parsing: ") .. ss.skipped) end
     local fo = ss.failover
     if fo.enabled then
-      L(("Автопереключение: %s; переключений за час: %d; последнее: %s"):format(fo.state or "нет данных",
+      put((L("Автопереключение: %s; переключений за час: %d; последнее: %s", "Failover: %s; switches in the last hour: %d; last: %s")):format(fo.state or L("нет данных", "no data"),
         fo.switches_hour or 0, when(fo.last_switch)))
     else
-      L("Автопереключение: выключено в panel.conf (FAILOVER_INTERVAL=0)")
+      put(L("Автопереключение: выключено в panel.conf (FAILOVER_INTERVAL=0)", "Failover: off in panel.conf (FAILOVER_INTERVAL=0)"))
     end
-    for _, a in ipairs(ss.alerts) do L("- " .. a.text) end
+    for _, a in ipairs(ss.alerts) do put("- " .. a.text) end
   else
-    L("не подключена")
+    put(L("не подключена", "not connected"))
   end
 
   section("Proxy0")
   local px = st.proxy or {}
   if not px.available then
-    L(px.error or "нет данных")
+    put(px.error or L("нет данных", "no data"))
   elseif not px.found then
-    L(px.error or "интерфейс не найден")
+    put(px.error or L("интерфейс не найден", "interface not found"))
   else
-    L(("%s: %s, link %s, connected %s, адрес %s"):format(px.name or "?", px.state or "?",
+    put((L("%s: %s, link %s, connected %s, адрес %s", "%s: %s, link %s, connected %s, address %s")):format(px.name or "?", px.state or "?",
       px.link or "?", px.connected or "?", px.address or "?"))
   end
 
-  section("Предупреждения панели")
+  section(L("Предупреждения панели", "Panel warnings"))
   if st.warnings and #st.warnings > 0 then
-    for _, msg in ipairs(st.warnings) do L("- " .. msg) end
+    for _, msg in ipairs(st.warnings) do put("- " .. msg) end
   else
-    L("нет")
+    put(L("нет", "none"))
   end
-  if st.config_error then L("- " .. st.config_error) end
+  if st.config_error then put("- " .. st.config_error) end
 
-  section("Последняя операция")
+  section(L("Последняя операция", "Last operation"))
   local job = jobs.read(conf, true, 40)
   if job then
-    L(("%s: %s — %s (начата %s)"):format(job.kind or "?", job.status or "?", job.message or "",
+    put((L("%s: %s — %s (начата %s)", "%s: %s, %s (started %s)")):format(job.kind or "?", job.status or "?", job.message or "",
       when(job.started)))
-    for _, l in ipairs(job.log or {}) do L("  " .. l) end
+    for _, l in ipairs(job.log or {}) do put("  " .. l) end
   else
-    L("не было")
+    put(L("не было", "none"))
   end
 
-  section("Журнал сторожа (последние 15 событий)")
+  section(L("Журнал сторожа (последние 15 событий)", "Watchdog log (last 15 events)"))
   local wl = util.tail_lines(conf.RUN_DIR .. "/xray-panel-watchdog.log", 15, 16384)
-  if wl and #wl > 0 then for _, l in ipairs(wl) do L("  " .. l) end else L("пусто") end
+  if wl and #wl > 0 then for _, l in ipairs(wl) do put("  " .. l) end else put(L("пусто", "empty")) end
 
-  section("Журнал Xray (последние 60 строк)")
+  section(L("Журнал Xray (последние 60 строк)", "Xray log (last 60 lines)"))
   local xl = xray.log_tail(conf, 60)
-  if #xl > 0 then for _, l in ipairs(xl) do L("  " .. l) end else L("пусто") end
+  if #xl > 0 then for _, l in ipairs(xl) do put("  " .. l) end else put(L("пусто", "empty")) end
 
-  section("Ошибки веб-сервера панели (последние 20 строк)")
+  section(L("Ошибки веб-сервера панели (последние 20 строк)", "Panel web server errors (last 20 lines)"))
   local hl = util.tail_lines(conf.RUN_DIR .. "/xray-panel-httpd.log", 20, 16384)
-  if hl and #hl > 0 then for _, l in ipairs(hl) do L("  " .. l) end else L("пусто") end
+  if hl and #hl > 0 then for _, l in ipairs(hl) do put("  " .. l) end else put(L("пусто", "empty")) end
 
   local text = table.concat(out, "\n") .. "\n"
   -- Адреса серверов и SNI могли попасть в журналы — замаскировать и там.

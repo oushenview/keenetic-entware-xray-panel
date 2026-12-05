@@ -11,6 +11,11 @@
 # (оперативная память, флешка не изнашивается), PID — в /var/run.
 #
 # Использование: S24xray start|stop|restart|status
+#
+# Created by keenetic-entware-xray-panel (the xray-core package has no startup
+# script of its own). Go memory limits match the router memory. Do not remove
+# the Russian line «Создан панелью…» above: «uninstall.sh --all» uses it to
+# recognize a script it may delete.
 
 export GOMEMLIMIT="@XRAY_GOMEMLIMIT@"
 export GOGC="@XRAY_GOGC@"
@@ -21,6 +26,13 @@ LOG="@XRAY_LOG@"
 PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
+# Язык сообщений (ru или en) — язык панели на момент создания скрипта.
+UI_LANG="@LANG@"
+
+# say "по-русски" "in English"
+say() {
+    if [ "$UI_LANG" = en ] && [ $# -ge 2 ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
+}
 
 # PID нашего Xray: из PID-файла, если процесс жив и запущен из $XRAY.
 xray_pid() {
@@ -34,22 +46,22 @@ xray_pid() {
 
 start() {
     if _pid=$(xray_pid); then
-        echo "Xray уже работает (PID $_pid)"
+        say "Xray уже работает (PID $_pid)" "Xray is already running (PID $_pid)"
         return 0
     fi
     if [ ! -x "$XRAY" ]; then
-        echo "Xray не запущен: нет файла $XRAY (пакет xray-core)" >&2
+        say "Xray не запущен: нет файла $XRAY (пакет xray-core)" "Xray is not started: there is no $XRAY file (package xray-core)" >&2
         return 1
     fi
     "$XRAY" run -confdir "$CONFDIR" </dev/null >>"$LOG" 2>&1 &
     echo "$!" >"$PIDFILE"
     sleep 1
     if _pid=$(xray_pid); then
-        echo "Xray запущен (PID $_pid)"
+        say "Xray запущен (PID $_pid)" "Xray is started (PID $_pid)"
         return 0
     fi
     rm -f "$PIDFILE"
-    echo "Xray не запустился — подробности в $LOG" >&2
+    say "Xray не запустился — подробности в $LOG" "Xray did not start, details in $LOG" >&2
     return 1
 }
 
@@ -62,9 +74,9 @@ stop() {
             _i=$((_i + 1))
         done
         kill -0 "$_pid" 2>/dev/null && kill -9 "$_pid" 2>/dev/null
-        echo "Xray остановлен"
+        say "Xray остановлен" "Xray is stopped"
     else
-        echo "Xray не запущен"
+        say "Xray не запущен" "Xray is not running"
     fi
     rm -f "$PIDFILE"
 }
@@ -78,14 +90,14 @@ case ${1:-} in
         ;;
     status | check)
         if _pid=$(xray_pid); then
-            echo "Xray работает (PID $_pid)"
+            say "Xray работает (PID $_pid)" "Xray is running (PID $_pid)"
         else
-            echo "Xray остановлен"
+            say "Xray остановлен" "Xray is stopped"
             exit 1
         fi
         ;;
     *)
-        echo "Использование: $0 start|stop|restart|status" >&2
+        say "Использование: $0 start|stop|restart|status" "Usage: $0 start|stop|restart|status" >&2
         exit 1
         ;;
 esac

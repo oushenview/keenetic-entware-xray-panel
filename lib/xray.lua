@@ -100,7 +100,7 @@ end
 
 -- Пометка в S24xray, созданном панелью из etc/S24xray.in: такой скрипт
 -- uninstall.sh --all удаляет, а чужой — нет.
-M.INIT_MARKER = "Создан панелью keenetic-entware-xray-panel"
+M.INIT_MARKER = "Создан панелью keenetic-entware-xray-panel" -- i18n-ok: не переводить (по ней узнаётся S24xray панели)
 
 --- Значение переменной из скрипта запуска: GOMEMLIMIT="24MiB" -> "24MiB".
 --- Только безопасные символы — значение показывается в интерфейсе.

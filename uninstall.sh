@@ -18,13 +18,45 @@
 #     если они больше ничему не нужны (с --keep-packages — остаются).
 # Настройки KeeneticOS (Proxy0, политики) панель не меняет — о Proxy0
 # удаление только напомнит.
+#
+# Язык сообщений — как у панели (файл lang рядом с panel.conf) или --lang ru|en.
+# shellcheck disable=SC1111
 
 PATH="${PATH:+$PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Строка в S24xray, созданном панелью из etc/S24xray.in (как xray.INIT_MARKER).
-INIT_MARKER="Создан панелью keenetic-entware-xray-panel"
+INIT_MARKER="Создан панелью keenetic-entware-xray-panel" # i18n-ok: не переводить
+
+UI_LANG=ru
+
+# Сообщение на языке панели: say "по-русски" "in English".
+say() {
+    if [ "$UI_LANG" = en ] && [ $# -ge 2 ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
+}
+
+# То же без перевода строки (для вопросов).
+ask_text() {
+    if [ "$UI_LANG" = en ] && [ $# -ge 2 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+}
 
 usage() {
+    if [ "$UI_LANG" = en ]; then
+        cat <<'EOF'
+Removing keenetic-entware-xray-panel.
+
+Usage: sh uninstall.sh [options]
+
+  --all                also remove Xray: the xray-core package, its config and the
+                       S24xray startup script (if the panel created it)
+  --keep-xray-config   with --all: keep /opt/etc/xray/config.json
+  --keep-packages      with --all: keep the packages installed by the installer
+  --keep-config        keep the panel settings and password
+  --yes                do not ask for confirmation
+  --lang ru|en         message language (by default, the panel language)
+  --root DIR           another root (for tests)
+EOF
+        return 0
+    fi
     cat <<'EOF'
 Удаление keenetic-entware-xray-panel.
 
@@ -36,6 +68,7 @@ usage() {
   --keep-packages      с --all: оставить пакеты, поставленные установщиком
   --keep-config        оставить настройки и пароль панели
   --yes                не спрашивать подтверждения
+  --lang ru|en         язык сообщений (по умолчанию — язык панели)
   --root КАТАЛОГ       другой корень (для тестов)
 EOF
 }
@@ -91,9 +124,9 @@ opkg_remove() {
     for _p in "$@"; do
         pkg_installed "$_p" || continue
         if "$OPKG_BIN" --autoremove remove "$_p" >"$TMP_OUT" 2>&1 && ! pkg_installed "$_p"; then
-            echo "  удалён пакет $_p"
+            say "  удалён пакет $_p" "  removed package $_p"
         else
-            echo "  пакет $_p не удалён:" >&2
+            say "  пакет $_p не удалён:" "  package $_p was not removed:" >&2
             sed 's/^/    /' "$TMP_OUT" | tail -n 5 >&2
             REMOVE_FAILED="$REMOVE_FAILED $_p"
         fi
@@ -102,22 +135,22 @@ opkg_remove() {
 }
 
 remove_xray() {
-    echo "== Удаляю Xray"
+    say "== Удаляю Xray" "== Removing Xray"
     stop_xray
-    echo "  Xray остановлен"
+    say "  Xray остановлен" "  Xray stopped"
 
     if [ -x "$OPKG_BIN" ]; then
         # Мета-пакет xray зависит от xray-core — сначала он.
         opkg_remove xray xray-core
     elif [ -f "$XRAY_BIN" ]; then
-        echo "  нет $OPKG_BIN — пакет xray-core не удалён" >&2
+        say "  нет $OPKG_BIN — пакет xray-core не удалён" "  there is no $OPKG_BIN, so the xray-core package was not removed" >&2
         REMOVE_FAILED="$REMOVE_FAILED xray-core"
     fi
 
     if [ -f "$XRAY_INIT" ]; then
         if grep -qF "$INIT_MARKER" "$XRAY_INIT" 2>/dev/null; then
             rm -f "$XRAY_INIT"
-            echo "  удалён скрипт автозапуска $XRAY_INIT (его создала панель)"
+            say "  удалён скрипт автозапуска $XRAY_INIT (его создала панель)" "  removed the startup script $XRAY_INIT (the panel created it)"
         else
             KEPT_INIT=1
         fi
@@ -129,13 +162,13 @@ remove_xray() {
     _xdir=${XRAY_CONFIG%/*}
     _xbase=${XRAY_CONFIG##*/}
     if [ "$KEEP_XRAY_CONFIG" = 1 ]; then
-        [ -f "$XRAY_CONFIG" ] && echo "  конфиг Xray оставлен: $XRAY_CONFIG"
+        [ -f "$XRAY_CONFIG" ] && say "  конфиг Xray оставлен: $XRAY_CONFIG" "  the Xray config is kept: $XRAY_CONFIG"
     else
         rm -f "$XRAY_CONFIG" "$XRAY_CONFIG.bak" "$_xdir/.$_xbase.new" "$_xdir/.$_xbase.tmp."* \
             "$_xdir/.$_xbase.bak.tmp."*
         if [ -d "$_xdir" ]; then
             if rmdir "$_xdir" 2>/dev/null; then
-                echo "  удалён каталог $_xdir"
+                say "  удалён каталог $_xdir" "  removed directory $_xdir"
             else
                 KEPT_XDIR=1
             fi
@@ -153,6 +186,20 @@ main() {
     # --for-reinstall: вызов из install.sh --clean — без подсказок про пакеты
     # и Proxy0 (всё сейчас поставится заново).
     FOR_REINSTALL=0
+    LANG_ARG=""
+    _prev=""
+    for _a in "$@"; do
+        [ "$_prev" = --lang ] && LANG_ARG=$_a
+        [ "$_prev" = --root ] && ROOT=${_a%/}
+        _prev=$_a
+    done
+    [ "$LANG_ARG" = en ] && UI_LANG=en
+    # Без --lang — язык панели: справка и ошибки в параметрах тоже на нём.
+    if [ -z "$LANG_ARG" ] && [ -r "$ROOT/opt/etc/xray-panel/lang" ]; then
+        _l=""
+        read -r _l <"$ROOT/opt/etc/xray-panel/lang" || :
+        case $_l in en | en"$(printf '\r')") UI_LANG=en ;; esac
+    fi
     while [ $# -gt 0 ]; do
         case $1 in
             --yes | -y) ASSUME_YES=1 ;;
@@ -161,8 +208,18 @@ main() {
             --keep-xray-config) KEEP_XRAY_CONFIG=1 ;;
             --keep-packages) KEEP_PACKAGES=1 ;;
             --for-reinstall) FOR_REINSTALL=1 ;;
+            --lang)
+                case ${2:-} in
+                    ru | en) LANG_ARG=$2 ;;
+                    *)
+                        say "--lang: укажите ru или en" "--lang: use ru or en" >&2
+                        return 1
+                        ;;
+                esac
+                shift
+                ;;
             --root)
-                [ $# -ge 2 ] || { echo "нет значения для --root" >&2; return 1; }
+                [ $# -ge 2 ] || { say "нет значения для --root" "no value for --root" >&2; return 1; }
                 ROOT=${2%/}
                 shift
                 ;;
@@ -171,7 +228,7 @@ main() {
                 return 0
                 ;;
             *)
-                echo "неизвестный параметр: $1" >&2
+                say "неизвестный параметр: $1" "unknown option: $1" >&2
                 usage >&2
                 return 1
                 ;;
@@ -203,7 +260,7 @@ main() {
     KEPT_XDIR=0
 
     if [ -z "$ROOT" ] && [ "$(id -u)" != 0 ]; then
-        echo "запустите удаление от root" >&2
+        say "запустите удаление от root" "run the removal as root" >&2
         return 1
     fi
 
@@ -213,36 +270,39 @@ main() {
         elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
             _tty=/dev/tty
         else
-            echo "нет терминала для подтверждения: запустите с --yes" >&2
+            say "нет терминала для подтверждения: запустите с --yes" "no terminal for confirmation: run with --yes" >&2
             return 1
         fi
         if [ "$ALL" = 1 ]; then
-            echo "Будут удалены панель и Xray:" >&2
-            echo "  - пакет xray-core (и мета-пакет xray, если он установлен);" >&2
-            echo "  - скрипт автозапуска $XRAY_INIT, если его создала панель;" >&2
+            say "Будут удалены панель и Xray:" "The panel and Xray will be removed:" >&2
+            say "  - пакет xray-core (и мета-пакет xray, если он установлен);" "  - the xray-core package (and the xray meta-package, if installed);" >&2
+            say "  - скрипт автозапуска $XRAY_INIT, если его создала панель;" "  - the startup script $XRAY_INIT, if the panel created it;" >&2
             if [ "$KEEP_XRAY_CONFIG" = 0 ]; then
-                echo "  - конфиг Xray $XRAY_CONFIG и его резервная копия (ссылку на сервер потом придётся вставить заново);" >&2
+                say "  - конфиг Xray $XRAY_CONFIG и его резервная копия (ссылку на сервер потом придётся вставить заново);" "  - the Xray config $XRAY_CONFIG and its backup (you will need to paste the server link again later);" >&2
             fi
             if [ "$KEEP_PACKAGES" = 0 ] && [ -s "$PKG_LIST" ]; then
-                echo "  - пакеты, поставленные установщиком панели: $(tr '\n' ' ' <"$PKG_LIST")" >&2
+                _list=$(tr '\n' ' ' <"$PKG_LIST")
+                say "  - пакеты, поставленные установщиком панели: $_list" \
+                    "  - the packages installed by the panel installer: $_list" >&2
             fi
-            echo "Интернет у устройств, которые идут через Proxy0, перестанет работать." >&2
-            printf 'Удалить? [y/N]: ' >&2
+            say "Интернет у устройств, которые идут через Proxy0, перестанет работать." "Devices that go through Proxy0 will lose internet access." >&2
+            ask_text "Удалить? [y/N]: " "Remove? [y/N]: " >&2
         else
-            printf 'Удалить xray-panel? Xray и его конфиг останутся. [y/N]: ' >&2
+            ask_text "Удалить xray-panel? Xray и его конфиг останутся. [y/N]: " \
+                "Remove xray-panel? Xray and its config will stay. [y/N]: " >&2
         fi
         _a=""
         read -r _a <"$_tty" || _a=""
         case $_a in
             y | Y | yes | д | Д | да) ;;
             *)
-                echo "Отменено."
+                say "Отменено." "Cancelled."
                 return 0
                 ;;
         esac
     fi
 
-    echo "== Удаляю панель"
+    say "== Удаляю панель" "== Removing the panel"
     if [ -f "$S85" ]; then
         sh "$S85" stop >/dev/null 2>&1
         rm -f "$S85"
@@ -260,17 +320,17 @@ main() {
     fi
 
     if [ "$KEEP_CONFIG" = 1 ]; then
-        echo "  настройки и пароль сохранены в $CONF_DIR"
+        say "  настройки и пароль сохранены в $CONF_DIR" "  settings and password are kept in $CONF_DIR"
     else
         rm -rf "$CONF_DIR"
     fi
     rm -rf "$SHARE_DIR"
-    echo "  файлы панели удалены"
+    say "  файлы панели удалены" "  panel files removed"
 
     if [ "$ALL" = 1 ]; then
         remove_xray
         if [ -n "$_pkgs" ]; then
-            echo "== Удаляю пакеты, поставленные установщиком панели"
+            say "== Удаляю пакеты, поставленные установщиком панели" "== Removing the packages installed by the panel installer"
             # Сначала модули, потом то, от чего они зависят: обратный порядок.
             _rev=""
             for _p in $_pkgs; do _rev="$_p $_rev"; done
@@ -289,37 +349,37 @@ main() {
     fi
 
     if [ "$FOR_REINSTALL" = 1 ]; then
-        [ -z "$REMOVE_FAILED" ] || echo "Не удалось удалить пакеты:$REMOVE_FAILED — причина выше."
+        [ -z "$REMOVE_FAILED" ] || say "Не удалось удалить пакеты:$REMOVE_FAILED — причина выше." "Could not remove packages:$REMOVE_FAILED (the reason is above)."
         return 0
     fi
     echo
     if [ "$ALL" = 1 ]; then
-        echo "Готово: панель и Xray удалены."
+        say "Готово: панель и Xray удалены." "Done: the panel and Xray are removed."
     else
-        echo "Готово: xray-panel удалена. Xray продолжает работать как раньше."
+        say "Готово: xray-panel удалена. Xray продолжает работать как раньше." "Done: xray-panel is removed. Xray keeps working as before."
     fi
     if [ "$KEPT_INIT" = 1 ]; then
-        echo "Скрипт запуска $XRAY_INIT создан не панелью, поэтому оставлен."
-        echo "  Если он больше не нужен: rm $XRAY_INIT"
+        say "Скрипт запуска $XRAY_INIT создан не панелью, поэтому оставлен." "The startup script $XRAY_INIT was not created by the panel, so it is kept."
+        say "  Если он больше не нужен: rm $XRAY_INIT" "  If you no longer need it: rm $XRAY_INIT"
     fi
     if [ "$KEPT_XDIR" = 1 ]; then
-        echo "В ${XRAY_CONFIG%/*} остались другие файлы — их панель не создавала:"
+        say "В ${XRAY_CONFIG%/*} остались другие файлы — их панель не создавала:" "Other files remain in ${XRAY_CONFIG%/*}; the panel did not create them:"
         for _f in "${XRAY_CONFIG%/*}"/* "${XRAY_CONFIG%/*}"/.[!.]*; do
             [ -e "$_f" ] && echo "  ${_f##*/}"
         done
     fi
     if [ -n "$REMOVE_FAILED" ]; then
-        echo "Не удалось удалить пакеты:$REMOVE_FAILED — причина выше."
-        echo "  Повторить вручную: opkg remove$REMOVE_FAILED"
+        say "Не удалось удалить пакеты:$REMOVE_FAILED — причина выше." "Could not remove packages:$REMOVE_FAILED (the reason is above)."
+        say "  Повторить вручную: opkg remove$REMOVE_FAILED" "  To retry manually: opkg remove$REMOVE_FAILED"
     fi
     if [ "$ALL" = 1 ] && [ -f "$ROOT/opt/root/S24xray.backup" ]; then
-        echo "Копия скрипта запуска осталась: /opt/root/S24xray.backup — удалите, если не нужна."
+        say "Копия скрипта запуска осталась: /opt/root/S24xray.backup — удалите, если не нужна." "A backup of the startup script remains: /opt/root/S24xray.backup; delete it if you do not need it."
     fi
     if [ "$_s80_note" = 1 ] && [ -f "$S80" ]; then
-        echo "Системный автозапуск lighttpd был отключён установщиком. Включить: chmod +x $S80"
+        say "Системный автозапуск lighttpd был отключён установщиком. Включить: chmod +x $S80" "The installer disabled the system lighttpd autostart. To enable it: chmod +x $S80"
     fi
     if [ "$ALL" = 0 ] || [ "$KEEP_PACKAGES" = 1 ] || [ -z "$_pkgs" ]; then
-        echo "Пакеты оставлены. Если они больше не нужны:"
+        say "Пакеты оставлены. Если они больше не нужны:" "The packages are kept. If you no longer need them:"
         echo "  opkg remove lighttpd-mod-cgi lighttpd-mod-auth lighttpd-mod-authn_file lighttpd-mod-setenv lighttpd lua5.4"
     fi
     if [ "$ALL" = 1 ] && [ -x "$NDMC_BIN" ]; then
@@ -328,10 +388,10 @@ main() {
             *)
                 if "$NDMC_BIN" -c "show interface $PROXY_IFACE" 2>/dev/null | grep -q '^ *id: '; then
                     echo
-                    echo "ВНИМАНИЕ: в Keenetic осталось подключение $PROXY_IFACE (SOCKS5 127.0.0.1:1080)."
-                    echo "Без Xray оно не работает: если оно стоит первым в «Приоритетах подключений»"
-                    echo "или назначено политике, у этих устройств пропадёт интернет. Отключите или"
-                    echo "удалите его в веб-интерфейсе: «Другие подключения» → «Прокси-подключения»."
+                    say "ВНИМАНИЕ: в Keenetic осталось подключение $PROXY_IFACE (SOCKS5 127.0.0.1:1080)." "WARNING: the $PROXY_IFACE connection (SOCKS5 127.0.0.1:1080) remains in Keenetic."
+                    say "Без Xray оно не работает: если оно стоит первым в «Приоритетах подключений»" "It does not work without Xray: if it is first in “Connection priorities”"
+                    say "или назначено политике, у этих устройств пропадёт интернет. Отключите или" "or assigned to a policy, those devices will lose internet access. Disable or"
+                    say "удалите его в веб-интерфейсе: «Другие подключения» → «Прокси-подключения»." "delete it in the web interface: “Other connections” → “Proxy connections”."
                 fi
                 ;;
         esac

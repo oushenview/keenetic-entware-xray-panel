@@ -563,6 +563,7 @@ assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" 'GOMEMLIMIT="24MiB"' "S24x
 assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" 'GOGC="25"' "S24xray: GOGC"
 assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" "run -confdir" "S24xray: Xray читает каталог конфигов"
 check "в S24xray подставлены все значения" sh -c "! grep -q '@[A-Z_]*@' '$SB/opt/etc/init.d/S24xray'"
+assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" 'UI_LANG="ru"' "S24xray: язык сообщений — язык панели"
 check "S24xray разбирается проверяемой оболочкой" "$SH_UNDER_TEST" -n "$SB/opt/etc/init.d/S24xray"
 check "PID-файл записан" test -s "$SB/var/run/opt-xray.pid"
 cgi GET /status
@@ -1166,6 +1167,49 @@ cgi POST /sub/delete '{}'
 expect_status 409 "удалять нечего — 409"
 check "в журнале сторожа нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/xray-panel-watchdog.log'"
 check "в журнале Xray нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/opt-xray.log'"
+
+###########################################################################
+section "Язык: английский (POST /lang)"
+wait_lock_free
+LANGF=$SB/opt/etc/xray-panel/lang
+cgi GET /status
+expect_json data.lang ru "по умолчанию — русский"
+cgi POST /lang '{"lang":"de"}'
+expect_status 400 "неизвестный язык → 400"
+expect_json error.code bad_lang
+XRW='' cgi POST /lang '{"lang":"en"}'
+expect_status 403 "смена языка защищена от CSRF"
+check "отклонённые запросы не создали файл языка" test ! -f "$LANGF"
+cgi POST /lang '{"lang":"en"}'
+expect_status 200
+expect_json data.lang en
+assert_eq "$(cat "$LANGF" 2>/dev/null)" en "выбор записан в файл lang"
+cgi GET /status
+expect_json data.lang en "статус отдаёт выбранный язык"
+cgi GET /nope
+expect_status 404
+expect_json error.message "Unknown API path: /nope" "ошибки API — по-английски"
+cgi POST /xray/restart '{}'
+expect_status 200
+wait_job
+assert_eq "$JOB_STATUS" ok "перезапуск выполнен"
+expect_json data.job.message "Xray has been restarted and is running." "итог задачи — по-английски"
+assert_contains "$(cat "$SB/tmp/xray-panel-job.log")" "RESULT: Xray has been restarted and is running." "журнал задачи — по-английски"
+assert_not_contains "$(cat "$SB/tmp/xray-panel-job.log")" "ИТОГ" "русского итога в журнале нет"
+write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=0
+WATCHDOG_INTERVAL=0
+FAILOVER_INTERVAL=0
+XRAY_LOG_MAX_KB=8
+XRAY_LOG_KEEP_KB=2"
+fill_log
+cgi GET /status
+assert_contains "$(tail -n 1 "$SB/tmp/opt-xray.log")" "was trimmed to the last 2 KB" "сторож пишет в журнал Xray на языке панели"
+write_panel_conf "$REPO"
+cgi POST /lang '{"lang":"ru"}'
+expect_status 200
+assert_eq "$(cat "$LANGF" 2>/dev/null)" ru "вернулись к русскому"
+cgi GET /nope
+expect_json error.message "Неизвестный адрес API: /nope" "ошибки API снова по-русски"
 
 ###########################################################################
 section "Секреты не утекают"

@@ -23,6 +23,19 @@ PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
 
+# Язык сообщений — как у панели (файл lang рядом с panel.conf, ru или en).
+UI_LANG=ru
+if [ -r "@CONF_DIR@/lang" ]; then
+    _l=""
+    read -r _l <"@CONF_DIR@/lang" || :
+    case $_l in en | en"$(printf '\r')") UI_LANG=en ;; esac
+fi
+
+# say "по-русски" "in English"
+say() {
+    if [ "$UI_LANG" = en ] && [ $# -ge 2 ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
+}
+
 # Напечатать PID из файла $1, если процесс жив и среди его аргументов есть $2.
 pid_alive() {
     [ -r "$1" ] || return 1
@@ -81,12 +94,12 @@ stop_one() {
 start() {
     _rc=0
     if _p=$(pid_alive "$HTTPD_PID" "$HTTPD_CONF"); then
-        echo "xray-panel: веб-сервер уже работает (PID $_p)"
+        say "xray-panel: веб-сервер уже работает (PID $_p)" "xray-panel: the web server is already running (PID $_p)"
     else
         rm -f "$HTTPD_PID"
         _bin=$(httpd_bin)
         if ! _err=$("$_bin" -tt -f "$HTTPD_CONF" 2>&1); then
-            echo "xray-panel: ошибка в $HTTPD_CONF:" >&2
+            say "xray-panel: ошибка в $HTTPD_CONF:" "xray-panel: error in $HTTPD_CONF:" >&2
             echo "$_err" >&2
             return 1
         fi
@@ -98,9 +111,10 @@ start() {
             _i=$((_i + 1))
         done
         if _p=$(pid_alive "$HTTPD_PID" "$HTTPD_CONF"); then
-            echo "xray-panel: веб-сервер запущен (PID $_p)"
+            say "xray-panel: веб-сервер запущен (PID $_p)" "xray-panel: the web server is started (PID $_p)"
         else
-            echo "xray-panel: веб-сервер не запустился, подробности: @TMP_DIR@/xray-panel-httpd.log" >&2
+            say "xray-panel: веб-сервер не запустился, подробности: @TMP_DIR@/xray-panel-httpd.log" \
+                "xray-panel: the web server did not start, details: @TMP_DIR@/xray-panel-httpd.log" >&2
             _rc=1
         fi
     fi
@@ -108,7 +122,8 @@ start() {
         # Все интервалы 0: без фонового процесса, журнал обрезает панель.
         stop_one "$GUARD_PID" "$GUARD"
         "$SH_BIN" "$GUARD" --once </dev/null >/dev/null 2>&1
-        echo "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
+        say "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)" \
+            "xray-panel: the watchdog is off (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
     elif ! pid_alive "$GUARD_PID" "$GUARD" >/dev/null; then
         "$SH_BIN" "$GUARD" </dev/null >/dev/null 2>&1 &
         echo "$!" >"$GUARD_PID"
@@ -119,23 +134,24 @@ start() {
 stop() {
     stop_one "$HTTPD_PID" "$HTTPD_CONF"
     stop_one "$GUARD_PID" "$GUARD"
-    echo "xray-panel: остановлена"
+    say "xray-panel: остановлена" "xray-panel: stopped"
 }
 
 status() {
     if _p=$(pid_alive "$HTTPD_PID" "$HTTPD_CONF"); then
-        echo "xray-panel: веб-сервер работает (PID $_p)"
+        say "xray-panel: веб-сервер работает (PID $_p)" "xray-panel: the web server is running (PID $_p)"
         _rc=0
     else
-        echo "xray-panel: веб-сервер остановлен"
+        say "xray-panel: веб-сервер остановлен" "xray-panel: the web server is stopped"
         _rc=1
     fi
     if _p=$(pid_alive "$GUARD_PID" "$GUARD"); then
-        echo "xray-panel: сторож работает (PID $_p)"
+        say "xray-panel: сторож работает (PID $_p)" "xray-panel: the watchdog is running (PID $_p)"
     elif [ "$(guard_interval)" = 0 ]; then
-        echo "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
+        say "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)" \
+            "xray-panel: the watchdog is off (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
     else
-        echo "xray-panel: сторож остановлен"
+        say "xray-panel: сторож остановлен" "xray-panel: the watchdog is stopped"
     fi
     return "$_rc"
 }
@@ -149,7 +165,7 @@ case ${1:-} in
         ;;
     status | check) status ;;
     *)
-        echo "Использование: $0 start|stop|restart|status" >&2
+        say "Использование: $0 start|stop|restart|status" "Usage: $0 start|stop|restart|status" >&2
         exit 1
         ;;
 esac

@@ -90,6 +90,31 @@ xp_load_conf() {
     done <"$_conf"
 }
 
+# Язык сообщений (lib/i18n.lua): файл lang рядом с panel.conf — ru или en.
+xp_load_lang() {
+    XP_LANG=ru
+    [ -n "${XP_CR:-}" ] || XP_CR=$(printf '\r')
+    _ll_file=${XRAY_PANEL_CONF:-/opt/etc/xray-panel/panel.conf}
+    case $_ll_file in
+        */*) _ll_file=${_ll_file%/*}/lang ;;
+        *) _ll_file=./lang ;;
+    esac
+    [ -r "$_ll_file" ] || return 0
+    _ll_word=
+    read -r _ll_word <"$_ll_file" || :
+    case $_ll_word in en | en"$XP_CR") XP_LANG=en ;; esac
+}
+
+# Текст на языке панели: xp_t "по-русски" "in English" (без перевода строки).
+xp_t() {
+    if [ "$XP_LANG" = en ] && [ $# -ge 2 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+}
+
+# То же в переменную XP_T, без подоболочки: xp_tr "по-русски" "in English".
+xp_tr() {
+    if [ "$XP_LANG" = en ] && [ $# -ge 2 ]; then XP_T=$2; else XP_T=$1; fi
+}
+
 # Привести числовую настройку к числу (иначе — значение по умолчанию).
 xp_num() {
     eval "_v=\${$1}"
@@ -163,6 +188,7 @@ xp_init() {
     XP_CR=$(printf '\r')
     XP_ESC=$(printf '\033')
     xp_load_conf
+    xp_load_lang
     for _k in XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL WATCHDOG_INTERVAL SOCKS_PORT \
         CHECK_TIMEOUT APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB \
         FAILOVER_INTERVAL; do
@@ -203,9 +229,10 @@ xp_now() {
     date +%s
 }
 
-# Запись в журнал задачи.
+# Запись в журнал задачи: xp_log "по-русски" ["in English"].
 xp_log() {
-    printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >>"$JOB_LOG"
+    xp_tr "$1" "${2:-$1}"
+    printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$XP_T" >>"$JOB_LOG"
 }
 
 # Фильтр секретов и ANSI-цветов для вывода команд (stdin -> stdout).
@@ -232,8 +259,9 @@ xp_log_trim() {
     _lt_tmp=$XRAY_LOG.guard.$$
     if tail -c $((XRAY_LOG_KEEP_KB * 1024)) "$XRAY_LOG" >"$_lt_tmp" 2>/dev/null; then
         cat "$_lt_tmp" >"$XRAY_LOG"
-        printf '[xray-panel] %s: журнал превысил %s КБ и обрезан до последних %s КБ\n' \
-            "$(date '+%Y-%m-%d %H:%M:%S')" "$XRAY_LOG_MAX_KB" "$XRAY_LOG_KEEP_KB" >>"$XRAY_LOG"
+        xp_tr "журнал превысил $XRAY_LOG_MAX_KB КБ и обрезан до последних $XRAY_LOG_KEEP_KB КБ" \
+            "the log exceeded $XRAY_LOG_MAX_KB KB and was trimmed to the last $XRAY_LOG_KEEP_KB KB"
+        printf '[xray-panel] %s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$XP_T" >>"$XRAY_LOG"
     fi
     rm -f "$_lt_tmp"
 }
@@ -289,15 +317,21 @@ xp_state() {
 
 # Сначала журнал, потом состояние: увидев новый шаг или итог в состоянии,
 # интерфейс уже найдёт соответствующую строку в журнале.
+# xp_running ШАГ "по-русски" ["in English"]
 xp_running() {
-    xp_log "$2"
-    xp_state running "$1" "$2"
+    xp_tr "$2" "${3:-$2}"
+    _xr_msg=$XP_T
+    xp_log "$_xr_msg"
+    xp_state running "$1" "$_xr_msg"
 }
 
+# xp_finish ИТОГ ШАГ "по-русски" ["in English"] [доп. JSON-поля]
 xp_finish() {
     JOB_FINISHED=$(xp_now)
-    xp_log "ИТОГ: $3"
-    xp_state "$1" "$2" "$3" "${4:-}"
+    xp_tr "$3" "${4:-$3}"
+    _xf_msg=$XP_T
+    xp_log "ИТОГ: $_xf_msg" "RESULT: $_xf_msg"
+    xp_state "$1" "$2" "$_xf_msg" "${5:-}"
 }
 
 # Это демон xray (а не `xray run -test` / `xray version`)?
@@ -369,10 +403,11 @@ xp_wait_healthy() {
             if xp_listening; then
                 sleep "$STABLE_SECONDS"
                 if _pid2=$(xp_xray_pid) && [ "$_pid2" = "$_pid" ] && xp_listening; then
-                    xp_log "Xray работает: PID $_pid, порт $SOCKS_HOST:$SOCKS_PORT слушается"
+                    xp_log "Xray работает: PID $_pid, порт $SOCKS_HOST:$SOCKS_PORT слушается" \
+                        "Xray is running: PID $_pid, port $SOCKS_HOST:$SOCKS_PORT is listening"
                     return 0
                 fi
-                xp_log "Xray запустился, но завершился в первые секунды работы"
+                xp_log "Xray запустился, но завершился в первые секунды работы" "Xray started but exited within the first seconds"
                 return 1
             fi
         fi
@@ -380,9 +415,10 @@ xp_wait_healthy() {
         _i=$((_i + 1))
     done
     if [ -n "$_seen_pid" ]; then
-        xp_log "Процесс Xray есть (PID $_seen_pid), но порт $SOCKS_HOST:$SOCKS_PORT не слушается"
+        xp_log "Процесс Xray есть (PID $_seen_pid), но порт $SOCKS_HOST:$SOCKS_PORT не слушается" \
+            "The Xray process exists (PID $_seen_pid), but port $SOCKS_HOST:$SOCKS_PORT is not listening"
     else
-        xp_log "Процесс Xray не найден"
+        xp_log "Процесс Xray не найден" "Xray process not found"
     fi
     return 1
 }
@@ -395,15 +431,15 @@ xp_soak() {
         sleep 1
         _left=$((_left - 1))
         if ! _p=$(xp_xray_pid); then
-            xp_log "Xray завершился во время наблюдения"
+            xp_log "Xray завершился во время наблюдения" "Xray exited during the observation period"
             return 1
         fi
         if [ "$_p" != "$_pid0" ]; then
-            xp_log "PID Xray сменился ($_pid0 -> $_p): процесс перезапускался"
+            xp_log "PID Xray сменился ($_pid0 -> $_p): процесс перезапускался" "The Xray PID changed ($_pid0 -> $_p): the process restarted"
             return 1
         fi
         if ! xp_listening; then
-            xp_log "Порт $SOCKS_HOST:$SOCKS_PORT перестал слушаться"
+            xp_log "Порт $SOCKS_HOST:$SOCKS_PORT перестал слушаться" "Port $SOCKS_HOST:$SOCKS_PORT stopped listening"
             return 1
         fi
     done
@@ -412,7 +448,7 @@ xp_soak() {
 
 # Управление сервисом Xray: start | stop | restart.
 xp_service() {
-    xp_log "Команда: $XRAY_INIT $1"
+    xp_log "Команда: $XRAY_INIT $1" "Command: $XRAY_INIT $1"
     xp_run "$XRAY_INIT" "$1"
 }
 
@@ -432,10 +468,10 @@ xp_xray_test() {
     XP_TEST_COPY=$RUN_DIR/xray-panel-check.$$.json
     if ! cp "$1" "$XP_TEST_COPY" 2>>"$JOB_LOG" || ! chmod 600 "$XP_TEST_COPY"; then
         rm -f "$XP_TEST_COPY"
-        xp_log "Не удалось сделать временную копию $1 для проверки"
+        xp_log "Не удалось сделать временную копию $1 для проверки" "Could not make a temporary copy of $1 for the check"
         return 1
     fi
-    xp_log "Xray проверяет только файлы .json — проверяю копию ${1##*/}"
+    xp_log "Xray проверяет только файлы .json — проверяю копию ${1##*/}" "Xray checks only .json files, so a copy of ${1##*/} is checked"
     xp_run env "GOMEMLIMIT=$XRAY_GOMEMLIMIT" "GOGC=$XRAY_GOGC" "$_bin" run -test -c "$XP_TEST_COPY"
     _rc=$?
     rm -f "$XP_TEST_COPY"
@@ -468,7 +504,7 @@ xp_install_config() {
     _dst_tmp="${2%/*}/.${2##*/}.new"
     # Пакет xray-core каталога конфигов не создаёт.
     if [ ! -d "${2%/*}" ] && mkdir -p "${2%/*}" 2>>"$JOB_LOG"; then
-        xp_log "Создан каталог ${2%/*}"
+        xp_log "Создан каталог ${2%/*}" "Created directory ${2%/*}"
     fi
     if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
         return 0
@@ -564,14 +600,14 @@ xp_other_xray_inits() {
 xp_write_init() {
     _it_tpl=$SHARE_DIR/etc/S24xray.in
     if [ ! -f "$_it_tpl" ]; then
-        xp_log "Не найден шаблон $_it_tpl — переустановите панель"
+        xp_log "Не найден шаблон $_it_tpl — переустановите панель" "Template $_it_tpl not found: reinstall the panel"
         return 1
     fi
     _it_confdir=${XRAY_CONFIG%/*}
     for _it_v in "$XRAY_BIN" "$_it_confdir" "$XRAY_PIDFILE" "$XRAY_LOG" "$XRAY_GOMEMLIMIT" "$XRAY_GOGC"; do
         case $_it_v in
             '' | *[!A-Za-z0-9_./-]*)
-                xp_log "Недопустимое значение для скрипта запуска (panel.conf): $_it_v"
+                xp_log "Недопустимое значение для скрипта запуска (panel.conf): $_it_v" "Invalid value for the startup script (panel.conf): $_it_v"
                 return 1
                 ;;
         esac
@@ -580,13 +616,13 @@ xp_write_init() {
     _it_tmp=${XRAY_INIT%/*}/.${XRAY_INIT##*/}.tmp.$$
     if sed -e "s|@XRAY_BIN@|$XRAY_BIN|g" -e "s|@XRAY_CONFDIR@|$_it_confdir|g" \
         -e "s|@XRAY_PIDFILE@|$XRAY_PIDFILE|g" -e "s|@XRAY_LOG@|$XRAY_LOG|g" \
-        -e "s|@XRAY_GOMEMLIMIT@|$XRAY_GOMEMLIMIT|g" -e "s|@XRAY_GOGC@|$XRAY_GOGC|g" \
+        -e "s|@XRAY_GOMEMLIMIT@|$XRAY_GOMEMLIMIT|g" -e "s|@XRAY_GOGC@|$XRAY_GOGC|g" -e "s|@LANG@|$XP_LANG|g" \
         "$_it_tpl" >"$_it_tmp" 2>>"$JOB_LOG" && ! grep -q '@[A-Z_]*@' "$_it_tmp" &&
         chmod 755 "$_it_tmp" && mv -f "$_it_tmp" "$XRAY_INIT"; then
         return 0
     fi
     rm -f "$_it_tmp"
-    xp_log "Не удалось записать $XRAY_INIT"
+    xp_log "Не удалось записать $XRAY_INIT" "Could not write $XRAY_INIT"
     return 1
 }
 
@@ -598,10 +634,15 @@ xp_forget_versions() {
 
 # Событие сторожа: в его журнал (последние 50 строк) и в журнал Xray, чтобы
 # событие было видно рядом с причиной (падением Xray, ошибками сервера).
+# xp_guard_event "по-русски" ["in English"]
 xp_guard_event() {
+    xp_tr "$1" "${2:-$1}"
+    _ge_msg=$XP_T
+    xp_tr "сторож" "watchdog"
+    _ge_who=$XP_T
     _ge_ts=$(date '+%Y-%m-%d %H:%M:%S')
-    printf '[%s] %s\n' "$_ge_ts" "$*" >>"$WATCHDOG_LOG"
-    [ -f "$XRAY_LOG" ] && printf '[xray-panel] %s: сторож: %s\n' "$_ge_ts" "$*" >>"$XRAY_LOG"
+    printf '[%s] %s\n' "$_ge_ts" "$_ge_msg" >>"$WATCHDOG_LOG"
+    [ -f "$XRAY_LOG" ] && printf '[xray-panel] %s: %s: %s\n' "$_ge_ts" "$_ge_who" "$_ge_msg" >>"$XRAY_LOG"
     _ge_n=$(wc -l <"$WATCHDOG_LOG" 2>/dev/null | tr -d ' ')
     case $_ge_n in '' | *[!0-9]*) _ge_n=0 ;; esac
     if [ "$_ge_n" -gt 100 ]; then

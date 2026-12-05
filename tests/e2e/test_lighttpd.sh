@@ -171,7 +171,7 @@ assert_contains "$CT_JS" "text/javascript" "MIME для app.js (важно пр�
 # shellcheck disable=SC2086
 CT_CSS=$(curl $CURL_OPTS --digest -u "admin:$PASS" -o /dev/null -w '%{content_type}' "$BASE/app.css")
 assert_contains "$CT_CSS" "text/css" "MIME для app.css"
-for f in manifest.webmanifest icon.svg icon-180.png icon-192.png icon-512.png; do
+for f in manifest.webmanifest manifest.en.webmanifest icon.svg icon-180.png icon-192.png icon-512.png; do
     # shellcheck disable=SC2086
     CODE=$(curl $CURL_OPTS -o /dev/null -w '%{http_code}' "$BASE/$f")
     assert_eq "$CODE" 200 "$f доступен без пароля (значок на главный экран)"
@@ -388,6 +388,9 @@ check "…и ничего не удалено" test -f "$ROOT/opt/share/xray-pan
     --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD" </dev/null) >"$SB/clean-keep.log" 2>&1
 assert_eq "$?" 1 "--keep-xray-config без --clean — ошибка"
 
+# Системный автозапуск lighttpd отключила прежняя установка — пометка должна пережить --clean.
+printf '#!/bin/sh\n' >"$ROOT/opt/etc/init.d/S80lighttpd"
+: >"$ROOT/opt/etc/xray-panel/.s80lighttpd-disabled"
 XPID=$(xray_pid)
 NEWPASS=clean-pass-2
 printf '%s\n' "$NEWPASS" | (cd "$REPO" && sh install.sh --root "$ROOT" --clean --skip-packages --no-start --yes \
@@ -406,5 +409,54 @@ assert_eq "$(cut -d: -f3 "$ROOT/opt/etc/xray-panel/htdigest")" \
 assert_contains "$(cat "$ROOT/opt/etc/xray-panel/panel.conf")" "PANEL_PORT=$PORT" "порт прежней установки сохранён"
 assert_eq "$(cat "$ROOT/opt/etc/xray-panel/.installed-packages")" "lighttpd" "список пакетов панели пережил переустановку"
 check "lighttpd при --clean не удалялся" grep -qx 'Package: lighttpd' "$SB/opt/lib/opkg/status"
+check "пометка об отключённом автозапуске lighttpd пережила переустановку" \
+    test -f "$ROOT/opt/etc/xray-panel/.s80lighttpd-disabled"
+rm -f "$ROOT/opt/etc/init.d/S80lighttpd"
+
+###########################################################################
+section "Английский язык: install.sh --lang en"
+OUT=$(sh "$REPO/install.sh" --lang en --help 2>&1)
+assert_contains "$OUT" "Usage: sh install.sh [options]" "справка установщика — по-английски"
+OUT=$(sh "$REPO/install.sh" --lang en --bogus 2>&1)
+assert_contains "$OUT" "ERROR: unknown option: --bogus" "ошибка разбора параметров — по-английски"
+OUT=$(sh "$REPO/install.sh" --lang de 2>&1)
+assert_contains "$OUT" "--lang: укажите ru или en" "неверный --lang — отказ"
+sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --yes --lang en >"$SB/uninstall-en.log" 2>&1
+assert_eq "$?" 0 "uninstall.sh --lang en"
+assert_contains "$(cat "$SB/uninstall-en.log")" "== Removing the panel" "удаление — по-английски"
+printf '%s\n' "$PASS" | sh "$REPO/install.sh" --root "$ROOT" --skip-packages --no-start --yes --lang en \
+    --host 127.0.0.1 --port "$PORT" --user admin --password-stdin \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD" >"$SB/install-en.log" 2>&1
+assert_eq "$?" 0 "install.sh --lang en"
+assert_eq "$(cat "$ROOT/opt/etc/xray-panel/lang" 2>/dev/null)" en "выбор языка записан (его читает и панель)"
+assert_eq "$(file_mode "$ROOT/opt/etc/xray-panel/lang")" "-rw-------" "файл языка — 600, как остальные настройки"
+assert_contains "$(head -n 1 "$ROOT/opt/etc/xray-panel/panel.conf")" "xray-panel settings" "panel.conf — из английского образца"
+assert_contains "$(cat "$SB/install-en.log")" "Done! Panel: http://127.0.0.1:$PORT/" "итог установки — по-английски"
+assert_not_contains "$(cat "$SB/install-en.log")" "Готово" "русского итога нет"
+(cd "$REPO" && sh install.sh --root "$ROOT" --skip-packages --no-start --yes \
+    --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD" </dev/null) >"$SB/install-en2.log" 2>&1
+assert_eq "$?" 0 "повторная установка без --lang"
+assert_eq "$(cat "$ROOT/opt/etc/xray-panel/lang" 2>/dev/null)" en "прежний выбор языка сохранён"
+assert_contains "$(cat "$SB/install-en2.log")" "Done! Panel:" "…и установщик говорит по-английски"
+assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "xray-panel: the web server is stopped" \
+    "S85xray-panel — на языке панели"
+OUT=$(printf 'short\n' | sh "$ROOT/opt/share/xray-panel/scripts/set-password.sh" \
+    --conf "$ROOT/opt/etc/xray-panel/panel.conf" --password-stdin 2>&1)
+assert_contains "$OUT" "the password is shorter than 8 characters" "set-password — на языке панели"
+# Справка и ошибки в параметрах выводятся до их разбора — и всё равно на языке панели.
+assert_contains "$(sh "$REPO/install.sh" --root "$ROOT" --help 2>&1)" "Usage: sh install.sh [options]" \
+    "справка установщика без --lang — на языке прежней установки"
+assert_contains "$(sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --help 2>&1)" \
+    "Usage: sh uninstall.sh [options]" "справка удаления — на языке панели"
+assert_contains "$(sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --bogus 2>&1)" \
+    "unknown option: --bogus" "ошибка в параметрах удаления — на языке панели"
+assert_contains "$(sh "$ROOT/opt/share/xray-panel/scripts/set-password.sh" \
+    --conf "$ROOT/opt/etc/xray-panel/panel.conf" --help 2>&1)" "Usage: set-password.sh" "справка set-password — на языке панели"
+assert_contains "$(sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --lang ru --help 2>&1)" \
+    "Использование: sh uninstall.sh" "--lang ru важнее языка панели"
+sh "$ROOT/opt/share/xray-panel/uninstall.sh" --root "$ROOT" --yes >"$SB/uninstall-en2.log" 2>&1
+assert_eq "$?" 0 "uninstall.sh без --lang"
+assert_contains "$(cat "$SB/uninstall-en2.log")" "Done: xray-panel is removed." "удаление — на языке панели"
+check "файл языка удалён вместе с настройками" test ! -e "$ROOT/opt/etc/xray-panel/lang"
 
 finish

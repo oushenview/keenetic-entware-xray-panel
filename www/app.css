@@ -109,6 +109,18 @@ h2 { font-size: 17px; margin: 0 0 12px; display: flex; align-items: center; gap:
   border: 1px solid var(--border); background: transparent; color: var(--text);
   font-size: 18px; cursor: pointer;
 }
+/* Кнопка языка: две буквы (EN/RU) вместо значка. */
+.lang-btn { font-size: 13px; font-weight: 650; letter-spacing: .03em; }
+.lang-btn:disabled { opacity: .6; cursor: progress; }
+/* Шапка не шире экрана: кнопки не сжимаются, название и состояние сокращаются многоточием.
+   На узком экране от названия остаётся значок: иначе состояние и две кнопки не помещаются. */
+.topbar .icon-btn { flex: none; }
+.brand, .pill { min-width: 0; }
+.brand span, .pill { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 440px) {
+  .topbar { gap: 8px; }
+  .brand span { display: none; }
+}
 
 .tabs {
   position: sticky; top: calc(61px + env(safe-area-inset-top)); z-index: 9;

@@ -1,5 +1,7 @@
 # Как это устроено
 
+**Русский** · [English](en/how-it-works.md)
+
 ## Схема трафика
 
 Панель **не меняет** схему трафика и ничего не переводит на TPROXY или XKeen:
@@ -35,6 +37,7 @@ Xray: его конфигом, ядром и запуском.
 | `/opt/share/xray-panel` | файлы панели (их обновляет установщик) |
 | `/opt/etc/xray-panel/panel.conf` | [настройки панели](settings.md#panelconf) |
 | `/opt/etc/xray-panel/htdigest` | логин и хэш пароля (права `600`) |
+| `/opt/etc/xray-panel/lang` | [язык панели](settings.md#язык): `ru` или `en` |
 | `/opt/etc/xray-panel/lighttpd.conf` | конфиг веб-сервера панели (его собирает установщик) |
 | `/opt/etc/xray-panel/subscription.json` | подписка: ссылка и список серверов (права `600`); рядом — `subscription.prefs` (автообновление, автопереключение, «автовыбор») и `subscription.active` (какой сервер подписки подключён) |
 | `/opt/etc/init.d/S85xray-panel` | запуск панели |

@@ -12,6 +12,7 @@
 -- «заменил» и «проверил/откатил», оставило бы роутер без туннеля.
 
 local util = require("util")
+local L = require("i18n").L
 local json = require("json")
 local redact = require("redact")
 
@@ -66,14 +67,14 @@ end
 --- для "sub-set" (иначе nil). Задачу failover запускает только сторож.
 --- Возвращает id или nil и "busy" | сообщение об ошибке.
 function M.start(conf, kind, candidate)
-  if not M.KINDS[kind] then return nil, "Неизвестная задача" end
+  if not M.KINDS[kind] then return nil, L("Неизвестная задача", "Unknown task") end
   if M.busy(conf) then return nil, "busy" end
   local id = util.new_id()
   local staged
   if candidate then
     staged = M.staging_path(conf, "apply", id)
     local ok, err = util.write_file_atomic(staged, candidate)
-    if not ok then return nil, "Не удалось записать временный файл: " .. tostring(err) end
+    if not ok then return nil, L("Не удалось записать временный файл: ", "Could not write a temporary file: ") .. tostring(err) end
   end
   -- job.sh завершается, когда фоновый воркер уже владеет блокировкой
   -- и состояние «в очереди» записано (см. bin/job.sh).
@@ -81,7 +82,7 @@ function M.start(conf, kind, candidate)
   if code == 0 then return id end
   if staged then os.remove(staged) end
   if code == 75 then return nil, "busy" end
-  return nil, ("Не удалось запустить фоновую задачу (код %s)"):format(tostring(code))
+  return nil, (L("Не удалось запустить фоновую задачу (код %s)", "Could not start the background task (code %s)")):format(tostring(code))
 end
 
 --- Прочитать состояние текущей/последней задачи и её журнал.
@@ -90,7 +91,7 @@ local function read_state(p)
   if not text then return nil end
   local st = json.decode(text)
   if not json.is_object(st) then
-    return { status = "unknown", message = "Состояние задачи повреждено" }
+    return { status = "unknown", message = L("Состояние задачи повреждено", "The task state is damaged") }
   end
   return st
 end
@@ -111,7 +112,7 @@ function M.read(conf, with_log, log_lines)
     st = read_state(p) or st
     if unfinished(st) then
       st.status = "interrupted"
-      st.message = "Задача прервалась, не завершившись. Проверьте состояние Xray на вкладке «Статус»."
+      st.message = L("Задача прервалась, не завершившись. Проверьте состояние Xray на вкладке «Статус».", "The task was interrupted before it finished. Check the Xray state on the “Status” tab.")
     end
   end
   if with_log then
@@ -129,7 +130,7 @@ function M.test_sync(conf, text)
   local id = util.new_id()
   local path = M.staging_path(conf, "test", id)
   local ok, err = util.write_file_atomic(path, text)
-  if not ok then return "error", "Не удалось записать временный файл: " .. tostring(err) end
+  if not ok then return "error", L("Не удалось записать временный файл: ", "Could not write a temporary file: ") .. tostring(err) end
   local out, _, code = util.capture({ conf.SH_BIN, M.job_script(conf), "test-sync", id }, { stderr = true })
   os.remove(path)
   out = redact.text(out or "")

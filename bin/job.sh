@@ -22,6 +22,10 @@
 # Коды выхода: 0 — успех (для фоновой задачи — запущена), 1 — ошибка/откат
 # (подробности в состоянии задачи), 2 — нет входного файла, 64 — неверные
 # аргументы, 70 — не открыть файл блокировки, 75 — идёт другая операция.
+#
+# Сообщения — на двух языках (xp_log "по-русски" "in English", см. xp_tr
+# в common.sh); в английских — типографские кавычки “…”.
+# shellcheck disable=SC1111
 
 # «sh job.sh» из каталога скрипта: в $0 нет «/».
 case $0 in
@@ -44,14 +48,14 @@ case $JOB_KIND in
     apply | rollback-config | restart | watchdog | core-check | core-upgrade | core-rollback | core-delete-backup | core-install | test-sync) ;;
     sub-set | sub-update | sub-delete | failover) ;;
     *)
-        echo "job.sh: неизвестная задача: $JOB_KIND" >&2
+        echo "job.sh: $(xp_t "неизвестная задача" "unknown task"): $JOB_KIND" >&2
         exit 64
         ;;
 esac
 
 case $JOB_ID in
     '' | *[!a-z0-9-]*)
-        echo "job.sh: некорректный идентификатор задачи" >&2
+        echo "job.sh: $(xp_t "некорректный идентификатор задачи" "invalid task id")" >&2
         exit 64
         ;;
 esac
@@ -59,7 +63,7 @@ case $XP_ROLE in
     launch) ;;
     worker) [ "$JOB_KIND" != test-sync ] || exit 64 ;;
     *)
-        echo "job.sh: неизвестный режим: $XP_ROLE" >&2
+        echo "job.sh: $(xp_t "неизвестный режим" "unknown mode"): $XP_ROLE" >&2
         exit 64
         ;;
 esac
@@ -73,11 +77,12 @@ if [ "$XP_ROLE" = worker ]; then
     "$FLOCK_BIN" -n 9 2>/dev/null || exit 75
 else
     if ! exec 9>"$LOCK_FILE"; then
-        echo "job.sh: не удалось открыть $LOCK_FILE" >&2
+        echo "job.sh: $(xp_t "не удалось открыть" "cannot open") $LOCK_FILE" >&2
         exit 70
     fi
     if ! "$FLOCK_BIN" -w "$XP_LOCK_WAIT" 9; then
-        [ "$JOB_KIND" = test-sync ] && echo "Сейчас выполняется другая операция — дождитесь её завершения."
+        [ "$JOB_KIND" = test-sync ] && xp_t "Сейчас выполняется другая операция — дождитесь её завершения." \
+            "Another operation is in progress: wait for it to finish." && echo
         exit 75
     fi
 fi
@@ -88,7 +93,8 @@ fi
 
 job_test_sync() {
     if [ ! -s "$TEST_FILE" ]; then
-        echo "Нет файла для проверки"
+        xp_t "Нет файла для проверки" "No file to check"
+        echo
         return 2
     fi
     _out=$RUN_DIR/xray-panel-test.out.$$
@@ -109,65 +115,80 @@ apply_rollback() {
     _had_config=$1
     XP_FAILED_STEP=$XP_CUR_STEP
     xp_steps_add rollback
-    xp_running rollback "Новый конфиг не заработал — возвращаю предыдущий…"
+    xp_running rollback "Новый конфиг не заработал — возвращаю предыдущий…" \
+        "The new config did not work, restoring the previous one…"
     if [ "$_had_config" != 1 ] || [ ! -f "$XRAY_CONFIG.bak" ]; then
         mv -f "$XRAY_CONFIG" "$XRAY_CONFIG.failed" 2>/dev/null
         xp_service stop
-        xp_finish failed rollback "Xray не запустился с новым конфигом, а предыдущего конфига не было. Новый конфиг отложен в config.json.failed."
+        xp_finish failed rollback "Xray не запустился с новым конфигом, а предыдущего конфига не было. Новый конфиг отложен в config.json.failed." \
+            "Xray did not start with the new config, and there was no previous config. The new config is set aside as config.json.failed."
         return 1
     fi
     if ! xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
-        xp_finish critical rollback "Не удалось вернуть предыдущий конфиг из config.json.bak. Нужна ручная проверка."
+        xp_finish critical rollback "Не удалось вернуть предыдущий конфиг из config.json.bak. Нужна ручная проверка." \
+            "Could not restore the previous config from config.json.bak. A manual check is needed."
         return 1
     fi
     xp_service restart
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
-        xp_finish rolled_back rollback "Новый конфиг не заработал (Xray не запустился или не открыл порт), поэтому автоматически возвращён предыдущий. Туннель работает как раньше."
+        xp_finish rolled_back rollback "Новый конфиг не заработал (Xray не запустился или не открыл порт), поэтому автоматически возвращён предыдущий. Туннель работает как раньше." \
+            "The new config did not work (Xray did not start or did not open the port), so the previous one was restored automatically. The tunnel works as before."
         return 1
     fi
-    xp_finish critical rollback "Откат не помог: Xray не запускается и с предыдущим конфигом. Посмотрите журнал ниже и проверьте ядро на вкладке «Обновление ядра»."
+    xp_finish critical rollback "Откат не помог: Xray не запускается и с предыдущим конфигом. Посмотрите журнал ниже и проверьте ядро на вкладке «Обновление ядра»." \
+        "The rollback did not help: Xray does not start with the previous config either. See the log below and check the core on the “Core” tab."
     return 1
 }
 
 job_apply() {
     xp_steps "test backup replace restart verify"
-    xp_running test "Проверяю новый конфиг (xray run -test)…"
+    xp_running test "Проверяю новый конфиг (xray run -test)…" \
+        "Checking the new config (xray run -test)…"
     if [ ! -s "$CANDIDATE" ]; then
-        xp_finish failed test "Не найден подготовленный конфиг. Повторите применение."
+        xp_finish failed test "Не найден подготовленный конфиг. Повторите применение." \
+            "The prepared config was not found. Apply it again."
         return 1
     fi
     chmod 600 "$CANDIDATE"
     if ! xp_xray_test "$CANDIDATE"; then
         rm -f "$CANDIDATE"
-        xp_finish failed test "Xray отклонил новый конфиг — рабочий конфиг не тронут. Причина — в журнале ниже."
+        xp_finish failed test "Xray отклонил новый конфиг — рабочий конфиг не тронут. Причина — в журнале ниже." \
+            "Xray rejected the new config; the working config is untouched. The reason is in the log below."
         return 1
     fi
 
-    xp_running backup "Сохраняю резервную копию текущего конфига…"
+    xp_running backup "Сохраняю резервную копию текущего конфига…" \
+        "Saving a backup of the current config…"
     _had=0
     if [ -f "$XRAY_CONFIG" ]; then
         _had=1
         if ! xp_copy_secure "$XRAY_CONFIG" "$XRAY_CONFIG.bak"; then
             rm -f "$CANDIDATE"
-            xp_finish failed backup "Не удалось сохранить резервную копию — ничего не изменено."
+            xp_finish failed backup "Не удалось сохранить резервную копию — ничего не изменено." \
+                "Could not save the backup; nothing was changed."
             return 1
         fi
     fi
 
-    xp_running replace "Записываю новый конфиг…"
+    xp_running replace "Записываю новый конфиг…" \
+        "Writing the new config…"
     if ! xp_install_config "$CANDIDATE" "$XRAY_CONFIG"; then
         rm -f "$CANDIDATE"
-        xp_finish failed replace "Не удалось записать конфиг — ничего не изменено."
+        xp_finish failed replace "Не удалось записать конфиг — ничего не изменено." \
+            "Could not write the config; nothing was changed."
         return 1
     fi
     rm -f "$CANDIDATE"
 
-    xp_running restart "Перезапускаю Xray…"
+    xp_running restart "Перезапускаю Xray…" \
+        "Restarting Xray…"
     xp_service restart
 
-    xp_running verify "Проверяю, что Xray запустился и слушает $SOCKS_HOST:$SOCKS_PORT…"
+    xp_running verify "Проверяю, что Xray запустился и слушает $SOCKS_HOST:$SOCKS_PORT…" \
+        "Checking that Xray has started and listens on $SOCKS_HOST:$SOCKS_PORT…"
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
-        xp_finish ok verify "Готово: новый конфиг применён, Xray работает."
+        xp_finish ok verify "Готово: новый конфиг применён, Xray работает." \
+            "Done: the new config is applied and Xray is running."
         return 0
     fi
     apply_rollback "$_had"
@@ -176,84 +197,104 @@ job_apply() {
 job_rollback_config() {
     xp_steps "test swap restart verify"
     if [ ! -f "$XRAY_CONFIG.bak" ]; then
-        xp_finish failed test "Резервной копии конфига нет."
+        xp_finish failed test "Резервной копии конфига нет." \
+            "There is no config backup."
         return 1
     fi
-    xp_running test "Проверяю резервную копию конфига (xray run -test)…"
+    xp_running test "Проверяю резервную копию конфига (xray run -test)…" \
+        "Checking the config backup (xray run -test)…"
     if ! xp_xray_test "$XRAY_CONFIG.bak"; then
-        xp_finish failed test "Резервная копия не проходит проверку Xray — текущий конфиг не тронут."
+        xp_finish failed test "Резервная копия не проходит проверку Xray — текущий конфиг не тронут." \
+            "The backup does not pass the Xray check; the current config is untouched."
         return 1
     fi
 
-    xp_running swap "Меняю местами текущий и предыдущий конфиг…"
+    xp_running swap "Меняю местами текущий и предыдущий конфиг…" \
+        "Swapping the current and the previous config…"
     _prev=$RUN_DIR/xray-panel-prev.json
     _had=0
     if [ -f "$XRAY_CONFIG" ]; then
         _had=1
         if ! cp "$XRAY_CONFIG" "$_prev"; then
-            xp_finish failed swap "Не удалось сохранить текущий конфиг — ничего не изменено."
+            xp_finish failed swap "Не удалось сохранить текущий конфиг — ничего не изменено." \
+                "Could not save the current config; nothing was changed."
             return 1
         fi
         chmod 600 "$_prev"
     fi
     if ! xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
         rm -f "$_prev"
-        xp_finish failed swap "Не удалось записать конфиг — ничего не изменено."
+        xp_finish failed swap "Не удалось записать конфиг — ничего не изменено." \
+            "Could not write the config; nothing was changed."
         return 1
     fi
 
-    xp_running restart "Перезапускаю Xray…"
+    xp_running restart "Перезапускаю Xray…" \
+        "Restarting Xray…"
     xp_service restart
-    xp_running verify "Проверяю работу Xray…"
+    xp_running verify "Проверяю работу Xray…" \
+        "Checking that Xray works…"
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
         if [ "$_had" = 1 ]; then
             xp_copy_secure "$_prev" "$XRAY_CONFIG.bak"
         fi
         rm -f "$_prev"
-        xp_finish ok verify "Предыдущий конфиг возвращён и работает. Тот, что был до него, сохранён как резервная копия — можно переключиться обратно."
+        xp_finish ok verify "Предыдущий конфиг возвращён и работает. Тот, что был до него, сохранён как резервная копия — можно переключиться обратно." \
+            "The previous config is restored and works. The one before it is saved as the backup, so you can switch back."
         return 0
     fi
 
     XP_FAILED_STEP=$XP_CUR_STEP
     xp_steps_add rollback
-    xp_running rollback "Предыдущий конфиг не заработал — возвращаю текущий…"
+    xp_running rollback "Предыдущий конфиг не заработал — возвращаю текущий…" \
+        "The previous config did not work, restoring the current one…"
     if [ "$_had" = 1 ] && xp_install_config "$_prev" "$XRAY_CONFIG"; then
         rm -f "$_prev"
         xp_service restart
         if xp_wait_healthy "$APPLY_TIMEOUT"; then
-            xp_finish rolled_back rollback "Предыдущий конфиг не заработал, поэтому оставлен текущий. Туннель работает как раньше."
+            xp_finish rolled_back rollback "Предыдущий конфиг не заработал, поэтому оставлен текущий. Туннель работает как раньше." \
+                "The previous config did not work, so the current one is kept. The tunnel works as before."
             return 1
         fi
     fi
     rm -f "$_prev"
-    xp_finish critical rollback "Xray не запускается ни с одним из конфигов. Посмотрите журнал ниже."
+    xp_finish critical rollback "Xray не запускается ни с одним из конфигов. Посмотрите журнал ниже." \
+        "Xray does not start with either config. See the log below."
     return 1
 }
 
 job_restart() {
     xp_steps "restart verify"
-    xp_running restart "Перезапускаю Xray…"
+    xp_running restart "Перезапускаю Xray…" \
+        "Restarting Xray…"
     xp_service restart
-    xp_running verify "Проверяю работу Xray…"
+    xp_running verify "Проверяю работу Xray…" \
+        "Checking that Xray works…"
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
-        xp_finish ok verify "Xray перезапущен и работает."
+        xp_finish ok verify "Xray перезапущен и работает." \
+            "Xray has been restarted and is running."
         return 0
     fi
-    xp_finish failed verify "Xray не запустился после перезапуска. Посмотрите журнал ниже и раздел «Логи Xray»."
+    xp_finish failed verify "Xray не запустился после перезапуска. Посмотрите журнал ниже и раздел «Журнал Xray»." \
+        "Xray did not start after the restart. See the log below and the “Xray log” section."
     return 1
 }
 
 # Перезапуск от сторожа (log-guard.sh): Xray упал или не слушает порт.
 job_watchdog() {
     xp_steps "restart verify"
-    xp_running restart "Сторож: Xray не работал — перезапускаю…"
+    xp_running restart "Сторож: Xray не работал — перезапускаю…" \
+        "Watchdog: Xray was not running, restarting it…"
     xp_service restart
-    xp_running verify "Проверяю работу Xray…"
+    xp_running verify "Проверяю работу Xray…" \
+        "Checking that Xray works…"
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
-        xp_finish ok verify "Сторож перезапустил Xray — он снова работает."
+        xp_finish ok verify "Сторож перезапустил Xray — он снова работает." \
+            "The watchdog restarted Xray and it works again."
         return 0
     fi
-    xp_finish failed verify "Сторож перезапустил Xray, но он не заработал. Причина — в журнале ниже и в разделе «Журнал Xray»."
+    xp_finish failed verify "Сторож перезапустил Xray, но он не заработал. Причина — в журнале ниже и в разделе «Журнал Xray»." \
+        "The watchdog restarted Xray, but it did not start working. The reason is in the log below and in the “Xray log” section."
     return 1
 }
 
@@ -266,7 +307,8 @@ job_watchdog() {
 # api.lua). Строки вывода sub.lua — в журнал, последняя — итог.
 job_sub_update() {
     xp_steps "download save"
-    xp_running download "Скачиваю подписку…"
+    xp_running download "Скачиваю подписку…" \
+        "Downloading the subscription…"
     _su_out=$RUN_DIR/xray-panel-sub-out.$JOB_ID
     "$LUA_BIN" "$XP_SELF_DIR/sub.lua" update "$JOB_ID" "$1" </dev/null >"$_su_out" 2>&1 9>&-
     _su_rc=$?
@@ -276,24 +318,29 @@ job_sub_update() {
     _su_msg=$(tail -n 1 "$_su_out" | xp_redact)
     rm -f "$_su_out"
     if [ "$_su_rc" -eq 0 ]; then
-        xp_running save "Список серверов сохранён"
+        xp_running save "Список серверов сохранён" \
+            "Server list saved"
         chmod 600 "$SUB_FILE" 2>/dev/null
         xp_finish ok save "$_su_msg"
         return 0
     fi
-    xp_finish failed download "${_su_msg:-Не удалось обновить подписку.}"
+    xp_finish failed download "${_su_msg:-Не удалось обновить подписку.}" \
+        "${_su_msg:-Could not update the subscription.}"
     return 1
 }
 
 job_sub_delete() {
     xp_steps "delete"
-    xp_running delete "Удаляю подписку…"
+    xp_running delete "Удаляю подписку…" \
+        "Deleting the subscription…"
     rm -f "$SUB_FILE" "$SUB_PREFS" "$SUB_ACTIVE" "$SUB_STATE" "$FAILOVER_STATE"
     if [ -f "$SUB_FILE" ]; then
-        xp_finish failed delete "Не удалось удалить файл подписки $SUB_FILE."
+        xp_finish failed delete "Не удалось удалить файл подписки $SUB_FILE." \
+            "Could not delete the subscription file $SUB_FILE."
         return 1
     fi
-    xp_finish ok delete "Подписка удалена. Текущий сервер продолжает работать."
+    xp_finish ok delete "Подписка удалена. Текущий сервер продолжает работать." \
+        "The subscription is deleted. The current server keeps working."
 }
 
 fo_cleanup() {
@@ -306,12 +353,14 @@ fo_cleanup() {
 # не заработал — вернуть прежний конфиг.
 job_failover() {
     xp_steps "select switch probe"
-    xp_running select "Выбираю сервер из подписки…"
+    xp_running select "Выбираю сервер из подписки…" \
+        "Choosing a server from the subscription…"
     _fo_list=$RUN_DIR/xray-panel-failover.$JOB_ID
     if ! "$LUA_BIN" "$XP_SELF_DIR/sub.lua" candidates "$JOB_ID" </dev/null >"$_fo_list" 2>>"$JOB_LOG" 9>&-; then
         _fo_msg=$(head -n 1 "$_fo_list")
         fo_cleanup
-        xp_finish failed select "Переключить сервер нельзя: ${_fo_msg:-нет данных о подписке}."
+        xp_finish failed select "Переключить сервер нельзя: ${_fo_msg:-нет данных о подписке}." \
+            "Cannot switch the server: ${_fo_msg:-no subscription data}."
         return 1
     fi
     _fo_total=$(grep -c . "$_fo_list")
@@ -327,54 +376,68 @@ job_failover() {
         _fo_name=${_fo_rest#*"$XP_TAB"}
         case $_fo_n in '' | *[!0-9]*) continue ;; esac
         _fo_cand=$RUN_DIR/xray-panel-candidate.$JOB_ID-$_fo_n.json
-        xp_running switch "Пробую сервер «$_fo_name» ($_fo_i из $_fo_total)…"
+        xp_running switch "Пробую сервер «$_fo_name» ($_fo_i из $_fo_total)…" \
+            "Trying server “$_fo_name” ($_fo_i of $_fo_total)…"
         if ! xp_xray_test "$_fo_cand"; then
-            xp_log "Xray отклонил конфиг сервера «$_fo_name» — пропускаю"
+            xp_log "Xray отклонил конфиг сервера «$_fo_name» — пропускаю" \
+                "Xray rejected the config of server “$_fo_name”, skipping it"
             continue
         fi
         if [ "$_fo_backed" = 0 ]; then
             if [ -f "$XRAY_CONFIG" ] && ! xp_copy_secure "$XRAY_CONFIG" "$XRAY_CONFIG.bak"; then
                 fo_cleanup
-                xp_finish failed switch "Не удалось сохранить резервную копию конфига — ничего не изменено."
+                xp_finish failed switch "Не удалось сохранить резервную копию конфига — ничего не изменено." \
+                    "Could not save the config backup; nothing was changed."
                 return 1
             fi
             _fo_backed=1
         fi
         if ! xp_install_config "$_fo_cand" "$XRAY_CONFIG"; then
-            xp_log "Не удалось записать конфиг сервера «$_fo_name»"
+            xp_log "Не удалось записать конфиг сервера «$_fo_name»" \
+                "Could not write the config of server “$_fo_name”"
             break
         fi
         xp_service restart
         if xp_wait_healthy "$APPLY_TIMEOUT"; then
-            xp_running probe "Проверяю, что через сервер «$_fo_name» открываются сайты…"
+            xp_running probe "Проверяю, что через сервер «$_fo_name» открываются сайты…" \
+                "Checking that sites open through server “$_fo_name”…"
             if xp_probe_socks; then
                 "$LUA_BIN" "$XP_SELF_DIR/sub.lua" activate "$_fo_key" </dev/null >/dev/null 2>>"$JOB_LOG" 9>&-
                 fo_cleanup
-                xp_guard_event "автопереключение: переключился на сервер «$_fo_name» — сайты открываются"
-                xp_finish ok probe "Переключился на сервер «$_fo_name»: через него открываются сайты. Прежний конфиг сохранён как резервная копия."
+                xp_guard_event "автопереключение: переключился на сервер «$_fo_name» — сайты открываются" \
+                    "failover: switched to server “$_fo_name”, sites open"
+                xp_finish ok probe "Переключился на сервер «$_fo_name»: через него открываются сайты. Прежний конфиг сохранён как резервная копия." \
+                    "Switched to server “$_fo_name”: sites open through it. The previous config is saved as the backup."
                 return 0
             fi
         fi
-        xp_log "Сервер «$_fo_name» не заработал"
+        xp_log "Сервер «$_fo_name» не заработал" \
+            "Server “$_fo_name” did not work"
     done
     fo_cleanup
     if [ "$_fo_backed" = 0 ]; then
-        xp_finish failed switch "Xray не принял конфиг ни одного сервера подписки — текущий конфиг не тронут."
+        xp_finish failed switch "Xray не принял конфиг ни одного сервера подписки — текущий конфиг не тронут." \
+            "Xray did not accept the config of any subscription server; the current config is untouched."
         return 1
     fi
     XP_FAILED_STEP=$XP_CUR_STEP
     xp_steps_add rollback
-    xp_running rollback "Ни один сервер не заработал — возвращаю прежний…"
+    xp_running rollback "Ни один сервер не заработал — возвращаю прежний…" \
+        "No server worked, restoring the previous one…"
     if [ -f "$XRAY_CONFIG.bak" ] && xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
         xp_service restart
         if xp_wait_healthy "$APPLY_TIMEOUT"; then
-            xp_guard_event "автопереключение: ни один сервер подписки не заработал — оставлен прежний"
-            xp_finish rolled_back rollback "Ни один сервер подписки не заработал, поэтому оставлен прежний. Возможно, дело не в серверах: проверьте подписку у провайдера."
+            xp_guard_event "автопереключение: ни один сервер подписки не заработал — оставлен прежний" \
+                "failover: no subscription server worked, the previous one is kept"
+            xp_finish rolled_back rollback "Ни один сервер подписки не заработал, поэтому оставлен прежний. Возможно, дело не в серверах: проверьте подписку у провайдера." \
+                "No subscription server worked, so the previous one is kept. The servers may not be the problem: check the subscription with the provider."
             return 1
         fi
     fi
-    xp_guard_event "автопереключение: не удалось вернуть прежний конфиг — нужна ручная проверка"
-    xp_finish critical rollback "Не удалось вернуть прежний конфиг: Xray с ним не запускается. Посмотрите журнал ниже."
+    xp_guard_event "автопереключение: не удалось вернуть прежний конфиг — нужна ручная проверка" \
+        "failover: could not restore the previous config, a manual check is needed"
+    xp_finish critical rollback "Не удалось вернуть прежний конфиг: Xray с ним не запускается. Посмотрите журнал ниже." \
+        "Could not restore the previous config: Xray does not start with it. See the log below."
     return 1
 }
 
@@ -384,52 +447,65 @@ job_failover() {
 
 job_core_check() {
     xp_steps "update compare"
-    xp_running update "Обновляю списки пакетов (opkg update)…"
+    xp_running update "Обновляю списки пакетов (opkg update)…" \
+        "Updating the package lists (opkg update)…"
     if ! xp_run "$OPKG_BIN" update; then
-        xp_finish failed update "opkg update завершился с ошибкой. Проверьте интернет на самом роутере."
+        xp_finish failed update "opkg update завершился с ошибкой. Проверьте интернет на самом роутере." \
+            "opkg update failed. Check the internet connection on the router itself."
         return 1
     fi
-    xp_running compare "Сравниваю версии…"
+    xp_running compare "Сравниваю версии…" \
+        "Comparing versions…"
     _inst=$(xp_opkg_installed)
     _avail=$(xp_opkg_available)
     if [ -z "$_inst" ] && ! xp_pkg_listed xray-core; then
         _cand=$(xp_opkg_candidate)
         xp_write_core_check "" "$_cand" missing
         if [ -f "$XRAY_BIN" ]; then
-            xp_finish ok compare "Пакета xray-core нет в opkg: ядро $XRAY_BIN поставлено другим способом. Панель обновляет только пакет xray-core${_cand:+ (в Entware сейчас версия $_cand)}."
+            xp_finish ok compare "Пакета xray-core нет в opkg: ядро $XRAY_BIN поставлено другим способом. Панель обновляет только пакет xray-core${_cand:+ (в Entware сейчас версия $_cand)}." \
+                "There is no xray-core package in opkg: the core $XRAY_BIN was installed another way. The panel updates only the xray-core package${_cand:+ (Entware now has version $_cand)}."
         else
-            xp_finish ok compare "Ядро Xray не установлено${_cand:+ — в Entware доступна версия $_cand}. Установите его кнопкой «Установить ядро»."
+            xp_finish ok compare "Ядро Xray не установлено${_cand:+ — в Entware доступна версия $_cand}. Установите его кнопкой «Установить ядро»." \
+                "The Xray core is not installed${_cand:+; Entware has version $_cand}. Install it with the “Install the core” button."
         fi
         return 0
     fi
     xp_write_core_check "$_inst" "$_avail"
     if [ -n "$_avail" ]; then
-        xp_finish ok compare "Доступна новая версия xray-core: $_avail (установлена ${_inst:-неизвестно})."
+        xp_finish ok compare "Доступна новая версия xray-core: $_avail (установлена ${_inst:-неизвестно})." \
+            "A new xray-core version is available: $_avail (installed: ${_inst:-unknown})."
     else
-        xp_finish ok compare "Установлена последняя версия xray-core (${_inst:-неизвестно})."
+        xp_finish ok compare "Установлена последняя версия xray-core (${_inst:-неизвестно})." \
+            "The latest xray-core version is installed (${_inst:-unknown})."
     fi
     return 0
 }
 
 # Откат ядра после неудачного обновления.
+# core_rollback "причина" "reason"
 core_rollback() {
-    _reason=$1
+    xp_tr "$1" "${2:-$1}"
+    _reason=$XP_T
     XP_FAILED_STEP=$XP_CUR_STEP
     xp_steps_add rollback
-    xp_running rollback "Откатываю ядро: $_reason…"
+    xp_running rollback "Откатываю ядро: $_reason…" \
+        "Rolling back the core: $_reason…"
     xp_service stop
     if ! mv -f "$XRAY_BIN.bak" "$XRAY_BIN"; then
-        xp_finish critical rollback "Обновление не удалось ($_reason), и не получилось вернуть xray.bak. Нужна ручная проверка."
+        xp_finish critical rollback "Обновление не удалось ($_reason), и не получилось вернуть xray.bak. Нужна ручная проверка." \
+            "The upgrade failed ($_reason), and xray.bak could not be restored. A manual check is needed."
         return 1
     fi
     core_restore_files
     xp_forget_versions
     xp_service start
     if xp_wait_healthy "$UPGRADE_TIMEOUT"; then
-        xp_finish rolled_back rollback "Обновление не удалось ($_reason). Возвращена предыдущая версия ядра — Xray работает. opkg может показывать новую версию как установленную, хотя работает прежняя."
+        xp_finish rolled_back rollback "Обновление не удалось ($_reason). Возвращена предыдущая версия ядра — Xray работает. opkg может показывать новую версию как установленную, хотя работает прежняя." \
+            "The upgrade failed ($_reason). The previous core version is restored and Xray is running. opkg may show the new version as installed, although the previous one is running."
         return 1
     fi
-    xp_finish critical rollback "Обновление не удалось ($_reason), и предыдущая версия ядра тоже не запустилась. Нужна ручная проверка."
+    xp_finish critical rollback "Обновление не удалось ($_reason), и предыдущая версия ядра тоже не запустилась. Нужна ручная проверка." \
+        "The upgrade failed ($_reason), and the previous core version did not start either. A manual check is needed."
     return 1
 }
 
@@ -437,11 +513,13 @@ core_rollback() {
 core_restore_files() {
     if [ -f "$RUN_DIR/xray-panel-init.saved" ] && [ "$(xp_md5 "$XRAY_INIT")" != "$_init_sum" ]; then
         cp -p "$RUN_DIR/xray-panel-init.saved" "$XRAY_INIT"
-        xp_log "opkg изменил $XRAY_INIT — восстановлена ваша версия (с лимитами памяти)"
+        xp_log "opkg изменил $XRAY_INIT — восстановлена ваша версия (с лимитами памяти)" \
+            "opkg changed $XRAY_INIT; your version (with memory limits) is restored"
     fi
     if [ -f "$RUN_DIR/xray-panel-config.saved" ] && [ "$(xp_md5 "$XRAY_CONFIG")" != "$_cfg_sum" ]; then
         xp_install_config "$RUN_DIR/xray-panel-config.saved" "$XRAY_CONFIG"
-        xp_log "opkg изменил $XRAY_CONFIG — восстановлен рабочий конфиг"
+        xp_log "opkg изменил $XRAY_CONFIG — восстановлен рабочий конфиг" \
+            "opkg changed $XRAY_CONFIG; the working config is restored"
     fi
 }
 
@@ -452,23 +530,28 @@ core_cleanup() {
 job_core_upgrade() {
     xp_steps "prepare install check restart verify"
     if [ ! -f "$XRAY_BIN" ]; then
-        xp_finish failed prepare "Ядро Xray не установлено ($XRAY_BIN нет) — установите его кнопкой «Установить ядро»."
+        xp_finish failed prepare "Ядро Xray не установлено ($XRAY_BIN нет) — установите его кнопкой «Установить ядро»." \
+            "The Xray core is not installed ($XRAY_BIN is missing): install it with the “Install the core” button."
         return 1
     fi
-    xp_running prepare "Проверяю наличие обновления (opkg update)…"
+    xp_running prepare "Проверяю наличие обновления (opkg update)…" \
+        "Checking for an update (opkg update)…"
     if ! xp_run "$OPKG_BIN" update; then
-        xp_finish failed prepare "opkg update завершился с ошибкой. Проверьте интернет на самом роутере."
+        xp_finish failed prepare "opkg update завершился с ошибкой. Проверьте интернет на самом роутере." \
+            "opkg update failed. Check the internet connection on the router itself."
         return 1
     fi
     _old=$(xp_opkg_installed)
     _new=$(xp_opkg_available)
     if [ -z "$_old" ] && ! xp_pkg_listed xray-core; then
-        xp_finish failed prepare "Пакета xray-core нет в opkg: ядро $XRAY_BIN поставлено другим способом, и обновить его через opkg нельзя. Обновляйте его тем же способом, каким ставили."
+        xp_finish failed prepare "Пакета xray-core нет в opkg: ядро $XRAY_BIN поставлено другим способом, и обновить его через opkg нельзя. Обновляйте его тем же способом, каким ставили." \
+            "There is no xray-core package in opkg: the core $XRAY_BIN was installed another way and cannot be updated through opkg. Update it the same way you installed it."
         return 1
     fi
     if [ -z "$_new" ]; then
         xp_write_core_check "$_old" ""
-        xp_finish ok prepare "Установлена последняя версия xray-core (${_old:-неизвестно}) — обновлять нечего."
+        xp_finish ok prepare "Установлена последняя версия xray-core (${_old:-неизвестно}) — обновлять нечего." \
+            "The latest xray-core version is installed (${_old:-unknown}); there is nothing to update."
         return 0
     fi
 
@@ -478,29 +561,33 @@ job_core_upgrade() {
     _free_kb=$(xp_free_kb "${XRAY_BIN%/*}")
     case $_free_kb in '' | *[!0-9]*) _free_kb=0 ;; esac
     if [ "$_free_kb" -lt "$_need_kb" ]; then
-        xp_finish failed prepare "Недостаточно места на накопителе: свободно $((_free_kb / 1024)) МБ, нужно $((_need_kb / 1024)) МБ."
+        xp_finish failed prepare "Недостаточно места на накопителе: свободно $((_free_kb / 1024)) МБ, нужно $((_need_kb / 1024)) МБ." \
+            "Not enough space on the drive: $((_free_kb / 1024)) MB free, $((_need_kb / 1024)) MB needed."
         return 1
     fi
 
-    xp_running prepare "Сохраняю копию текущего ядра (xray.bak)…"
+    xp_running prepare "Сохраняю копию текущего ядра (xray.bak)…" \
+        "Saving a copy of the current core (xray.bak)…"
     _init_sum=$(xp_md5 "$XRAY_INIT")
     _cfg_sum=$(xp_md5 "$XRAY_CONFIG")
     [ -f "$XRAY_INIT" ] && cp -p "$XRAY_INIT" "$RUN_DIR/xray-panel-init.saved"
     [ -f "$XRAY_CONFIG" ] && cp "$XRAY_CONFIG" "$RUN_DIR/xray-panel-config.saved"
     if ! xp_copy_bin "$XRAY_BIN" "$XRAY_BIN.bak"; then
         core_cleanup
-        xp_finish failed prepare "Не удалось сохранить копию ядра — обновление отменено, ничего не изменено."
+        xp_finish failed prepare "Не удалось сохранить копию ядра — обновление отменено, ничего не изменено." \
+            "Could not save a copy of the core; the upgrade is cancelled and nothing was changed."
         return 1
     fi
     _old_sum=$(xp_md5 "$XRAY_BIN")
 
-    xp_running install "Скачиваю и устанавливаю xray-core $_new (только этот пакет)…"
+    xp_running install "Скачиваю и устанавливаю xray-core $_new (только этот пакет)…" \
+        "Downloading and installing xray-core $_new (only this package)…"
     mkdir -p "$OPKG_TMP_DIR" 2>/dev/null
     if ! xp_run "$OPKG_BIN" --tmp-dir "$OPKG_TMP_DIR" upgrade xray-core; then
         if tail -n 20 "$JOB_LOG" | grep -qi 'lock'; then
-            core_rollback "opkg занят другим процессом"
+            core_rollback "opkg занят другим процессом" "opkg is busy with another process"
         else
-            core_rollback "opkg не смог установить пакет"
+            core_rollback "opkg не смог установить пакет" "opkg could not install the package"
         fi
         core_cleanup
         return 1
@@ -509,108 +596,129 @@ job_core_upgrade() {
     xp_forget_versions
     if [ "$(xp_md5 "$XRAY_BIN")" = "$_old_sum" ]; then
         core_cleanup
-        xp_finish failed install "opkg завершился без ошибок, но бинарник не изменился. Обновление не установлено; резервная копия совпадает с текущим ядром."
+        xp_finish failed install "opkg завершился без ошибок, но бинарник не изменился. Обновление не установлено; резервная копия совпадает с текущим ядром." \
+            "opkg finished without errors, but the binary did not change. The upgrade was not installed; the backup is the same as the current core."
         return 1
     fi
 
-    xp_running check "Проверяю новое ядро (xray version и xray run -test)…"
+    xp_running check "Проверяю новое ядро (xray version и xray run -test)…" \
+        "Checking the new core (xray version and xray run -test)…"
     if ! xp_run "$XRAY_BIN" version; then
-        core_rollback "новое ядро не запускается на этом роутере"
+        core_rollback "новое ядро не запускается на этом роутере" "the new core does not start on this router"
         core_cleanup
         return 1
     fi
     if ! xp_xray_test "$XRAY_CONFIG"; then
-        core_rollback "новое ядро не принимает текущий конфиг"
+        core_rollback "новое ядро не принимает текущий конфиг" "the new core does not accept the current config"
         core_cleanup
         return 1
     fi
 
-    xp_running restart "Перезапускаю Xray с новым ядром…"
+    xp_running restart "Перезапускаю Xray с новым ядром…" \
+        "Restarting Xray with the new core…"
     xp_service restart
 
-    xp_running verify "Проверяю работу нового ядра (запуск до $UPGRADE_TIMEOUT с, наблюдение $UPGRADE_SOAK с)…"
+    xp_running verify "Проверяю работу нового ядра (запуск до $UPGRADE_TIMEOUT с, наблюдение $UPGRADE_SOAK с)…" \
+        "Checking the new core (start within $UPGRADE_TIMEOUT s, observation for $UPGRADE_SOAK s)…"
     if ! xp_wait_healthy "$UPGRADE_TIMEOUT"; then
-        core_rollback "Xray с новым ядром не запустился"
+        core_rollback "Xray с новым ядром не запустился" "Xray did not start with the new core"
         core_cleanup
         return 1
     fi
     if ! xp_soak "$UPGRADE_SOAK"; then
-        core_rollback "Xray с новым ядром упал в первые секунды работы"
+        core_rollback "Xray с новым ядром упал в первые секунды работы" "Xray crashed within the first seconds with the new core"
         core_cleanup
         return 1
     fi
     core_cleanup
     _inst=$(xp_opkg_installed)
     xp_write_core_check "${_inst:-$_new}" ""
-    xp_finish ok verify "Готово: xray-core обновлён до ${_inst:-$_new}. Предыдущая версия сохранена в xray.bak."
+    xp_finish ok verify "Готово: xray-core обновлён до ${_inst:-$_new}. Предыдущая версия сохранена в xray.bak." \
+        "Done: xray-core is upgraded to ${_inst:-$_new}. The previous version is saved as xray.bak."
     return 0
 }
 
 job_core_rollback() {
     xp_steps "check swap restart verify"
     if [ ! -f "$XRAY_BIN.bak" ]; then
-        xp_finish failed check "Резервной копии ядра (xray.bak) нет."
+        xp_finish failed check "Резервной копии ядра (xray.bak) нет." \
+            "There is no core backup (xray.bak)."
         return 1
     fi
-    xp_running check "Проверяю резервное ядро…"
+    xp_running check "Проверяю резервное ядро…" \
+        "Checking the backup core…"
     if ! xp_run "$XRAY_BIN.bak" version; then
-        xp_finish failed check "Резервная копия ядра не запускается — текущее ядро не тронуто."
+        xp_finish failed check "Резервная копия ядра не запускается — текущее ядро не тронуто." \
+            "The backup core does not start; the current core is untouched."
         return 1
     fi
     if ! xp_xray_test "$XRAY_CONFIG" "$XRAY_BIN.bak"; then
-        xp_finish failed check "Резервное ядро не принимает текущий конфиг — текущее ядро не тронуто."
+        xp_finish failed check "Резервное ядро не принимает текущий конфиг — текущее ядро не тронуто." \
+            "The backup core does not accept the current config; the current core is untouched."
         return 1
     fi
 
-    xp_running swap "Меняю ядро на резервную версию…"
+    xp_running swap "Меняю ядро на резервную версию…" \
+        "Switching to the backup core…"
     xp_service stop
     if ! mv -f "$XRAY_BIN" "$XRAY_BIN.prev"; then
         xp_service start
-        xp_finish failed swap "Не удалось переименовать текущее ядро — ничего не изменено."
+        xp_finish failed swap "Не удалось переименовать текущее ядро — ничего не изменено." \
+            "Could not rename the current core; nothing was changed."
         return 1
     fi
     if ! mv -f "$XRAY_BIN.bak" "$XRAY_BIN"; then
         mv -f "$XRAY_BIN.prev" "$XRAY_BIN"
         xp_service start
-        xp_finish failed swap "Не удалось подставить резервное ядро — ничего не изменено."
+        xp_finish failed swap "Не удалось подставить резервное ядро — ничего не изменено." \
+            "Could not put the backup core in place; nothing was changed."
         return 1
     fi
     xp_forget_versions
 
-    xp_running restart "Запускаю Xray с резервным ядром…"
+    xp_running restart "Запускаю Xray с резервным ядром…" \
+        "Starting Xray with the backup core…"
     xp_service start
-    xp_running verify "Проверяю работу Xray…"
+    xp_running verify "Проверяю работу Xray…" \
+        "Checking that Xray works…"
     if xp_wait_healthy "$UPGRADE_TIMEOUT"; then
         mv -f "$XRAY_BIN.prev" "$XRAY_BIN.bak"
-        xp_finish ok verify "Ядро переключено на резервную версию. Прежнее ядро сохранено как резервное — можно переключиться обратно."
+        xp_finish ok verify "Ядро переключено на резервную версию. Прежнее ядро сохранено как резервное — можно переключиться обратно." \
+            "The core is switched to the backup version. The previous core is kept as the backup, so you can switch back."
         return 0
     fi
 
     XP_FAILED_STEP=$XP_CUR_STEP
     xp_steps_add rollback
-    xp_running rollback "Резервное ядро не заработало — возвращаю прежнее…"
+    xp_running rollback "Резервное ядро не заработало — возвращаю прежнее…" \
+        "The backup core did not work, restoring the previous one…"
     xp_service stop
     mv -f "$XRAY_BIN" "$XRAY_BIN.bak"
     mv -f "$XRAY_BIN.prev" "$XRAY_BIN"
     xp_forget_versions
     xp_service start
     if xp_wait_healthy "$UPGRADE_TIMEOUT"; then
-        xp_finish rolled_back rollback "Резервное ядро не заработало, поэтому оставлено прежнее. Xray работает."
+        xp_finish rolled_back rollback "Резервное ядро не заработало, поэтому оставлено прежнее. Xray работает." \
+            "The backup core did not work, so the previous one is kept. Xray is running."
         return 1
     fi
-    xp_finish critical rollback "Xray не запускается ни с одним ядром. Нужна ручная проверка."
+    xp_finish critical rollback "Xray не запускается ни с одним ядром. Нужна ручная проверка." \
+        "Xray does not start with either core. A manual check is needed."
     return 1
 }
 
 job_core_delete_backup() {
     xp_steps "delete"
-    xp_running delete "Удаляю резервную копию ядра…"
+    xp_running delete "Удаляю резервную копию ядра…" \
+        "Deleting the core backup…"
     if rm -f "$XRAY_BIN.bak"; then
         xp_forget_versions
-        xp_finish ok delete "Резервная копия ядра удалена."
+        xp_finish ok delete "Резервная копия ядра удалена." \
+            "The core backup is deleted."
         return 0
     fi
-    xp_finish failed delete "Не удалось удалить xray.bak."
+    xp_finish failed delete "Не удалось удалить xray.bak." \
+        "Could not delete xray.bak."
     return 1
 }
 
@@ -632,66 +740,82 @@ job_core_install() {
     [ "$_need_init" = 1 ] && _steps="$_steps init"
     [ -f "$XRAY_CONFIG" ] && _steps="$_steps test restart verify"
     xp_steps "$_steps"
-    xp_running prepare "Проверяю, что уже установлено…"
+    xp_running prepare "Проверяю, что уже установлено…" \
+        "Checking what is already installed…"
     if [ "$_need_bin" = 0 ] && [ "$_need_init" = 0 ]; then
-        xp_finish ok prepare "Ядро и скрипт автозапуска уже установлены — делать ничего не нужно."
+        xp_finish ok prepare "Ядро и скрипт автозапуска уже установлены — делать ничего не нужно." \
+            "The core and the startup script are already installed; nothing to do."
         return 0
     fi
     if _pid=$(xp_xray_pid); then
         if [ "$_need_bin" = 1 ]; then
-            xp_finish failed prepare "Xray уже работает (PID $_pid), но не из $XRAY_BIN. Укажите правильный путь в XRAY_BIN в panel.conf панели — второе ядро панель ставить не будет."
+            xp_finish failed prepare "Xray уже работает (PID $_pid), но не из $XRAY_BIN. Укажите правильный путь в XRAY_BIN в panel.conf панели — второе ядро панель ставить не будет." \
+                "Xray is already running (PID $_pid), but not from $XRAY_BIN. Set the right path in XRAY_BIN in the panel's panel.conf: the panel will not install a second core."
         else
-            xp_finish failed prepare "Xray уже работает (PID $_pid), но скрипта $XRAY_INIT нет — значит, его запускает что-то другое. Чтобы не получилось два Xray, панель не создаёт скрипт сама: укажите ваш скрипт в XRAY_INIT в panel.conf панели."
+            xp_finish failed prepare "Xray уже работает (PID $_pid), но скрипта $XRAY_INIT нет — значит, его запускает что-то другое. Чтобы не получилось два Xray, панель не создаёт скрипт сама: укажите ваш скрипт в XRAY_INIT в panel.conf панели." \
+                "Xray is already running (PID $_pid), but there is no $XRAY_INIT script, so something else starts it. To avoid two Xray instances, the panel does not create the script itself: set your script in XRAY_INIT in the panel's panel.conf."
         fi
         return 1
     fi
     if [ "$_need_init" = 1 ]; then
         _others=$(xp_other_xray_inits)
         if [ -n "$_others" ]; then
-            xp_finish failed prepare "Xray уже запускается скриптом ${_others% } в ${XRAY_INIT%/*}. Чтобы не получилось два Xray, панель не создаёт ${XRAY_INIT##*/}: укажите этот скрипт в XRAY_INIT в panel.conf панели."
+            xp_finish failed prepare "Xray уже запускается скриптом ${_others% } в ${XRAY_INIT%/*}. Чтобы не получилось два Xray, панель не создаёт ${XRAY_INIT##*/}: укажите этот скрипт в XRAY_INIT в panel.conf панели." \
+                "Xray is already started by the script ${_others% } in ${XRAY_INIT%/*}. To avoid two Xray instances, the panel does not create ${XRAY_INIT##*/}: set this script in XRAY_INIT in the panel's panel.conf."
             return 1
         fi
     fi
 
     if [ "$_need_bin" = 1 ]; then
-        xp_running prepare "Обновляю списки пакетов (opkg update)…"
+        xp_running prepare "Обновляю списки пакетов (opkg update)…" \
+            "Updating the package lists (opkg update)…"
         if ! xp_run "$OPKG_BIN" update; then
-            xp_finish failed prepare "opkg update завершился с ошибкой. Проверьте интернет на самом роутере."
+            xp_finish failed prepare "opkg update завершился с ошибкой. Проверьте интернет на самом роутере." \
+                "opkg update failed. Check the internet connection on the router itself."
             return 1
         fi
         _free_kb=$(xp_free_kb "${XRAY_BIN%/*}")
         case $_free_kb in '' | *[!0-9]*) _free_kb=0 ;; esac
         if [ "$_free_kb" -lt $((UPGRADE_MIN_FREE_MB * 1024)) ]; then
-            xp_finish failed prepare "Недостаточно места на накопителе: свободно $((_free_kb / 1024)) МБ, нужно $UPGRADE_MIN_FREE_MB МБ."
+            xp_finish failed prepare "Недостаточно места на накопителе: свободно $((_free_kb / 1024)) МБ, нужно $UPGRADE_MIN_FREE_MB МБ." \
+                "Not enough space on the drive: $((_free_kb / 1024)) MB free, $UPGRADE_MIN_FREE_MB MB needed."
             return 1
         fi
 
-        xp_running install "Скачиваю и устанавливаю xray-core (только этот пакет, около 11 МБ)…"
+        xp_running install "Скачиваю и устанавливаю xray-core (только этот пакет, около 11 МБ)…" \
+            "Downloading and installing xray-core (only this package, about 11 MB)…"
         mkdir -p "$OPKG_TMP_DIR" 2>/dev/null
         if ! xp_run "$OPKG_BIN" --tmp-dir "$OPKG_TMP_DIR" install xray-core; then
             if tail -n 20 "$JOB_LOG" | grep -qi 'lock'; then
-                xp_finish failed install "opkg занят другим процессом — повторите через пару минут."
+                xp_finish failed install "opkg занят другим процессом — повторите через пару минут." \
+                    "opkg is busy with another process: try again in a couple of minutes."
             else
-                xp_finish failed install "opkg не смог установить xray-core. Причина — в журнале ниже; проверьте интернет на самом роутере."
+                xp_finish failed install "opkg не смог установить xray-core. Причина — в журнале ниже; проверьте интернет на самом роутере." \
+                    "opkg could not install xray-core. The reason is in the log below; check the internet connection on the router itself."
             fi
             return 1
         fi
         xp_forget_versions
 
-        xp_running check "Проверяю ядро (xray version)…"
+        xp_running check "Проверяю ядро (xray version)…" \
+            "Checking the core (xray version)…"
         if [ ! -f "$XRAY_BIN" ]; then
-            xp_finish failed check "opkg завершился без ошибок, но $XRAY_BIN не появился. Проверьте XRAY_BIN в panel.conf панели."
+            xp_finish failed check "opkg завершился без ошибок, но $XRAY_BIN не появился. Проверьте XRAY_BIN в panel.conf панели." \
+                "opkg finished without errors, but $XRAY_BIN did not appear. Check XRAY_BIN in the panel's panel.conf."
             return 1
         fi
         if ! xp_run "$XRAY_BIN" version; then
             XP_FAILED_STEP=$XP_CUR_STEP
             xp_steps_add rollback
-            xp_running rollback "Ядро не запускается на этом роутере — удаляю пакет…"
+            xp_running rollback "Ядро не запускается на этом роутере — удаляю пакет…" \
+                "The core does not start on this router, removing the package…"
             if xp_run "$OPKG_BIN" remove xray-core; then
                 xp_forget_versions
-                xp_finish rolled_back rollback "Установленное ядро не запускается на этом роутере, поэтому пакет удалён — всё как было. Причина — в журнале ниже."
+                xp_finish rolled_back rollback "Установленное ядро не запускается на этом роутере, поэтому пакет удалён — всё как было. Причина — в журнале ниже." \
+                    "The installed core does not start on this router, so the package was removed and everything is as before. The reason is in the log below."
             else
-                xp_finish failed rollback "Установленное ядро не запускается на этом роутере, а удалить пакет не получилось. Удалите вручную: opkg remove xray-core"
+                xp_finish failed rollback "Установленное ядро не запускается на этом роутере, а удалить пакет не получилось. Удалите вручную: opkg remove xray-core" \
+                    "The installed core does not start on this router, and the package could not be removed. Remove it manually: opkg remove xray-core"
             fi
             return 1
         fi
@@ -699,40 +823,53 @@ job_core_install() {
 
     [ -d "${XRAY_CONFIG%/*}" ] || mkdir -p "${XRAY_CONFIG%/*}"
     if [ "$_need_init" = 1 ]; then
-        xp_running init "Создаю скрипт автозапуска $XRAY_INIT (с лимитами памяти)…"
+        xp_running init "Создаю скрипт автозапуска $XRAY_INIT (с лимитами памяти)…" \
+            "Creating the startup script $XRAY_INIT (with memory limits)…"
         if ! xp_write_init; then
-            xp_finish failed init "Не удалось создать скрипт автозапуска $XRAY_INIT. Причина — в журнале ниже."
+            xp_finish failed init "Не удалось создать скрипт автозапуска $XRAY_INIT. Причина — в журнале ниже." \
+                "Could not create the startup script $XRAY_INIT. The reason is in the log below."
             return 1
         fi
-        xp_log "Создан $XRAY_INIT: GOMEMLIMIT=$XRAY_GOMEMLIMIT, GOGC=$XRAY_GOGC, конфиги из ${XRAY_CONFIG%/*}"
+        xp_log "Создан $XRAY_INIT: GOMEMLIMIT=$XRAY_GOMEMLIMIT, GOGC=$XRAY_GOGC, конфиги из ${XRAY_CONFIG%/*}" \
+            "Created $XRAY_INIT: GOMEMLIMIT=$XRAY_GOMEMLIMIT, GOGC=$XRAY_GOGC, configs from ${XRAY_CONFIG%/*}"
     fi
 
     if [ "$_need_bin" = 1 ] && [ "$_need_init" = 1 ]; then
-        _done="Ядро и скрипт автозапуска установлены"
+        xp_tr "Ядро и скрипт автозапуска установлены" "The core and the startup script are installed"
+        _done=$XP_T
     elif [ "$_need_bin" = 1 ]; then
-        _done="Ядро установлено"
+        xp_tr "Ядро установлено" "The core is installed"
+        _done=$XP_T
     else
-        _done="Скрипт автозапуска создан"
+        xp_tr "Скрипт автозапуска создан" "The startup script is created"
+        _done=$XP_T
     fi
     if [ ! -f "$XRAY_CONFIG" ]; then
-        xp_finish ok "$XP_CUR_STEP" "$_done. Осталось вставить ссылку vless:// на вкладке «Конфиг» — панель соберёт конфиг и запустит Xray. Затем настройте Proxy0 в Keenetic (инструкция — в README)."
+        xp_finish ok "$XP_CUR_STEP" "$_done. Осталось вставить ссылку vless:// на вкладке «Конфиг» — панель соберёт конфиг и запустит Xray. Затем настройте Proxy0 в Keenetic (инструкция — в README)." \
+            "$_done. Now paste a vless:// link on the “Config” tab: the panel will build the config and start Xray. Then set up Proxy0 in Keenetic (see the README)."
         return 0
     fi
 
-    xp_running test "Проверяю текущий конфиг (xray run -test)…"
+    xp_running test "Проверяю текущий конфиг (xray run -test)…" \
+        "Checking the current config (xray run -test)…"
     if ! xp_xray_test "$XRAY_CONFIG"; then
-        xp_finish failed test "$_done, но текущий конфиг не проходит проверку Xray, поэтому Xray не запускался. Вставьте ссылку заново на вкладке «Конфиг» или исправьте конфиг — причина в журнале ниже."
+        xp_finish failed test "$_done, но текущий конфиг не проходит проверку Xray, поэтому Xray не запускался. Вставьте ссылку заново на вкладке «Конфиг» или исправьте конфиг — причина в журнале ниже." \
+            "$_done, but the current config does not pass the Xray check, so Xray was not started. Paste the link again on the “Config” tab or fix the config; the reason is in the log below."
         return 1
     fi
-    xp_running restart "Запускаю Xray с текущим конфигом…"
+    xp_running restart "Запускаю Xray с текущим конфигом…" \
+        "Starting Xray with the current config…"
     xp_service restart
-    xp_running verify "Проверяю, что Xray запустился и слушает $SOCKS_HOST:$SOCKS_PORT…"
+    xp_running verify "Проверяю, что Xray запустился и слушает $SOCKS_HOST:$SOCKS_PORT…" \
+        "Checking that Xray has started and listens on $SOCKS_HOST:$SOCKS_PORT…"
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
-        xp_finish ok verify "Готово! $_done, Xray работает с текущим конфигом."
+        xp_finish ok verify "Готово! $_done, Xray работает с текущим конфигом." \
+            "Done! $_done, Xray is running with the current config."
         return 0
     fi
     xp_service stop
-    xp_finish failed verify "$_done, но Xray не заработал с текущим конфигом и остановлен. Причина — в журнале ниже и в разделе «Логи Xray»."
+    xp_finish failed verify "$_done, но Xray не заработал с текущим конфигом и остановлен. Причина — в журнале ниже и в разделе «Журнал Xray»." \
+        "$_done, but Xray did not work with the current config and was stopped. The reason is in the log below and in the “Xray log” section."
     return 1
 }
 
@@ -744,7 +881,9 @@ xp_on_signal() {
     rm -f "$CANDIDATE" "$RUN_DIR/xray-panel-check.$$.json" "$RUN_DIR/xray-panel-candidate.$JOB_ID-"*.json \
         "$RUN_DIR/xray-panel-failover.$JOB_ID" "$RUN_DIR/xray-panel-sub-"*".$JOB_ID"
     JOB_FINISHED=$(xp_now)
-    xp_state interrupted "$XP_CUR_STEP" "Задача прервана. Проверьте состояние Xray на вкладке «Статус»."
+    xp_tr "Задача прервана. Проверьте состояние Xray на вкладке «Статус»." \
+        "The task was interrupted. Check the Xray state on the “Status” tab."
+    xp_state interrupted "$XP_CUR_STEP" "$XP_T"
     exit 1
 }
 
@@ -759,7 +898,7 @@ if [ "$XP_ROLE" = launch ]; then
     # Блокировка наша: записать состояние «в очереди» и передать дескриптор 9
     # фоновому воркеру. Воркер отвязан от stdin/stdout/stderr CGI-процесса
     # (иначе lighttpd ждал бы закрытия пайпа) и, если есть setsid, от его сессии.
-    xp_state queued "" "Задача поставлена в очередь…"
+    xp_state queued "" "$(xp_t "Задача поставлена в очередь…" "The task is queued…")"
     if command -v setsid >/dev/null 2>&1; then
         setsid "$SH_BIN" "$0" "$JOB_KIND" "$JOB_ID" worker </dev/null >/dev/null 2>&1 &
     else
@@ -771,7 +910,8 @@ fi
 : >"$JOB_LOG"
 chmod 600 "$JOB_LOG" 2>/dev/null
 trap xp_on_signal HUP INT TERM
-xp_log "Задача «$JOB_KIND» ($JOB_ID) запущена"
+xp_log "Задача «$JOB_KIND» ($JOB_ID) запущена" \
+    "Task “$JOB_KIND” ($JOB_ID) started"
 # Журнал Xray обрезается и без фонового сторожа (LOG_GUARD_INTERVAL=0).
 xp_log_trim
 

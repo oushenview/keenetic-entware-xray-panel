@@ -1,5 +1,7 @@
 # keenetic-entware-xray-panel
 
+**Русский** · [English](README.en.md)
+
 Лёгкая веб-панель для управления **Xray** на роутерах **Keenetic** с **Entware**
 и штатным прокси-подключением **Proxy0**. Открывается с телефона и с компьютера,
 работает без интернета (все файлы на роутере, никаких внешних CDN) и почти не тратит
@@ -13,6 +15,7 @@
 - Установка и обновление ядра `xray-core` в один клик — тоже с автооткатом.
 - Сторож перезапустит Xray, если тот упадёт.
 - Отчёт для диагностики без секретов — чтобы попросить помощи.
+- Интерфейс, сообщения и установщик — на русском и английском (кнопка RU/EN).
 
 > [!WARNING]
 > **Не запускайте `opkg upgrade` без имени пакета.** Он перезапишет
@@ -55,8 +58,8 @@ opkg update && opkg install curl
 cd /opt/tmp && curl -fsSL https://github.com/OushenView/keenetic-entware-xray-panel/archive/refs/heads/main.tar.gz | gzip -dc | tar -xf - && sh keenetic-entware-xray-panel-main/install.sh
 ```
 
-Установщик спросит пароль для входа в панель, а если Xray ещё нет — предложит
-поставить его. В конце он покажет адрес панели, обычно **`http://192.168.1.1:8088/`**;
+Установщик спросит язык панели (русский или английский) и пароль для входа,
+а если Xray ещё нет — предложит поставить его. В конце он покажет адрес панели, обычно **`http://192.168.1.1:8088/`**;
 она открывается только из домашней сети. Параметры установщика — в
 [docs/install.md](docs/install.md#параметры-установщика).
 
@@ -90,6 +93,7 @@ cd /opt/tmp && curl -fsSL https://github.com/OushenView/keenetic-entware-xray-pa
 - [Проверка на роутере](docs/checklist.md)
 - [Как это устроено](docs/how-it-works.md) · [Для разработчиков](docs/development.md) ·
   [История изменений](CHANGELOG.md)
+- [Documentation in English](docs/en/README.md)
 
 ## Лицензия
 
