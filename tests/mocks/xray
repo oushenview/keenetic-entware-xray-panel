@@ -5,6 +5,8 @@
 # эти две строки. Пути @SB@ подставляет tests/lib.sh при создании песочницы.
 #   MOCK_BROKEN: none | version (не запускается) | test (не принимает конфиг)
 #                | crash (падает через 3 с после старта) | crashnow
+#                | novnext (как Xray после 26.11.9: не принимает конфиг, где
+#                  сервер записан вложенно — settings.vnext)
 # Маркеры в конфиге: MOCK_CRASH — демон сразу падает, MOCK_INVALID — run -test
 # отклоняет конфиг. Файл @SB@/ctl/test_fail — run -test отклоняет любой конфиг.
 # Как настоящий Xray, файл не .json/.jsonc (например config.json.bak) не
@@ -20,6 +22,11 @@ if [ -f "$SB/ctl/oom" ]; then
     echo "fatal error: runtime: out of memory" >&2
     exit 2
 fi
+
+fail_vnext() {
+    echo "Failed to start: main: failed to load config files: [$1] > infra/conf: failed to build outbound config with tag proxy > infra/conf: failed to build outbound handler for protocol vless > common/errors: The feature VLESS outbound \"settings.vnext\" has been removed and migrated to flat \"settings\". Please update your config(s) according to release note and documentation."
+    exit 23
+}
 
 fail_test() {
     echo "Xray $MOCK_VERSION (Xray, Penetrates Everything.)"
@@ -89,6 +96,7 @@ if [ "$TEST" = 1 ]; then
         [ -f "$f" ] || fail_test "$f"
         grep -q MOCK_INVALID "$f" && fail_test "$f"
         lua5.4 "$REPO/tests/tools/jcheck.lua" "$f" || fail_test "$f"
+        if [ "$MOCK_BROKEN" = novnext ] && grep -q '"vnext"' "$f"; then fail_vnext "$f"; fi
     done
     echo "Xray $MOCK_VERSION (Xray, Penetrates Everything.)"
     echo "Configuration OK."
@@ -107,6 +115,7 @@ for f in $FILES; do
         echo "Failed to start: main: failed to load config files: [$f] > infra/conf/serial: failed to decode config" >&2
         exit 23
     fi
+    if [ "$MOCK_BROKEN" = novnext ] && grep -q '"vnext"' "$f"; then fail_vnext "$f" >&2; fi
 done
 
 PID=$$

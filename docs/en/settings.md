@@ -12,8 +12,8 @@ the value.
 What to do after a change:
 - of the panel address or port: run `install.sh` again, it rebuilds the web server
   config;
-- of `WATCHDOG_INTERVAL`, `LOG_GUARD_INTERVAL` or `FAILOVER_INTERVAL`:
-  `/opt/etc/init.d/S85xray-panel restart`;
+- of `WATCHDOG_INTERVAL`, `LOG_GUARD_INTERVAL`, `FAILOVER_INTERVAL` or
+  `UPDATE_CHECK_HOURS`: `/opt/etc/init.d/S85xray-panel restart`;
 - of other settings: nothing, the panel rereads the file on every request.
 
 The most commonly needed ones:
@@ -32,6 +32,8 @@ The most commonly needed ones:
 | `FAILOVER_INTERVAL` | `120` | how often (in seconds) to check the tunnel for [failover](manual.md#failover), at most once per 30 seconds; `0` means no checks and no switching. Each check is about 6 KB of traffic through the server |
 | `DIRECT_CHECK_URL` | `https://ya.ru` | the site failover opens directly, bypassing Xray, to find out whether the router has internet access; if it does not respond, `CHECK_URL` is tried too |
 | `SUB_USER_AGENT` | `xray-panel` | which app the panel introduces itself as when downloading the [subscription](manual.md#subscription). If the provider returns a web page or JSON instead of a server list, try `v2rayN` |
+| `UPDATE_CHECK_HOURS` | `24` | how often (in hours) the [watchdog](manual.md#watchdog) finds out whether a new panel version is out (only its description is downloaded, a couple of kilobytes); `0` means never. It installs nothing by itself |
+| `UPDATE_URL` | the latest release on GitHub | where the panel downloads new versions from: a directory with the files `update.txt` and `xray-panel-X.Y.Z.tar.gz`. Useful if you keep your own copy of the releases |
 | `APPLY_TIMEOUT` | `10` | how many seconds to wait for Xray to start after applying a config |
 | `UPGRADE_SOAK` | `15` | how many seconds to watch the new core after an upgrade |
 | `UPGRADE_MIN_FREE_MB` | `128` | minimum free space on `/opt` for a core upgrade |

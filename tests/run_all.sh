@@ -87,10 +87,12 @@ step_result() {
 }
 
 # Все sh-скрипты проекта (моки тоже: они запускаются под sh).
-SH_FILES="bin/common.sh bin/job.sh bin/log-guard.sh bin/tunnel-check.sh
-scripts/set-password.sh install.sh uninstall.sh etc/S85xray-panel.in etc/S24xray.in
+SH_FILES="bin/common.sh bin/job.sh bin/job-update.sh bin/log-guard.sh bin/pkgs.sh bin/tunnel-check.sh
+scripts/set-password.sh scripts/update.sh install.sh uninstall.sh etc/S85xray-panel.in etc/S24xray.in
+tools/release.sh
 tests/lib.sh tests/run_all.sh tests/tools/fetch-xray.sh
-tests/integration/test_api.sh tests/integration/test_watch.sh tests/integration/test_real_xray.sh tests/e2e/test_lighttpd.sh
+tests/integration/test_api.sh tests/integration/test_core.sh tests/integration/test_watch.sh
+tests/integration/test_real_xray.sh tests/e2e/test_lighttpd.sh tests/e2e/test_update.sh
 tests/mocks/xray tests/mocks/S24xray tests/mocks/opkg tests/mocks/ndmc tests/mocks/curl
 tests/mocks/fsync"
 
@@ -169,11 +171,19 @@ step "Юнит-тесты Lua" unit_tests
 
 if [ "$QUICK" = 0 ]; then
     bg_wait
-    bg_step "Интеграция: запросы и ядро, dash" sh tests/integration/test_api.sh dash
-    bg_step "Интеграция: запросы и ядро, BusyBox" sh tests/integration/test_api.sh busybox
-    bg_step "Интеграция: сторож и подписка, dash" sh tests/integration/test_watch.sh dash
-    bg_step "Интеграция: сторож и подписка, BusyBox" sh tests/integration/test_watch.sh busybox
+    for _sh in dash busybox; do
+        bg_step "Интеграция: запросы и конфиг, $_sh" sh tests/integration/test_api.sh "$_sh"
+        for _part in upgrade migrate install; do
+            bg_step "Интеграция: ядро ($_part), $_sh" sh tests/integration/test_core.sh "$_sh" "$_part"
+        done
+        for _part in xray repair sub; do
+            bg_step "Интеграция: сторож и подписка ($_part), $_sh" sh tests/integration/test_watch.sh "$_sh" "$_part"
+        done
+    done
     bg_step "E2E: lighttpd + Digest + install.sh" sh tests/e2e/test_lighttpd.sh
+    for _part in panel power packages; do
+        bg_step "E2E: обновления ($_part)" sh tests/e2e/test_update.sh "$_part"
+    done
     bg_wait
 fi
 

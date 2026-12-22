@@ -1,0 +1,8 @@
+#!/bin/sh
+# Программа BusyBox под своим именем (grep, awk), которой, как отдельному пакету, нужна
+# библиотека: пока в песочнице нет libnettle.so.8, она не запускается.
+if [ ! -e "@SB@/opt/lib/libnettle.so.8" ]; then
+    echo "${0##*/}: error while loading shared libraries: libnettle.so.8" >&2
+    exit 127
+fi
+exec "@SB@/bbin/${0##*/}" "$@"

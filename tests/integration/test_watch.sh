@@ -1,24 +1,27 @@
 #!/bin/sh
 # Интеграционные тесты фоновой части: сторож Xray, подписка, автопереключение и
-# отчёт (bin/log-guard.sh, bin/job.sh, bin/sub.lua) — с моками роутера. Запросы,
-# конфиг и ядро проверяет test_api.sh; наборы независимы, их можно запускать
-# одновременно.
+# отчёт (bin/log-guard.sh, bin/job.sh, bin/sub.lua) — с моками роутера. Запросы
+# и конфиг проверяет test_api.sh, ядро — test_core.sh; наборы независимы, их можно
+# запускать одновременно.
 #
-#   sh tests/integration/test_watch.sh dash      — воркеры под dash
-#   sh tests/integration/test_watch.sh busybox   — воркеры и утилиты из BusyBox
+#   sh tests/integration/test_watch.sh dash|busybox [xray|repair|sub]
+#
+# dash — воркеры под dash, busybox — воркеры и утилиты из BusyBox. Без последнего
+# параметра — все части: сторож Xray, возврат испорченных файлов, подписка (они
+# тоже не зависят друг от друга).
 
 # shellcheck disable=SC2119  # у wait_job необязательный аргумент — сколько ждать
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/../lib.sh"
 
+PART=${2:-all}
+part() { [ "$PART" = all ] || [ "$PART" = "$1" ]; }
+
 setup_sandbox "${1:-dash}"
 trap teardown EXIT
 trap 'exit 130' INT TERM
-say "Песочница: $SB (оболочка воркеров: $SH_UNDER_TEST)"
+say "Песочница: $SB (оболочка воркеров: $SH_UNDER_TEST), часть: $PART"
 xray_start
-
-###########################################################################
-section "Сторож Xray"
 WD_STATE=$SB/tmp/xray-panel-watchdog.state
 WD_LOG=$SB/tmp/xray-panel-watchdog.log
 # Одна проверка сторожа — как в фоновом цикле log-guard.sh.
@@ -34,6 +37,10 @@ xray_crash() {
     _i=0
     while [ "$_i" -lt 30 ] && [ -d "$SB/proc/$(xray_pid)" ]; do sleep 0.1; _i=$((_i + 1)); done
 }
+
+if part xray; then
+###########################################################################
+section "Сторож Xray"
 rm -f "$WD_STATE" "$WD_LOG"
 wait_lock_free
 xray_start
@@ -169,8 +176,14 @@ wd
 assert_eq "$(wd_state state)" stopped "остановлен командой stop сразу после включения — сторож не вмешивается"
 check "Xray не запускался" test -z "$(xray_pid)"
 
+fi
+
+if part repair; then
+###########################################################################
 section "Сторож: отключение питания испортило config.json — возвращается предыдущий"
 wait_lock_free
+xray_stop
+printf '160.00 220.00\n' >"$SB/proc/uptime"
 CONF=$SB/opt/etc/xray/config.json
 rm -f "$WD_STATE" "$WD_LOG" "$CONF.failed"
 cp "$CONF" "$SB/config.good"
@@ -235,6 +248,33 @@ check "config.json не тронут" cmp -s "$SB/config.good" "$CONF"
 cgi GET /status
 assert_contains "$(jget data.warnings)" "Ядро Xray не запускалось" "предупреждение на вкладке «Статус»"
 assert_not_contains "$(jget data.warnings)" "Ядро Xray не запускается" "а про испорченное ядро — уже нет"
+
+section "Сторож: ядро обновили по SSH, и оно не понимает прежнюю запись конфига"
+wait_lock_free
+xray_stop
+rm -f "$WD_STATE" "$WD_LOG" "$SB/tmp/xray-panel-repair.state" "$CONF.failed"
+MKCONFIG_NESTED=1 "$LUA" "$TESTS_DIR/tools/mkconfig.lua" "$LINK_NEW" >"$CONF"
+cp "$CONF" "$SB/nested.json"
+sed 's/^MOCK_BROKEN=.*/MOCK_BROKEN=novnext/' "$SB/xray.good" >"$SB/opt/sbin/xray"
+printf '100.00 150.00\n' >"$SB/proc/uptime"
+wd
+wd
+wait_job
+assert_eq "$JOB_STATUS" rolled_back "сторож запустил Xray"
+[ "$JOB_STATUS" = rolled_back ] || say "$(jget data.job.log)"
+assert_contains "$(jget data.job.message)" "config.json переведён в новую" "сказано, что сделано"
+check "Xray работает" test -n "$(xray_pid)" -a -d "$SB/proc/$(xray_pid)"
+assert_eq "$(server_address "$CONF")" new.example.net "сервер — прежний, а не из резервной копии"
+check "в config.json новая запись" sh -c "! grep -q vnext '$CONF'"
+check "прежний файл сохранён" cmp -s "$SB/nested.json" "$CONF.failed"
+assert_contains "$(cat "$WD_LOG")" "не понимало прежнюю запись" "событие в журнале сторожа"
+cgi GET /status
+assert_not_contains "$(jget data.warnings)" "испорчен" "ложного предупреждения об испорченном файле нет"
+wait_lock_free
+xray_stop
+cp -p "$SB/xray.good" "$SB/opt/sbin/xray"
+cp "$SB/config.good" "$CONF"
+xray_start
 
 section "Сторож: Xray не хватает памяти — ничего не подменяет и пробует ещё"
 wait_lock_free
@@ -326,6 +366,9 @@ echo "WATCHDOG_INTERVAL=3" >>"$PCONF"
 assert_eq "$(guard_interval)" 10 "не чаще раза в 10 секунд"
 write_panel_conf "$REPO"
 
+fi
+
+if part sub; then
 ###########################################################################
 section "Подписка: подключение"
 SUB_URL="https://sub.example.net/api/sub/TOKENsecret42"
@@ -769,6 +812,8 @@ cgi POST /sub/delete '{}'
 expect_status 409 "удалять нечего — 409"
 check "в журнале сторожа нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/xray-panel-watchdog.log'"
 check "в журнале Xray нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/opt-xray.log'"
+
+fi
 
 ###########################################################################
 check_no_secrets

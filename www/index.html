@@ -27,7 +27,7 @@
   <button type="button" role="tab" id="tabbtn-status" data-tab="status" aria-selected="true" data-en="Status">Статус</button>
   <button type="button" role="tab" id="tabbtn-servers" data-tab="servers" aria-selected="false" data-en="Servers">Серверы</button>
   <button type="button" role="tab" id="tabbtn-config" data-tab="config" aria-selected="false" data-en="Config">Конфиг</button>
-  <button type="button" role="tab" id="tabbtn-core" data-tab="core" aria-selected="false" data-en="Core">Ядро</button>
+  <button type="button" role="tab" id="tabbtn-updates" data-tab="updates" aria-selected="false" data-en="Updates">Обновления</button>
 </nav>
 
 <main>
@@ -208,8 +208,8 @@
     </article>
   </section>
 
-  <!-- ============================= Ядро ============================= -->
-  <section id="tab-core" class="tab" role="tabpanel" aria-labelledby="tabbtn-core" hidden>
+  <!-- ========================== Обновления ========================== -->
+  <section id="tab-updates" class="tab" role="tabpanel" aria-labelledby="tabbtn-updates" hidden>
     <div class="grid">
       <article id="core-install-card" class="card wide notice warn" hidden>
         <h2 id="core-install-title" data-en="The Xray core is not installed">Ядро Xray не установлено</h2>
@@ -219,13 +219,39 @@
         </div>
       </article>
 
+      <article class="card wide">
+        <h2 data-en="Checking for updates">Проверка обновлений</h2>
+        <p id="upd-hint" class="hint">…</p>
+        <div class="actions">
+          <button type="button" id="btn-upd-check" class="btn primary" data-busy-lock data-en="Check for updates">Проверить обновления</button>
+        </div>
+      </article>
+
       <article class="card">
-        <h2 data-en="Xray core">Ядро xray-core</h2>
+        <h2><span data-en="Panel">Панель</span> <span id="pn-badge" class="badge"></span></h2>
+        <dl id="pn-kv" class="kv"></dl>
+        <div id="pn-check" class="result" hidden></div>
+        <div class="actions">
+          <button type="button" id="btn-panel-upgrade" class="btn primary" data-busy-lock hidden data-en="Update the panel">Обновить панель</button>
+          <button type="button" id="btn-panel-rollback" class="btn" data-busy-lock hidden></button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2><span data-en="Panel packages">Пакеты панели</span> <span id="pk-badge" class="badge"></span></h2>
+        <p class="hint" data-en="The programs the panel runs on: the `lighttpd` web server with its modules, `lua5.4`, `curl` and their libraries. The panel upgrades them together: separately upgraded parts may not fit each other.">Программы, на которых работает панель: веб-сервер <code>lighttpd</code> с модулями, <code>lua5.4</code>, <code>curl</code> и их библиотеки. Панель обновляет их вместе: обновлённые по отдельности части могут не подойти друг к другу.</p>
+        <dl id="pk-kv" class="kv result"></dl>
+        <div class="actions">
+          <button type="button" id="btn-pkgs-upgrade" class="btn primary" data-busy-lock hidden data-en="Upgrade the packages">Обновить пакеты</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2><span data-en="Xray core">Ядро xray-core</span> <span id="core-badge" class="badge"></span></h2>
         <dl id="core-kv" class="kv"></dl>
         <div id="core-check" class="result" hidden></div>
         <div class="actions">
-          <button type="button" id="btn-core-check" class="btn" data-busy-lock data-en="Check for updates">Проверить обновления</button>
-          <button type="button" id="btn-core-upgrade" class="btn primary" data-busy-lock data-en="Upgrade the core">Обновить ядро</button>
+          <button type="button" id="btn-core-upgrade" class="btn" data-busy-lock data-en="Upgrade the core">Обновить ядро</button>
         </div>
       </article>
 
@@ -240,7 +266,7 @@
 
       <article class="card wide notice warn">
         <h2 data-en="Important: do not upgrade all packages at once">Важно: не обновляйте все пакеты разом</h2>
-        <p data-en="The `opkg upgrade` command without a package name overwrites the `/opt/etc/init.d/S24xray` startup script with the stock version without memory limits (GOMEMLIMIT/GOGC). A router with little memory may hang because of that. Upgrade the core with this button: the panel upgrades only the `xray-core` package, keeps a copy of the old core and rolls back by itself if the new one does not work.">Команда <code>opkg upgrade</code> без имени пакета перезапишет скрипт запуска <code>/opt/etc/init.d/S24xray</code> стандартной версией без лимитов памяти (GOMEMLIMIT/GOGC). Роутеру с небольшой памятью это грозит зависаниями. Ядро обновляйте этой кнопкой — панель обновит только пакет <code>xray-core</code>, сохранит копию старого ядра и сама откатится, если новое не заработает.</p>
+        <p data-en="The `opkg upgrade` command without a package name overwrites the `/opt/etc/init.d/S24xray` startup script with the stock version without memory limits (GOMEMLIMIT/GOGC). A router with little memory may hang because of that. Upgrade the core and the panel packages with the buttons on this tab: the panel keeps the previous versions and restores them by itself if the new ones do not work.">Команда <code>opkg upgrade</code> без имени пакета перезапишет скрипт запуска <code>/opt/etc/init.d/S24xray</code> стандартной версией без лимитов памяти (GOMEMLIMIT/GOGC). Роутеру с небольшой памятью это грозит зависаниями. Ядро и пакеты панели обновляйте кнопками на этой вкладке: панель сохранит прежние версии и сама вернёт их, если новые не заработают.</p>
       </article>
     </div>
   </section>

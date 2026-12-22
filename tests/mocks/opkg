@@ -2,26 +2,44 @@
 # Мок opkg. Управление — файлами в @SB@/ctl:
 #   installed_version, available_version — версии пакета xray-core;
 #   opkg_update_fail, upgrade_fail, upgrade_lock — ошибки;
+#   opkg_foreign_fail — opkg update: Entware отвечает, а подключённый
+#     пользователем чужой источник — нет (код возврата при этом не 0);
 #   new_broken — какой «поломкой» снабдить новое ядро (см. mocks/xray);
 #   clobber_init, clobber_config — пакет «затирает» S24xray / config.json;
 #   opkg_slow — задержка (с) в opkg update;
 #   install_fail — opkg install не может скачать пакет;
 #   libcurl_stuck — opkg upgrade libcurl не помогает (curl_old_lib остаётся);
 #   remove_fail — opkg remove не может удалить пакет (занят).
+# Пакеты самой панели (tests/e2e/test_update.sh): если есть каталог @SB@/ctl/newpkg,
+# обновляются и они. @SB@/ctl/upgradable — строки «имя старая новая», а
+# newpkg/<имя>/ — файлы новой версии (пути — как от корня песочницы). Как настоящий
+# opkg, обновление удаляет файлы прежней версии, которых нет в новой, и переписывает
+# info/<имя>.list и версию в status. download_fail — не скачать; pkg_fail — имя пакета,
+# на котором opkg завершается с ошибкой; pkg_kill — на котором «пропадает питание»
+# (убивает задачу панели и себя).
 # Пакет «установлен», если он записан в файле status (как у настоящего opkg).
 # opkg remove убирает запись пакета из status; xray-core — и бинарник,
 # мета-пакет xray — и свой скрипт запуска S24xray.
 # opkg install берёт ядро из @SB@/ctl/xray.pkg (чистая копия мока xray).
+# Настоящий opkg — программа, а не скрипт: от grep и awk из песочницы не зависит.
+PATH=/usr/bin:/bin
 CTL=@SB@/ctl
 XRAY_BIN=@SB@/opt/sbin/xray
 INIT=@SB@/opt/etc/init.d/S24xray
 CONFIG=@SB@/opt/etc/xray/config.json
 STATUS=@SB@/opt/lib/opkg/status
 
+INFO=@SB@/opt/lib/opkg/info
+
 echo "$*" >>"$CTL/opkg.calls"
+download_only=0
 while [ $# -gt 0 ]; do
     case $1 in
-        --tmp-dir) shift 2 ;;
+        --tmp-dir | --cache)
+            [ -d "$2" ] || { echo "$2 is not a directory."; exit 255; }
+            shift 2
+            ;;
+        --download-only) download_only=1; shift ;;
         -*) shift ;;
         *) break ;;
     esac
@@ -48,6 +66,41 @@ remove_stanza() {
     mv -f "$STATUS.mock" "$STATUS"
 }
 
+# Версия пакета $1 в базе.
+pkg_version() {
+    awk -v p="$1" '/^Package: / { name = $2 } /^Version: / && name == p { print $2; exit }' "$STATUS"
+}
+
+# Обновить пакет панели $1 с версии $2 до $3 из ctl/newpkg.
+upgrade_pkg() {
+    echo "Upgrading $1 on root from $2 to $3..."
+    if [ "$(cat "$CTL/pkg_kill" 2>/dev/null)" = "$1" ]; then
+        # Питание пропало: файл записан наполовину, задача панели исчезла.
+        read -r _f <"$INFO/$1.list"
+        : >"$_f"
+        for _p in $(pgrep -f "@SB@/opt/share/xray-panel/bin/job.sh"); do kill -9 "$_p"; done
+        kill -9 $$
+    fi
+    if [ "$(cat "$CTL/pkg_fail" 2>/dev/null)" = "$1" ]; then
+        read -r _f <"$INFO/$1.list"
+        rm -f "$_f"
+        echo " * wfopen: /opt/bin/x: No space left on device."
+        exit 255
+    fi
+    (cd "$CTL/newpkg/$1" && find . ! -type d) | sed "s|^\.|@SB@|" | sort >"$INFO/$1.list.new"
+    while IFS= read -r _f; do
+        grep -qxF "$_f" "$INFO/$1.list.new" || rm -f "$_f"
+    done <"$INFO/$1.list"
+    while IFS= read -r _f; do
+        rm -f "$_f"
+        mkdir -p "${_f%/*}"
+        cp -a "$CTL/newpkg/$1/${_f#@SB@/}" "$_f"
+    done <"$INFO/$1.list.new"
+    mv -f "$INFO/$1.list.new" "$INFO/$1.list"
+    awk -v p="$1" -v v="$3" '/^Package: / { name = $2 } /^Version: / && name == p { $0 = "Version: " v } { print }' \
+        "$STATUS" >"$STATUS.mock" && mv -f "$STATUS.mock" "$STATUS"
+}
+
 case $cmd in
     update)
         [ -f "$CTL/opkg_slow" ] && sleep "$(cat "$CTL/opkg_slow")"
@@ -57,12 +110,23 @@ case $cmd in
         fi
         echo "Downloading http://bin.entware.net/mipselsf-k3.4/Packages.gz"
         echo "Updated list of available packages in /opt/var/opkg-lists/entware"
+        if [ -f "$CTL/opkg_foreign_fail" ]; then
+            echo "Downloading http://packages.example.net/mipsel/Packages.gz"
+            echo "*** Failed to download the package list from http://packages.example.net/mipsel/Packages.gz"
+            echo
+            echo "Collected errors:"
+            echo " * opkg_download: Failed to download http://packages.example.net/mipsel/Packages.gz, wget returned 8."
+            exit 1
+        fi
         ;;
     list-installed)
         is_installed && echo "xray-core - $installed"
         ;;
     list-upgradable)
         is_installed && [ -n "$available" ] && echo "xray-core - $installed - $available"
+        while read -r _n _o _v; do
+            [ "$(pkg_version "$_n")" = "$_o" ] && echo "$_n - $_o - $_v"
+        done 2>/dev/null <"$CTL/upgradable"
         ;;
     list)
         echo "xray-core - ${available:-$installed} - A unified platform for anti-censorship."
@@ -132,6 +196,20 @@ case $cmd in
         done
         ;;
     upgrade)
+        if [ -d "$CTL/newpkg" ] && [ "$1" != xray-core ]; then
+            [ "$#" -ge 1 ] || { echo "mock opkg: обновление без имён пакетов запрещено"; exit 1; }
+            if [ "$download_only" = 1 ]; then
+                [ ! -f "$CTL/download_fail" ] || { echo " * opkg_download: Failed to download $1, wget returned 4."; exit 255; }
+                echo "Downloaded: $*"
+                exit 0
+            fi
+            for _n in "$@"; do
+                _line=$(grep "^$_n " "$CTL/upgradable") || { echo "mock opkg: $_n обновлять нельзя"; exit 1; }
+                # shellcheck disable=SC2086
+                upgrade_pkg $_line
+            done
+            exit 0
+        fi
         # Библиотеки curl обновляет только установщик панели.
         if [ "$#" -eq 1 ] && { [ "$1" = libcurl ] || [ "$1" = libnghttp2 ]; }; then
             echo "Upgrading $1 on root from 8.15.0-2 to 8.23.0-1..."

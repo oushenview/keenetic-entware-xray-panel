@@ -22,10 +22,16 @@ It looks for Xray where the `xray-core` package puts it: `/opt/sbin/xray`,
 
 ## Installation
 
-### While the repository is private
+Log in to the router over SSH and run:
 
-1. On the repository page, click **Code → Download ZIP** (you must be signed in to
-   GitHub).
+```sh
+opkg update && opkg install curl
+cd /opt/tmp && curl -fsSL https://github.com/oushenview/keenetic-entware-xray-panel/archive/refs/heads/main.tar.gz | gzip -dc | tar -xf - && sh keenetic-entware-xray-panel-main/install.sh --lang en
+```
+
+### If the router cannot download the archive
+
+1. On the repository page, click **Code → Download ZIP**.
 2. Copy the archive to the router into `/opt/tmp`:
    - Windows: with WinSCP (SFTP or SCP protocol, port 222);
    - macOS/Linux: `scp -P 222 keenetic-entware-xray-panel-main.zip root@192.168.1.1:/opt/tmp/`.
@@ -36,13 +42,6 @@ It looks for Xray where the `xray-core` package puts it: `/opt/sbin/xray`,
    unzip -o keenetic-entware-xray-panel-main.zip
    sh keenetic-entware-xray-panel-main/install.sh --lang en
    ```
-
-### When the repository becomes public
-
-```sh
-opkg update && opkg install curl
-cd /opt/tmp && curl -fsSL https://github.com/OushenView/keenetic-entware-xray-panel/archive/refs/heads/main.tar.gz | gzip -dc | tar -xf - && sh keenetic-entware-xray-panel-main/install.sh --lang en
-```
 
 ### What the installer does
 
@@ -85,10 +84,45 @@ cd /opt/tmp && curl -fsSL https://github.com/OushenView/keenetic-entware-xray-pa
 
 ## Updating the panel
 
+With any method the settings, password, language, subscription, Xray and its config stay
+as they were. What has changed is in the [changelog](../../CHANGELOG.en.md).
+
+### With the button
+
+The “Updates” tab → “Check for updates” → “Update the panel”. Details are in the
+[user guide](manual.md#updates).
+
+### Over SSH
+
+```sh
+sh /opt/share/xray-panel/scripts/update.sh
+```
+
+The same as the button, but with the log in the terminal. Other commands:
+
+| Command | What it does |
+|---|---|
+| `update.sh --file ARCHIVE` | installs the version from the file `xray-panel-X.Y.Z.tar.gz` (you can download it from the **Releases** page of the repository and copy it to the router into `/opt/tmp`) |
+| `update.sh --rollback` | goes back to the previous panel version |
+| `update.sh --packages` | upgrades the [panel packages](manual.md#panel-packages) |
+| `update.sh --check` | only finds out what can be updated |
+
+### With the installer
+
 Download the new version and unpack it the same way as during installation, then run
-`sh install.sh` again from the unpacked directory. The installer updates the panel
-files and restarts it; the settings, the password, the language, Xray and its config
-stay as they were. What has changed is in the [changelog](../../CHANGELOG.en.md).
+`sh install.sh` from the unpacked directory again. This also updates a panel older than
+1.5.0, which does not have the button yet.
+
+### If something goes wrong
+
+The new version is first checked on your router: the previous one keeps running
+meanwhile, and no error here changes anything in it. Then the panel stops for a few
+seconds, its files are replaced, and the new version must answer a request. If it does
+not, the previous one comes back.
+
+If the power goes out during those seconds, the previous version comes back when the
+router starts. It also stays on the router after a successful update: you can go back to
+it with a button on the “Updates” tab.
 
 ## Changing the password
 

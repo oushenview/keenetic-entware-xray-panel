@@ -17,14 +17,19 @@ report” → “Copy” or “Download the file”. It contains no secrets
 | “Another operation is in progress” | wait for the current operation to finish (it is shown in the operation window) |
 | Sites open, but messenger calls and games do not work through the tunnel | UDP is not turned on for Proxy0: see [“First setup”](setup.md#3-proxy0-in-the-keenetic-web-interface), step 3 |
 | Tunnel check: “…traffic does not pass through Proxy0” | Xray works, but Proxy0 does not: check Proxy0 and the policy in the Keenetic web interface |
-| “The Xray core is not installed” | the “Core” tab → “Install the core” (the router itself needs internet access); if it fails, the reason is in the operation log |
+| “The Xray core is not installed” | the “Updates” tab → “Install the core” (the router itself needs internet access); if it fails, the reason is in the operation log |
 | Core installation: “Xray is already started by the script …” | another script starts Xray on your router: set it in `XRAY_INIT` in `panel.conf`, and the panel will not create a second script |
 | “Xray keeps crashing” | the watchdog restarted Xray three times within an hour and stopped. The reason is in the Xray log (often a lack of memory or an error in the config). Fix it and click “Restart Xray”: the watchdog starts watching again |
 | Watchdog: “not watching: the startup script does not write a PID file” | your `S24xray` starts Xray without a PID file (`/var/run/opt-xray.pid`), so the watchdog cannot tell a crash from a stop. The script the panel creates does write a PID file |
 | Watchdog: “not responding” | `/opt/etc/init.d/S85xray-panel restart` |
 | “Xray did not start: config.json was damaged” | the watchdog restored the previous config, and Xray works. Check on the “Status” tab that it is the server you want; if not, connect the right one. You can then delete `/opt/etc/xray/config.json.failed` |
-| “The Xray core does not start” | the core file is damaged. Over SSH: `opkg update && opkg install --force-reinstall xray-core`, then “Restart Xray”. If the “Core” tab has a backup, you can switch back to it |
-| “curl does not start…” | its `libcurl` library is older than `curl` itself: `opkg` does not make sure their versions match. Over SSH: `opkg update && opkg upgrade libcurl` |
+| “The Xray core does not start” | the core file is damaged. Over SSH: `opkg update && opkg install --force-reinstall xray-core`, then “Restart Xray”. If the “Updates” tab has a core backup, you can switch back to it |
+| “curl does not start…” | its `libcurl` library is older than `curl` itself: `opkg` does not make sure their versions match. The “Updates” tab → “Check for updates” → “Upgrade the packages” (or over SSH: `opkg update && opkg upgrade libcurl`) |
+| The panel stopped opening after `opkg upgrade` | most likely `lighttpd` was upgraded separately from its modules. Over SSH: `sh /opt/share/xray-panel/scripts/update.sh --packages` |
+| Panel update: “there are no published releases yet” | there is no release at the update address. If you changed `UPDATE_URL` in [`panel.conf`](settings.md#panelconf), check it. You can also install a new version [from a file](install.md#updating-the-panel) |
+| Panel update: “the scripts of the new version do not work on this router” or “does not respond to requests” | the previous version is running, there is nothing to do. The details are in the operation log; send it or the diagnostic report |
+| “The panel update was interrupted” or “The package upgrade was interrupted” | the power went out during the update (or the router was rebooted); the previous version is already back. Run the update again |
+| The panel does not open, and with the previous version neither | install it again: unpack the archive and run `sh install.sh` ([how](install.md#updating-the-panel)); the settings and password are kept |
 | “The Entware drive… is read-only” or “…has file system errors” | a power outage damaged the file system, or the drive is worn out. Save a copy of `config.json` and reboot the router. If that does not help, turn the router off, connect the drive to a Linux computer and check its partition: `e2fsck -f /dev/sdX1` (replace `sdX1` with the partition name). If the errors come back, replace the drive |
 | Xray does not start after a package upgrade | check `S24xray`: `grep GOMEMLIMIT /opt/etc/init.d/S24xray`; if needed, restore the copy from `/opt/root/S24xray.backup` (see [“Do not upgrade all packages at once”](manual.md#do-not-upgrade-all-packages-at-once)) |
 | A warning about extra `*.json` files | the stock `S24xray` starts Xray with `-confdir`: it reads **all** `*.json` files in `/opt/etc/xray`. Remove the extra files from that directory |
@@ -70,6 +75,10 @@ network, so the first log entries may have an old date. This is not an error.
 
 If the power goes out often, keep a copy of `config.json` outside the router too.
 A UPS also helps: the smallest one is enough for a router.
+
+If the power went out while the panel or its packages were being updated, the previous
+version comes back when the router starts; a warning on the “Status” tab tells you about
+it.
 
 ## Logs
 

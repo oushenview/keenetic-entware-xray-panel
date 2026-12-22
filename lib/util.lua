@@ -144,8 +144,8 @@ function M.curl_error(rc, bin)
   if rc == nil then return L("проверка не выполнялась", "not checked") end
   if M.curl_broken(rc) then
     if bin and M.exists(bin) then
-      return L("curl не запускается — скорее всего, его библиотека libcurl старее самого curl; обновите её по SSH: opkg update && opkg upgrade libcurl",
-        "curl does not start: most likely its libcurl library is older than curl itself; upgrade it over SSH: opkg update && opkg upgrade libcurl")
+      return L("curl не запускается — скорее всего, его библиотека libcurl старее самого curl; обновите пакеты панели на вкладке «Обновления» или по SSH: opkg update && opkg upgrade libcurl",
+        "curl does not start: most likely its libcurl library is older than curl itself; upgrade the panel packages on the “Updates” tab or over SSH: opkg update && opkg upgrade libcurl")
     end
     return L("curl не установлен (opkg install curl)", "curl is not installed (opkg install curl)")
   end

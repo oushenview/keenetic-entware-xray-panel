@@ -45,6 +45,51 @@ T.test("собранный конфиг проходит все инвариан
   T.eq(cfg.routing.rules[1].ip, { "127.0.0.0/8", "169.254.0.0/16", "::1/128" })
 end)
 
+T.test("сервер: плоская запись, а для старых ядер — вложенная", function()
+  local link = assert(vless.parse(LINK))
+  local fm = assert(b.normalize_finalmask({ enabled = true }))
+  local flat = b.build(link, fm).outbounds[1].settings
+  T.eq(json.encode(flat), '{"address":"example.com","port":443,"id":"' .. UUID
+    .. '","encryption":"none","flow":"xtls-rprx-vision"}')
+  local nested = b.build(link, fm, { nested = true })
+  T.eq(nested.outbounds[1].settings.vnext[1].address, "example.com")
+  T.eq(nested.outbounds[1].settings.vnext[1].users[1].flow, "xtls-rprx-vision")
+  T.eq(nested.outbounds[1].settings.address, nil)
+  T.eq(b.summary(nested), b.summary(b.build(link, fm)), "панель читает обе записи одинаково")
+  -- Перевод прежней записи даёт ровно то, что панель собирает сейчас.
+  T.eq(b.flatten_outbounds(nested), 1)
+  T.eq(json.encode(nested), json.encode(b.build(link, fm)))
+  T.eq(b.flatten_outbounds(nested), 0, "второй раз переводить нечего")
+end)
+
+T.test("перевод записи: другие протоколы, лишние поля, чего не трогать", function()
+  local cfg = assert(json.decode([[{"outbounds":[
+    {"tag":"a","protocol":"vmess","settings":{"vnext":[{"address":"a.example","port":443,"users":[{"id":"x","security":"auto","level":1}]}]},"mux":{"enabled":true}},
+    {"tag":"b","protocol":"trojan","settings":{"servers":[{"address":"b.example","port":443,"password":"p","email":"e"}]}},
+    {"tag":"c","protocol":"shadowsocks","settings":{"servers":[{"address":"c.example","port":8388,"method":"aes-256-gcm","password":"p"}]}},
+    {"tag":"d","protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":9050}]}},
+    {"tag":"e","protocol":"http","settings":{"servers":[{"address":"h.example","port":3128,"users":[{"user":"u","pass":"p"}]}],"headers":{"X":"1"}}},
+    {"tag":"two","protocol":"vless","settings":{"vnext":[{"address":"1"},{"address":"2"}]}},
+    {"tag":"users","protocol":"vless","settings":{"vnext":[{"address":"1","users":[{"id":"1"},{"id":"2"}]}]}},
+    {"tag":"direct","protocol":"freedom","settings":{"servers":[{"address":"x"}]}},
+    {"tag":"none","protocol":"blackhole"}
+  ]}]]))
+  T.eq(b.flatten_outbounds(cfg), 5)
+  local function st(i) return json.encode(cfg.outbounds[i].settings) end
+  T.eq(st(1), '{"address":"a.example","port":443,"id":"x","security":"auto","level":1}')
+  T.eq(cfg.outbounds[1].mux.enabled, true, "прочие поля выхода на месте")
+  T.eq(st(2), '{"address":"b.example","port":443,"password":"p","email":"e"}')
+  T.eq(st(3), '{"address":"c.example","port":8388,"method":"aes-256-gcm","password":"p"}')
+  T.eq(st(4), '{"address":"127.0.0.1","port":9050}')
+  T.eq(st(5), '{"address":"h.example","port":3128,"user":"u","pass":"p","headers":{"X":"1"}}')
+  T.eq(st(6), '{"vnext":[{"address":"1"},{"address":"2"}]}', "два сервера в выходе — не трогать")
+  T.eq(st(7), '{"vnext":[{"address":"1","users":[{"id":"1"},{"id":"2"}]}]}', "два пользователя — не трогать")
+  T.eq(st(8), '{"servers":[{"address":"x"}]}', "чужой протокол — не трогать")
+  T.eq(b.flatten_outbounds({}), 0)
+  T.eq(b.flatten_outbounds(nil), 0)
+  T.eq(b.flatten_outbounds(json.decode('{"outbounds":[1,"x",null,{"protocol":"vless"}]}')), 0)
+end)
+
 T.test("finalmask: tlshello, 10-20 по умолчанию", function()
   local cfg = build({ enabled = true })
   local frag = cfg.outbounds[1].streamSettings.finalmask.tcp[1]

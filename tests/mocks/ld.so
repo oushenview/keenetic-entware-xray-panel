@@ -1,0 +1,21 @@
+#!/bin/sh
+# Мок загрузчика программ Entware (/opt/lib/ld.so.1): «ld.so.1 --list ФАЙЛ». Что нужно
+# программе, записано в ней самой строками «needs БИБЛИОТЕКА», а «nosym» в библиотеке
+# значит, что в ней нет нужной функции. Ответы — как у настоящего с LD_WARN и LD_BIND_NOW.
+[ "$1" = --list ] || exit 1
+_elf=0
+while read -r _word _lib; do
+    [ "$_word" = needs ] || continue
+    _elf=1
+    if [ ! -e "@SB@/opt/lib/$_lib" ]; then
+        echo "	$_lib => not found"
+        continue
+    fi
+    echo "	$_lib => /opt/lib/$_lib (0x77000000)"
+    read -r _text <"@SB@/opt/lib/$_lib"
+    [ "$_text" != nosym ] || echo "undefined symbol: SSL_new	($2)"
+done <"$2"
+if [ "$_elf" = 0 ]; then
+    echo "$2: error while loading shared libraries: $2: invalid ELF header"
+    exit 127
+fi

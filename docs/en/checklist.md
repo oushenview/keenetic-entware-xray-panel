@@ -16,7 +16,7 @@ interrupt internet access for the devices that go through Proxy0.
    get to “Done”, and the devices’ internet should work.
 7. “Restore the previous config”, also to “Done”.
 8. “Restart Xray”: it works, the tunnel is alive.
-9. **Core**: “Check for updates” (only a check, it changes nothing).
+9. **Updates**: “Check for updates” (only a check, it changes nothing).
 10. `free` again: the panel should take a few megabytes.
 11. Reboot the router: the panel should start by itself. After 5 minutes the “Status”
     tab has no warnings, and the “Automatically” card on the “Servers” tab (if you have
@@ -34,6 +34,9 @@ interrupt internet access for the devices that go through Proxy0.
 17. **Language**: the `EN` button at the top switches the interface to English, and after
     “Restart Xray” the operation log is in English too. The panel open on another
     device switches to English by itself. The `RU` button switches back.
+18. **Going back** (after a panel update): “Updates” → “Go back to version …”; the page
+    reloads, and the footer shows the previous number. Then the same way back again.
+    The devices’ internet access is not interrupted.
 
 If something goes wrong, send the diagnostic report (the button on the “Status” tab)
 or `/tmp/xray-panel-httpd.log` and `/tmp/xray-panel-job.log` (they contain no

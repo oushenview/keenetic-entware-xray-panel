@@ -10,7 +10,7 @@ the home screen (“Add to Home Screen” / “Install app”).
 At the top are the overall state (“Xray is running”, “Xray without a port”, “Xray is
 stopped”), the [language](#language) button (`EN` / `RU`) and the theme button
 (light, dark or the system one). Sections: [Status](#status), [Servers](#servers),
-[Config](#config), [Core](#core). Below that: [background operations](#background-operations),
+[Config](#config), [Updates](#updates). Below that: [background operations](#background-operations),
 the [watchdog](#watchdog), the [diagnostic report](#diagnostic-report), the
 [interface language](#language) and why you
 [should not upgrade all packages at once](#do-not-upgrade-all-packages-at-once).
@@ -232,13 +232,64 @@ again.
 “Restore the previous config” swaps the current config and the backup, with the same
 check and automatic rollback. Click it again to swap them back.
 
-## Core
+## Updates
+
+The “Check for updates” button checks everything at once: whether there are new versions
+of the panel, the Xray core and the packages the panel runs on. It only checks (the
+package lists are updated for that, `opkg update`); you install the updates yourself,
+with the buttons in the cards below.
+
+The panel also learns about its own new versions by itself, once a day: a dot then
+appears next to the tab name. To turn this off, set `UPDATE_CHECK_HOURS=0` in
+[`panel.conf`](settings.md#panelconf).
+
+### Panel
+
+- **“Update the panel”** appears when a new version is out; what is new in it is shown
+  above the button. The panel:
+  1. downloads the archive (through the tunnel, or directly if that fails) and verifies
+     its checksum;
+  2. checks the new version on your router while the previous one keeps running;
+  3. stops for a few seconds, replaces the files and starts again;
+  4. makes sure the new version responds. If it does not, restores the previous one.
+
+  Xray does not stop meanwhile, and the tunnel works. The settings, password and
+  subscription stay. After the update, the page reloads by itself.
+- **“Go back to version X”** swaps the current and the previous versions. The same button
+  takes you back again. If the previous version is older than 1.5.0, it has no update
+  buttons yet; the way back from it is a command over SSH:
+  `sh /opt/share/xray-panel.old/.saved/S85xray-panel swap`.
+
+If the power went out during the update, the previous version comes back when the router
+starts, and the “Status” tab shows a warning for a day. You can do the same over SSH, see
+[“Updating the panel”](install.md#updating-the-panel).
+
+### Panel packages
+
+The Entware programs the panel runs on: the `lighttpd` web server with its modules,
+`lua5.4`, `flock`, `curl` and their libraries. Upgrading them one by one is risky:
+`lighttpd` does not start with modules of another version, nor `curl` with an old
+library, and `opkg` itself does not watch for that. The “Upgrade the packages” button:
+1. first downloads all the new packages, so a lost connection breaks nothing;
+2. saves the files of the previous packages (Entware no longer has the previous
+   versions);
+3. installs the new ones, checks that the programs start and restarts the panel;
+4. also checks your other programs that need these libraries (for example, `socat` or
+   `dig`): whether the new versions have everything they use;
+5. if something does not work, restores the previous ones. If the power went out, the
+   same happens when the router starts.
+
+The upgrade takes about a minute. For a few seconds of it the new files are still being
+written to the USB drive, and a program that needs them (for example, `curl` in your own
+script) may fail to start at that moment. Programs that are already running, Xray
+included, are not affected.
+
+The panel does not touch other packages, including the base of Entware (`libc`,
+`busybox`, `opkg`): all programs need it at once.
 
 ### Xray core
 
 - **Installed**: the core version and whether it supports fragmentation.
-- **“Check for updates”** updates the package lists (`opkg update`) and compares
-  versions. It installs nothing.
 - **“Upgrade the core”** upgrades only the `xray-core` package, with automatic
   rollback:
   1. checks that there is enough space on `/opt` (128 MB, the `UPGRADE_MIN_FREE_MB`
@@ -248,9 +299,15 @@ check and automatic rollback. Click it again to swap them back.
      files go to the USB drive, not to RAM);
   4. if opkg overwrote `S24xray` or `config.json`, puts yours back;
   5. checks the config with the new core, restarts Xray and watches it for 15 seconds.
+     If sites opened through the tunnel before the upgrade, checks that they still do.
 
   If the new core does not work, the panel restores the old one. During the upgrade,
   the tunnel is interrupted for about half a minute.
+
+Core versions after 26.11.9 do not understand the old way the server is written in
+`config.json` (the `settings.vnext` section). If a new core rejects the config because of
+it, the panel converts it to the new form by itself: the server and all the settings
+stay the same, only the form changes.
 
 ### Core backup
 
@@ -260,15 +317,15 @@ check and automatic rollback. Click it again to swap them back.
 
 ### If there is no core
 
-Instead of the version, there is a “The Xray core is not installed” card with the
-“Install the core” button, see
+There is a “The Xray core is not installed” card with the “Install the core” button at
+the top of the tab, see
 [“First setup”](setup.md#1-the-xray-core-and-the-startup-script).
 
 ## Background operations
 
-Applying and restoring a config, restarting Xray, upgrading, restoring and installing
-the core, downloading the subscription and failover run in the background, one at
-a time. The operation window shows the steps and a detailed log. You can close the
+Applying and restoring a config, restarting Xray, installing, upgrading and restoring
+the core, updating the panel and its packages, downloading the subscription and failover
+run in the background, one at a time. The operation window shows the steps and a detailed log. You can close the
 page or turn off the phone screen: the operation finishes or rolls back, and the next
 time you open the panel, it shows the result. While an operation runs, the buttons
 that change something on the router are unavailable.
@@ -303,10 +360,11 @@ What the watchdog does not do:
   works, the watchdog starts watching again.
 
 The same process makes sure the Xray log does not take up all the RAM, updates the
-[subscription](#subscription) on schedule and checks the tunnel for
-[failover](#failover). Check intervals and turning checks off are described in
+[subscription](#subscription) on schedule, checks the tunnel for
+[failover](#failover) and once a day finds out whether a new
+[panel version](#updates) is out. Check intervals and turning checks off are described in
 [“Settings”](settings.md#panelconf) (`WATCHDOG_INTERVAL`, `LOG_GUARD_INTERVAL`,
-`FAILOVER_INTERVAL`).
+`FAILOVER_INTERVAL`, `UPDATE_CHECK_HOURS`).
 
 ## Diagnostic report
 
@@ -316,6 +374,7 @@ needed to understand a problem into one text:
 - how long the router has been up, the state of the Entware drive, the versions of
   `curl` and its library;
 - memory, the memory class and the Xray limits;
+- the versions of the panel and its packages, the last update check;
 - the Xray version and state, the server from the config, the Proxy0 state;
 - the subscription: how many servers, when it was updated, the failover state;
 - panel warnings and the last operation;
@@ -352,12 +411,15 @@ The `opkg upgrade` command without a package name upgrades everything at once an
 `GOMEMLIMIT` and `GOGC` memory limits. Without a limit, Xray may eventually use all
 free memory, and a router with 128–256 MB starts to hang and reboot.
 
-- Upgrade the Xray core **with the button in the panel** (the “Core” tab) or with
-  `opkg upgrade xray-core`, only this package.
-- Upgrade other packages **one by one, by name**: `opkg upgrade lighttpd`.
-- Upgrade `curl` only together with its library: `opkg upgrade curl libcurl`. A `curl`
-  newer than its library may not start, and without it the panel cannot update the
-  subscription or switch servers.
+- Upgrade the Xray core and the [panel packages](#panel-packages) (`lighttpd` with its
+  modules, `lua5.4`, `flock`, `curl`) **with the buttons on the [“Updates”](#updates)
+  tab**: the panel saves the previous versions and restores them if the new ones do not
+  work.
+- Do not upgrade `lighttpd` alone or `curl` alone with `opkg upgrade`. `lighttpd` does not
+  start with modules of another version, and the panel stops opening; a `curl` newer than
+  its library may not start either. If this has already happened, run
+  `sh /opt/share/xray-panel/scripts/update.sh --packages`.
+- Upgrade your other packages **one by one, by name**: `opkg upgrade NAME`.
 - Keep a copy of the startup script. The installer saves it by itself to
   `/opt/root/S24xray.backup` if there is no copy yet. To make a copy by hand:
 

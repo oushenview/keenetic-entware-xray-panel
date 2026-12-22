@@ -14,6 +14,8 @@ almost no memory: when idle, only a small web server and a watchdog are running.
 - Status of Xray, Proxy0 and the server, a tunnel check, the Xray log.
 - One-click installation and upgrade of the `xray-core` core, also with automatic
   rollback.
+- The panel itself and its packages are also updated with a button. If the new version
+  does not work or the power goes out, the previous one comes back.
 - A watchdog restarts Xray if it crashes or does not start after a power outage.
 - A diagnostic report without secrets, for asking for help.
 - The interface, messages and installer are in Russian and English (the RU/EN button).
@@ -21,15 +23,15 @@ almost no memory: when idle, only a small web server and a watchdog are running.
 > [!WARNING]
 > **Do not run `opkg upgrade` without a package name.** It overwrites
 > `/opt/etc/init.d/S24xray` with a version without memory limits, and the router may
-> start to hang. Upgrade the core with the button in the panel or with
-> `opkg upgrade xray-core`, and other packages one by one, by name.
+> start to hang. Upgrade the core and the panel packages with the buttons on the
+> “Updates” tab, and other packages one by one, by name.
 > [More details](docs/en/manual.md#do-not-upgrade-all-packages-at-once).
 
 ## Requirements
 
 - A Keenetic router with Entware and SSH access to it (usually port 222).
-- 128 MB of RAM or more. Tested on Keenetic Viva KN-1910 (128 MB); the required
-  packages exist for all Keenetic CPUs, see
+- 128 MB of RAM or more. Tested on Keenetic Viva KN-1910 (128 MB, KeeneticOS
+  5.1.10 and 5.2.2); the required packages exist for all Keenetic CPUs, see
   [“CPUs and models”](docs/en/settings.md#cpus-and-models).
 - The KeeneticOS “Proxy client” component, for the Proxy0 connection.
 - A VLESS server with REALITY or TLS: a `vless://…` link to it or a provider
@@ -39,25 +41,15 @@ almost no memory: when idle, only a small web server and a watchdog are running.
 
 ## Installation
 
-While the repository is private:
-
-1. On the repository page, click **Code → Download ZIP**.
-2. Copy the archive to the router into `/opt/tmp`, with WinSCP (port 222) or with
-   `scp -P 222 keenetic-entware-xray-panel-main.zip root@192.168.1.1:/opt/tmp/`.
-3. Log in to the router over SSH and run:
-
-   ```sh
-   cd /opt/tmp
-   unzip -o keenetic-entware-xray-panel-main.zip
-   sh keenetic-entware-xray-panel-main/install.sh --lang en
-   ```
-
-When the repository becomes public, a single command will do:
+Log in to the router over SSH and run:
 
 ```sh
 opkg update && opkg install curl
-cd /opt/tmp && curl -fsSL https://github.com/OushenView/keenetic-entware-xray-panel/archive/refs/heads/main.tar.gz | gzip -dc | tar -xf - && sh keenetic-entware-xray-panel-main/install.sh --lang en
+cd /opt/tmp && curl -fsSL https://github.com/oushenview/keenetic-entware-xray-panel/archive/refs/heads/main.tar.gz | gzip -dc | tar -xf - && sh keenetic-entware-xray-panel-main/install.sh --lang en
 ```
+
+If the router cannot download the archive itself, you can
+[copy it from a computer](docs/en/install.md#if-the-router-cannot-download-the-archive).
 
 The installer asks for the panel language (without `--lang`) and the password, and
 offers to install Xray if it is not there yet. At the end it shows the panel address,
@@ -78,8 +70,8 @@ A detailed walkthrough, including UDP and policies, is in
 
 ## Updating and removing
 
-- To update the panel, unpack the new version and run `sh install.sh` again:
-  the settings and the password are kept.
+- To update the panel, use the button on the “Updates” tab, or unpack the new version and
+  run `sh install.sh` again: the settings and the password are kept.
 - To remove the panel: `sh /opt/share/xray-panel/uninstall.sh`; together with Xray:
   `sh /opt/share/xray-panel/uninstall.sh --all`.
 
@@ -89,7 +81,7 @@ More details, including a clean reinstall, are in [docs/en/install.md](docs/en/i
 
 - [First setup](docs/en/setup.md): the Xray core, the server link, Proxy0 in Keenetic
 - [User guide](docs/en/manual.md): every tab and button, the subscription and failover,
-  the watchdog, the diagnostic report, the language
+  updates, the watchdog, the diagnostic report, the language
 - [Installing, updating and removing](docs/en/install.md)
 - [Settings](docs/en/settings.md): `panel.conf`, the language, routers with 128, 256
   and 512 MB

@@ -118,6 +118,10 @@ setup_sandbox() {
             ;;
     esac
 
+    # Как на роутере: /opt/bin/sh — сама оболочка, а /bin/sh (SH_BIN) — обёртка KeeneticOS.
+    ln -s "$SH_UNDER_TEST" "$SB/opt/bin/sh"
+    install_mock ndm-sh "$SB/bin/ndm-sh"
+
     printf 'MemTotal:         124000 kB\nMemFree:           9000 kB\nMemAvailable:      36500 kB\nSwapTotal:       1048572 kB\nSwapFree:        1040000 kB\n' >"$SB/proc/meminfo"
     printf '86400.00 160000.00\n' >"$SB/proc/uptime"
     # Накопитель с Entware: ext4 без ошибок (/sys лежит рядом с /proc).
@@ -139,6 +143,7 @@ setup_sandbox() {
     chmod 600 "$SB/opt/etc/xray/config.json"
     printf 'Package: xray-core\nVersion: 26.10.29-1\nStatus: install user installed\nArchitecture: mipsel-3.4\n\n' >"$SB/opt/lib/opkg/status"
     echo 26.10.29-1 >"$SB/ctl/installed_version"
+    printf 'src/gz entware http://bin.entware.net/mipselsf-k3.4\ndest root /\nlists_dir ext /opt/var/opkg-lists\n' >"$SB/opt/etc/opkg.conf"
 
     PCONF=$SB/opt/etc/xray-panel/panel.conf
     write_panel_conf "$REPO"
@@ -161,7 +166,7 @@ OPKG_BIN=$SB/opt/bin/opkg
 OPKG_STATUS=$SB/opt/lib/opkg/status
 OPKG_TMP_DIR=$SB/opt/tmp
 FLOCK_BIN=$FLOCK
-SH_BIN=$SH_UNDER_TEST
+SH_BIN=$SB/bin/ndm-sh
 RUN_DIR=$SB/tmp
 LOCK_FILE=$SB/var/run/xray-panel.lock
 PROC_DIR=$SB/proc
@@ -285,7 +290,8 @@ lock_free() {
     "$FLOCK" -n "$SB/var/run/xray-panel.lock" true
 }
 
-# Ждать освобождения блокировки (задача дописывает состояние и выходит).
+# Ждать освобождения блокировки: задача дописывает состояние и выходит, а сторож берёт её
+# на миг, чтобы узнать, не идёт ли операция.
 wait_lock_free() {
     _i=0
     while [ "$_i" -lt 50 ]; do

@@ -5,6 +5,12 @@
 #   sh install.sh --help          — все параметры
 #
 # Повторный запуск обновляет файлы панели и сохраняет настройки и пароль.
+# Новая версия сначала проверяется на этом роутере, затем заменяет прежнюю, и если
+# панель после этого не отвечает — прежняя возвращается сама (см. раздел «Замена»
+# ниже). Так же ставит обновления и сама панель: bin/job.sh panel-upgrade запускает
+# install.sh новой версии. Коды выхода: 0 — установлено; 1 — не установлено, ничего
+# не изменено; 3 — не заработало, возвращена прежняя версия; 4 — не заработало, и
+# прежняя тоже не отвечает.
 # Установленный Xray, его конфиг и скрипт запуска S24xray установщик не меняет.
 # Если ядра нет, он предложит поставить пакет xray-core и скрипт автозапуска
 # (или сделает это сразу с --with-xray) — той же задачей, что кнопка в панели.
@@ -39,9 +45,13 @@ WITH_XRAY=0
 CLEAN=0
 KEEP_XRAY_CONFIG=0
 S80_MARK_RECORDED=0
-LUA_BIN=/opt/bin/lua5.4
-LIGHTTPD_BIN=/opt/sbin/lighttpd
-SH_BIN=/bin/sh
+LUA_ARG=""
+LIGHTTPD_ARG=""
+# Запущен задачей панели (bin/job.sh panel-upgrade): блокировку уже держит она. Через
+# переменную, а не параметр: install.sh другой версии незнакомый параметр не поймёт.
+# Договор между версиями: job.sh любой прошлой версии вызывает install.sh новой
+# как «XRAY_PANEL_JOB=<id> sh install.sh --yes [--root КАТАЛОГ]» — не ломать.
+FROM_JOB=${XRAY_PANEL_JOB:-}
 
 # Язык (файл lang рядом с panel.conf, его читает и панель): --lang ru|en.
 # Сообщения о параметрах (справка, ошибки) выводятся ещё до их разбора — поэтому
@@ -65,12 +75,18 @@ say() {
     if [ "$XP_LANG" = en ] && [ $# -ge 2 ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
 }
 
+# Идёт замена файлов работающей панели: любая ошибка — вернуть прежнюю версию.
+REPLACING=0
+
 die() {
     if [ "$XP_LANG" = en ] && [ $# -ge 2 ]; then
         printf 'ERROR: %s\n' "$2" >&2
     else
         printf 'ОШИБКА: %s\n' "$1" >&2
     fi
+    [ "$REPLACING" = 0 ] || put_back
+    # Только заготовки: файлы работающей панели ещё не тронуты.
+    [ -z "${S85_NEW:-}" ] || rm -rf "${STAGE:-}" "$PANEL_CONF.new" "$HTTPD_CONF.new" "$S85_NEW"
     exit 1
 }
 
@@ -130,8 +146,8 @@ while [ $# -gt 0 ]; do
         --port) [ $# -ge 2 ] || die "нет значения для $1" "no value for $1"; PORT_ARG=$2; shift ;;
         --user) [ $# -ge 2 ] || die "нет значения для $1" "no value for $1"; USER_ARG=$2; shift ;;
         --root) [ $# -ge 2 ] || die "нет значения для $1" "no value for $1"; ROOT=$2; shift ;;
-        --lua-bin) [ $# -ge 2 ] || die "нет значения для $1" "no value for $1"; LUA_BIN=$2; shift ;;
-        --lighttpd-bin) [ $# -ge 2 ] || die "нет значения для $1" "no value for $1"; LIGHTTPD_BIN=$2; shift ;;
+        --lua-bin) [ $# -ge 2 ] || die "нет значения для $1" "no value for $1"; LUA_ARG=$2; shift ;;
+        --lighttpd-bin) [ $# -ge 2 ] || die "нет значения для $1" "no value for $1"; LIGHTTPD_ARG=$2; shift ;;
         --lang)
             case ${2:-} in
                 ru | en) LANG_ARG=$2 ;;
@@ -185,6 +201,14 @@ PANEL_CONF=$CONF_DIR/panel.conf
 HTDIGEST=$CONF_DIR/htdigest
 S85=$INIT_DIR/S85xray-panel
 S80=$INIT_DIR/S80lighttpd
+UPDATE_MARK=$CONF_DIR/.update
+UPDATE_PID=$VAR_RUN/xray-panel-update.pid
+
+# Обновление без --lua-bin и --lighttpd-bin: те же программы, что у прежней установки.
+LUA_BIN=${LUA_ARG:-$(sed -n 's/.*cgi\.assign.*"\.lua" => "\([^"]*\)".*/\1/p' "$CONF_DIR/lighttpd.conf" 2>/dev/null | head -n 1)}
+LUA_BIN=${LUA_BIN:-/opt/bin/lua5.4}
+LIGHTTPD_BIN=${LIGHTTPD_ARG:-$(sed -n 's/^LIGHTTPD="\([^"]*\)"$/\1/p' "$S85" 2>/dev/null | head -n 1)}
+LIGHTTPD_BIN=${LIGHTTPD_BIN:-/opt/sbin/lighttpd}
 
 TTY=""
 if [ "$ASSUME_YES" = 0 ]; then
@@ -251,12 +275,20 @@ conf_get() {
     sed -n "s/^[[:space:]]*$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*\$/\1/p" "$PANEL_CONF" | tail -n 1
 }
 
-# Записать КЛЮЧ=значение в panel.conf (значения уже проверены: без спецсимволов).
+# Чем запускать скрипты. /bin/sh в KeeneticOS — не оболочка, а обёртка («NDM Shell
+# Wrapper»): понимает только «sh файл [аргументы]» и «sh -c команда» и передаёт их в
+# /opt/bin/sh. Ключей -n, -s, -x у неё нет.
+SH_BIN=$(conf_get SH_BIN)
+SH_BIN=${SH_BIN:-/bin/sh}
+
+# Записать КЛЮЧ=значение в файл настроек $CONF_WORK: при первой установке это
+# panel.conf, при обновлении — его копия (работающая панель читает panel.conf всё
+# время). Значения уже проверены: без спецсимволов.
 conf_set() {
-    if grep -q "^[[:space:]]*$1=" "$PANEL_CONF" 2>/dev/null; then
-        sed "s|^[[:space:]]*$1=.*|$1=$2|" "$PANEL_CONF" >"$PANEL_CONF.tmp" && mv -f "$PANEL_CONF.tmp" "$PANEL_CONF"
+    if grep -q "^[[:space:]]*$1=" "$CONF_WORK" 2>/dev/null; then
+        (umask 077 && sed "s|^[[:space:]]*$1=.*|$1=$2|" "$CONF_WORK" >"$CONF_WORK.tmp") && mv -f "$CONF_WORK.tmp" "$CONF_WORK"
     else
-        printf '%s=%s\n' "$1" "$2" >>"$PANEL_CONF"
+        printf '%s=%s\n' "$1" "$2" >>"$CONF_WORK"
     fi
 }
 
@@ -326,6 +358,7 @@ render() {
         -e "s|@PANEL_REALM@|$(sed_escape "$PANEL_REALM")|g" \
         -e "s|@SHARE_DIR@|$(sed_escape "$SHARE_DIR")|g" \
         -e "s|@CONF_DIR@|$(sed_escape "$CONF_DIR")|g" \
+        -e "s|@INIT_DIR@|$(sed_escape "$INIT_DIR")|g" \
         -e "s|@VAR_RUN@|$(sed_escape "$VAR_RUN")|g" \
         -e "s|@TMP_DIR@|$(sed_escape "$TMP_DIR")|g" \
         -e "s|@LUA_BIN@|$(sed_escape "$LUA_BIN")|g" \
@@ -339,8 +372,20 @@ render() {
     mv -f "$2.tmp" "$2"
 }
 
+# Записать файл целиком: временный рядом (имя с точки — rc.unslung и xray -confdir его
+# не подхватят), на накопитель, переименовать. put_file ОТКУДА КУДА ПРАВА
+put_file() {
+    _pf_tmp=${2%/*}/.${2##*/}.tmp
+    if cp "$1" "$_pf_tmp" && chmod "$3" "$_pf_tmp" && xp_fsync "$_pf_tmp" && mv -f "$_pf_tmp" "$2"; then
+        return 0
+    fi
+    rm -f "$_pf_tmp"
+    return 1
+}
+
 say "== keenetic-entware-xray-panel $VERSION"
 PROC_DIR=/proc
+XP_ESC=$(printf '\033')
 xp_mem_profile
 _mem_kb=$(xp_mem_total_kb)
 [ "$_mem_kb" -gt 0 ] && say "== Память роутера: $((_mem_kb / 1024)) МБ — лимиты для Xray: GOMEMLIMIT=$XP_AUTO_GOMEMLIMIT, GOGC=$XP_AUTO_GOGC" "== Router memory: $((_mem_kb / 1024)) MB, Xray limits: GOMEMLIMIT=$XP_AUTO_GOMEMLIMIT, GOGC=$XP_AUTO_GOGC"
@@ -399,26 +444,67 @@ if [ "$CLEAN" = 1 ]; then
     say "== Ставлю заново" "== Installing again"
 fi
 
+# --- Блокировка -----------------------------------------------------------
+# Пока меняются файлы панели, её задач быть не должно: ни применения конфига, ни
+# перезапуска Xray сторожем. Блокировка — та же, что у bin/job.sh (дескриптор 9);
+# задача panel-upgrade уже держит её и передаёт установщику. Всё, что остаётся
+# работать после установщика, запускается с «9>&-».
+FLOCK_C=$(conf_get FLOCK_BIN)
+FLOCK_C=${FLOCK_C:-/opt/bin/flock}
+LOCK_C=$(conf_get LOCK_FILE)
+LOCK_C=${LOCK_C:-/var/run/xray-panel.lock}
+if [ -z "$FROM_JOB" ] && [ -f "$SHARE_DIR/bin/job.sh" ] && [ -x "$FLOCK_C" ] && ( : >>"$LOCK_C" ) 2>/dev/null; then
+    exec 9>"$LOCK_C"
+    "$FLOCK_C" -w 60 9 ||
+        die "в панели сейчас выполняется другая операция — повторите через пару минут" "another operation is in progress in the panel: try again in a couple of minutes"
+fi
+# Прошлое обновление прервалось на замене файлов: сначала вернуть прежнюю версию — её
+# каталог может лежать под другим именем (xray-panel.old).
+if [ -f "$UPDATE_MARK" ] && [ -f "$S85" ]; then
+    say "== Прошлое обновление панели прервалось — возвращаю прежнюю версию" "== The last panel update was interrupted, restoring the previous version"
+    "$SH_BIN" "$S85" restore >/dev/null 2>&1 9>&-
+fi
+
 # --- Пакеты ---------------------------------------------------------------
+mkdir -p "$OPT/share" "$INIT_DIR" "$VAR_RUN" "$TMP_DIR" "$CONF_DIR" || die "не удалось создать каталоги" "could not create the directories"
+chmod 700 "$CONF_DIR"
 S80_EXISTED=0
 [ -e "$S80" ] && S80_EXISTED=1
 PKGS_NEW=${PKGS_RECORDED:-}
 OPKG_UPDATED=0
 if [ "$SKIP_PACKAGES" = 0 ]; then
-    # Только недостающие: opkg install для уже стоящего пакета может его
-    # обновить (а пакеты обновляют по одному и осознанно), и обновлению
-    # панели тогда не нужен интернет.
+    # Только недостающие: opkg install для уже стоящего пакета может его обновить (а
+    # для этого есть отдельная кнопка — с копией и откатом), и обновлению панели
+    # тогда не нужен интернет.
     PKGS_MISSING=$(missing_packages | tr '\n' ' ' | sed 's/ *$//')
     if [ -n "$PKGS_MISSING" ]; then
         PKGS_NEW="$PKGS_NEW $PKGS_MISSING"
         say "== Устанавливаю пакеты: $PKGS_MISSING" "== Installing packages: $PKGS_MISSING"
-        opkg update || die "opkg update не удался — проверьте интернет на роутере" "opkg update failed: check the internet connection on the router"
+        opkg update 9>&- || die "opkg update не удался — проверьте интернет на роутере" "opkg update failed: check the internet connection on the router"
         OPKG_UPDATED=1
         # shellcheck disable=SC2086
-        opkg install $PKGS_MISSING || die "не удалось установить пакеты" "could not install the packages"
+        opkg install $PKGS_MISSING 9>&- || die "не удалось установить пакеты" "could not install the packages"
     else
         say "== Нужные пакеты уже установлены" "== The required packages are already installed"
     fi
+fi
+# Пакеты, которые поставил этот установщик (а не были до него): их удалит
+# uninstall.sh --all. Уже записанные не дублируются.
+if [ -n "$(printf '%s' "$PKGS_NEW" | tr -d ' \n')" ]; then
+    for _p in $PKGS_NEW; do
+        grep -qx "$_p" "$CONF_DIR/.installed-packages" 2>/dev/null ||
+            printf '%s\n' "$_p" >>"$CONF_DIR/.installed-packages"
+    done
+    chmod 600 "$CONF_DIR/.installed-packages"
+fi
+if [ "$S80_EXISTED" = 0 ] && [ -f "$S80" ]; then
+    # lighttpd поставлен только ради панели: системный экземпляр не нужен,
+    # а при загрузке он пытался бы занять порт 80 веб-интерфейса Keenetic.
+    chmod a-x "$S80" && : >"$CONF_DIR/.s80lighttpd-disabled"
+    say "== Системный автозапуск lighttpd ($S80) отключён — панели он не нужен" "== The system lighttpd autostart ($S80) is disabled: the panel does not need it"
+elif [ "$S80_MARK_RECORDED" = 1 ] && [ -f "$S80" ] && [ ! -x "$S80" ]; then
+    # Чистая переустановка: автозапуск отключила прежняя установка.
+    : >"$CONF_DIR/.s80lighttpd-disabled"
 fi
 fix_curl_libs
 
@@ -449,51 +535,54 @@ esac
 PANEL_PORT=${PORT_ARG:-${OLD_PORT:-8088}}
 valid_port "$PANEL_PORT" || die "некорректный порт: $PANEL_PORT" "invalid port: $PANEL_PORT"
 
-# Остановить уже установленную панель (обновление).
-if [ -f "$S85" ]; then
-    say "== Останавливаю работающую панель" "== Stopping the running panel"
+# Обновление: есть все файлы прежней установки, и к ней можно вернуться. Иначе — первая
+# установка (или поверх неполной).
+UPGRADE=0
+OLD_VERSION=""
+if [ -f "$S85" ] && [ -f "$SHARE_DIR/lib/app.lua" ] && [ -f "$CONF_DIR/lighttpd.conf" ] && [ -f "$PANEL_CONF" ]; then
+    UPGRADE=1
+    OLD_VERSION=$(head -n 1 "$SHARE_DIR/VERSION" 2>/dev/null)
+elif [ -f "$S85" ]; then
     "$SH_BIN" "$S85" stop >/dev/null 2>&1
 fi
-if port_busy "$PANEL_HOST" "$PANEL_PORT"; then
+# Где панель слушает сейчас и работает ли она.
+OLD_BIND=$(sed -n 's/^server\.bind = "\([^"]*\)".*/\1/p' "$CONF_DIR/lighttpd.conf" 2>/dev/null | head -n 1)
+OLD_BIND_PORT=$(sed -n 's/^server\.port = \([0-9]*\).*/\1/p' "$CONF_DIR/lighttpd.conf" 2>/dev/null | head -n 1)
+WAS_RUNNING=0
+[ "$UPGRADE" = 0 ] || ! "$SH_BIN" "$S85" status >/dev/null 2>&1 || WAS_RUNNING=1
+if [ "$WAS_RUNNING" = 1 ] && [ "$PANEL_HOST:$PANEL_PORT" = "$OLD_BIND:$OLD_BIND_PORT" ]; then
+    : # порт занимает сама панель
+elif port_busy "$PANEL_HOST" "$PANEL_PORT"; then
     die "порт $PANEL_PORT на $PANEL_HOST уже занят другой программой — выберите другой: sh install.sh --port 8090" "port $PANEL_PORT on $PANEL_HOST is already used by another program: choose another one: sh install.sh --port 8090"
 fi
 
-# --- Файлы панели ---------------------------------------------------------
-say "== Копирую файлы в $SHARE_DIR" "== Copying files to $SHARE_DIR"
-mkdir -p "$OPT/share" "$INIT_DIR" "$VAR_RUN" "$TMP_DIR" || die "не удалось создать каталоги" "could not create the directories"
+# --- Новая версия: подготовка и проверка ------------------------------------
+# Всё готовится рядом, в xray-panel.new.<pid> и файлах *.new: прежняя панель в это
+# время работает, и любая ошибка здесь ничего в ней не меняет.
+say "== Готовлю файлы новой версии и проверяю их на этом роутере" "== Preparing the new version and checking it on this router"
+CURL_BIN=$(conf_get CURL_BIN)
+CURL_BIN=${CURL_BIN:-$OPT/bin/curl}
+RUN_DIR=$(conf_get RUN_DIR)
+RUN_DIR=${RUN_DIR:-$TMP_DIR}
+HTTPD_CONF=$CONF_DIR/lighttpd.conf
+S85_NEW=$TMP_DIR/xray-panel-S85.$$
+rm -rf "$SHARE_DIR".new.* "$PANEL_CONF.new" "$HTTPD_CONF.new" "$TMP_DIR"/xray-panel-S85.*
 STAGE=$SHARE_DIR.new.$$
-rm -rf "$STAGE"
 mkdir -p "$STAGE" || die "не удалось создать $STAGE" "could not create $STAGE"
 if ! cp -R "$SRC_DIR/lib" "$SRC_DIR/bin" "$SRC_DIR/www" "$SRC_DIR/scripts" "$STAGE/" ||
     ! cp "$SRC_DIR/VERSION" "$SRC_DIR/uninstall.sh" "$SRC_DIR/etc/panel.conf.example" \
         "$SRC_DIR/etc/panel.conf.example.en" "$STAGE/" ||
     ! mkdir -p "$STAGE/etc" || ! cp "$SRC_DIR/etc/S24xray.in" "$STAGE/etc/"; then
-    rm -rf "$STAGE"
-    die "не удалось скопировать файлы" "could not copy the files"
+    die "не удалось скопировать файлы — возможно, на накопителе нет места" "could not copy the files: the drive may be full"
 fi
 chmod -R u=rwX,go=rX "$STAGE"
 chmod 755 "$STAGE"/bin/*.sh "$STAGE"/scripts/*.sh "$STAGE/uninstall.sh"
-rm -rf "$SHARE_DIR.old"
-[ -d "$SHARE_DIR" ] && mv "$SHARE_DIR" "$SHARE_DIR.old"
-mv "$STAGE" "$SHARE_DIR" || die "не удалось установить файлы в $SHARE_DIR" "could not install the files to $SHARE_DIR"
-rm -rf "$SHARE_DIR.old"
 
-# --- Настройки ------------------------------------------------------------
-mkdir -p "$CONF_DIR" || die "не удалось создать $CONF_DIR" "could not create $CONF_DIR"
-chmod 700 "$CONF_DIR"
-if [ "$LANG_SAVE" = 1 ]; then
-    (umask 077 && printf '%s\n' "$XP_LANG" >"$LANG_FILE") || die "не удалось записать $LANG_FILE" "could not write $LANG_FILE"
-fi
-# Пакеты, которые поставил этот установщик (а не были до него): их удалит
-# uninstall.sh --all. Уже записанные не дублируются.
-if [ -n "$(printf '%s' "$PKGS_NEW" | tr -d ' \n')" ]; then
-    for _p in $PKGS_NEW; do
-        grep -qx "$_p" "$CONF_DIR/.installed-packages" 2>/dev/null ||
-            printf '%s\n' "$_p" >>"$CONF_DIR/.installed-packages"
-    done
-    chmod 600 "$CONF_DIR/.installed-packages"
-fi
-if [ ! -f "$PANEL_CONF" ]; then
+if [ -f "$PANEL_CONF" ]; then
+    CONF_WORK=$PANEL_CONF.new
+    (umask 077 && cp "$PANEL_CONF" "$CONF_WORK") || die "не удалось создать $CONF_WORK" "could not create $CONF_WORK"
+else
+    CONF_WORK=$PANEL_CONF
     _example=$SRC_DIR/etc/panel.conf.example
     [ "$XP_LANG" = en ] && _example=$_example.en
     (umask 077 && cp "$_example" "$PANEL_CONF") || die "не удалось создать $PANEL_CONF" "could not create $PANEL_CONF"
@@ -504,45 +593,193 @@ if [ ! -f "$PANEL_CONF" ]; then
 fi
 conf_set PANEL_HOST "$PANEL_HOST"
 conf_set PANEL_PORT "$PANEL_PORT"
-chmod 600 "$PANEL_CONF"
+chmod 600 "$CONF_WORK"
 PANEL_REALM=$(conf_get PANEL_REALM)
 PANEL_REALM=${PANEL_REALM:-xray-panel}
 case $PANEL_REALM in
     *[!A-Za-z0-9._\ -]*) die "PANEL_REALM в $PANEL_CONF: только латиница, цифры, пробел и . _ -" "PANEL_REALM in $PANEL_CONF: only Latin letters, digits, space and . _ -" ;;
 esac
-
-if [ "$S80_EXISTED" = 0 ] && [ -f "$S80" ]; then
-    # lighttpd поставлен только ради панели: системный экземпляр не нужен,
-    # а при загрузке он пытался бы занять порт 80 веб-интерфейса Keenetic.
-    chmod a-x "$S80" && : >"$CONF_DIR/.s80lighttpd-disabled"
-    say "== Системный автозапуск lighttpd ($S80) отключён — панели он не нужен" "== The system lighttpd autostart ($S80) is disabled: the panel does not need it"
-elif [ "$S80_MARK_RECORDED" = 1 ] && [ -f "$S80" ] && [ ! -x "$S80" ]; then
-    # Чистая переустановка: автозапуск отключила прежняя установка.
-    : >"$CONF_DIR/.s80lighttpd-disabled"
+render "$SRC_DIR/etc/lighttpd.conf.in" "$HTTPD_CONF.new" || die "не удалось создать lighttpd.conf" "could not create lighttpd.conf"
+chmod 600 "$HTTPD_CONF.new"
+# Проверить скрипт ключом -n нельзя (см. SH_BIN), поэтому он запускается с командой,
+# которая ничего не меняет: 0 — панель работает, 1 — нет, другое — скрипт неисправен.
+s85_runs() {
+    "$SH_BIN" "$S85_NEW" status >/dev/null
+    case $? in 0 | 1) return 0 ;; *) return 1 ;; esac
+}
+if ! render "$SRC_DIR/etc/S85xray-panel.in" "$S85_NEW" || ! s85_runs; then
+    die "не удалось создать $S85" "could not create $S85"
 fi
 
+check_httpd_conf() {
+    _out=$("$LIGHTTPD_BIN" -tt -f "$1" 2>&1) && return 0
+    printf '%s\n' "$_out" >&2
+    die "lighttpd не принял конфиг — проверьте, что установлены все модули: $PKGS" "lighttpd rejected the config: check that all modules are installed: $PKGS"
+}
+# При первой установке каталога www ещё нет, и lighttpd отклонил бы любой конфиг.
+[ "$UPGRADE" = 0 ] || check_httpd_conf "$HTTPD_CONF.new"
+if ! xp_panel_cgi "$STAGE" "$CONF_WORK" "$LUA_BIN" "$PANEL_HOST:$PANEL_PORT"; then
+    printf '%s\n' "$XP_PANEL_ERR" >&2
+    die "скрипты новой версии не работают на этом роутере" "the scripts of the new version do not work on this router"
+fi
+
+# --- Язык и пароль ----------------------------------------------------------
+if [ "$LANG_SAVE" = 1 ]; then
+    (umask 077 && printf '%s\n' "$XP_LANG" >"$LANG_FILE") || die "не удалось записать $LANG_FILE" "could not write $LANG_FILE"
+fi
 if [ ! -s "$HTDIGEST" ] || [ "$PASS_STDIN" = 1 ] || [ -n "$USER_ARG" ]; then
     say "== Логин и пароль для входа в панель" "== Login and password for the panel"
-    set -- --conf "$PANEL_CONF" --file "$HTDIGEST" --realm "$PANEL_REALM" --quiet --lang "$XP_LANG"
+    set -- --conf "$CONF_WORK" --file "$HTDIGEST" --realm "$PANEL_REALM" --quiet --lang "$XP_LANG"
     [ -n "$USER_ARG" ] && set -- "$@" --user "$USER_ARG"
     if [ "$PASS_STDIN" = 1 ]; then
-        "$SH_BIN" "$SHARE_DIR/scripts/set-password.sh" "$@" --password-stdin || die "пароль не задан" "the password was not set"
+        "$SH_BIN" "$STAGE/scripts/set-password.sh" "$@" --password-stdin || die "пароль не задан" "the password was not set"
     else
         [ -n "$TTY" ] || die "нужен пароль: запустите установку в терминале или с --password-stdin" "a password is needed: run the installer in a terminal or with --password-stdin"
-        "$SH_BIN" "$SHARE_DIR/scripts/set-password.sh" "$@" <"$TTY" || die "пароль не задан" "the password was not set"
+        "$SH_BIN" "$STAGE/scripts/set-password.sh" "$@" <"$TTY" || die "пароль не задан" "the password was not set"
     fi
 fi
 chmod 600 "$HTDIGEST"
 
-# --- Веб-сервер и автозапуск ----------------------------------------------
-render "$SRC_DIR/etc/lighttpd.conf.in" "$CONF_DIR/lighttpd.conf" || die "не удалось создать lighttpd.conf" "could not create lighttpd.conf"
-chmod 600 "$CONF_DIR/lighttpd.conf"
-if ! _out=$("$LIGHTTPD_BIN" -tt -f "$CONF_DIR/lighttpd.conf" 2>&1); then
-    printf '%s\n' "$_out" >&2
-    die "lighttpd не принял конфиг — проверьте, что установлены все модули: $PKGS" "lighttpd rejected the config: check that all modules are installed: $PKGS"
+# --- Замена -----------------------------------------------------------------
+# В любой момент — ошибка, обрыв SSH, пропало питание — у роутера должна остаться
+# рабочая панель: новая или прежняя. Поэтому:
+#   1) файлы прежней версии, которые будут заменены, копируются в её же каталог
+#      (.saved);
+#   2) ставится новый S85xray-panel — он умеет возвращать прежнюю версию, — и только
+#      потом появляется отметка .update («файлы меняются»);
+#   3) панель останавливается, каталоги меняются местами переименованием, прежний
+#      остаётся рядом как xray-panel.old;
+#   4) новая версия запускается и должна ответить по сети. Не ответила — S85xray-panel
+#      restore. Если роутер выключили, то же самое при загрузке сделает S85xray-panel
+#      start: отметка есть, а установщика уже нет.
+# Прежняя версия остаётся в xray-panel.old: к ней можно вернуться кнопкой в панели.
+
+# Запустить S85xray-panel со стандартной реакцией на сигналы: на время замены
+# установщик их не слушает, а игнорируемый сигнал достался бы и сторожу.
+run_s85() (
+    trap - HUP INT PIPE TERM
+    exec "$SH_BIN" "$@" 9>&-
+)
+
+on_term() {
+    die "установка прервана" "the installation was interrupted"
+}
+
+# Вернуть прежнюю версию и сообщить, чем кончилось (коды — в начале файла).
+put_back() {
+    REPLACING=0
+    say "== Возвращаю прежнюю версию панели" "== Restoring the previous panel version" >&2
+    run_s85 "$S85_NEW" restore >/dev/null 2>&1
+    _pb_rc=$?
+    rm -f "$S85_NEW" "$PANEL_CONF.new" "$HTTPD_CONF.new"
+    if [ "$NO_START" = 1 ]; then
+        run_s85 "$S85" stop >/dev/null 2>&1
+    elif [ "$_pb_rc" = 0 ] && [ "$NET_CHECK" = 1 ]; then
+        xp_panel_check "$OLD_BIND" "$OLD_BIND_PORT" "$HTDIGEST"
+        [ $? != 1 ] || _pb_rc=1
+    fi
+    if [ "$_pb_rc" = 0 ]; then
+        say "Обновление не установлено: работает прежняя версия ${OLD_VERSION:-}." "The update is not installed: the previous version ${OLD_VERSION:-} is running." >&2
+        exit 3
+    fi
+    say "Прежняя версия тоже не отвечает. Журнал: $TMP_DIR/xray-panel-httpd.log. Панель можно поставить заново: sh install.sh" "The previous version does not respond either. Log: $TMP_DIR/xray-panel-httpd.log. You can install the panel again: sh install.sh" >&2
+    exit 4
+}
+
+# Отвечает ли установленная панель: по сети, а если проверить так нельзя (не работает
+# curl или на такую проверку не отвечала и прежняя версия) — хотя бы её скрипты.
+panel_answers() {
+    if [ "$NET_CHECK" = 1 ]; then
+        xp_panel_check "$PANEL_HOST" "$PANEL_PORT" "$HTDIGEST" "$VERSION"
+        case $? in
+            0) return 0 ;;
+            1) return 1 ;;
+        esac
+        say "   (curl не работает — проверяю без сети)" "   (curl does not work, checking without the network)"
+    fi
+    xp_panel_cgi "$SHARE_DIR" "$PANEL_CONF" "$LUA_BIN" "$PANEL_HOST:$PANEL_PORT"
+}
+
+NET_CHECK=1
+if [ "$UPGRADE" = 1 ]; then
+    if [ "$WAS_RUNNING" = 1 ]; then
+        # Проверка по сети годится, только если её проходит и прежняя версия.
+        xp_panel_check "$OLD_BIND" "$OLD_BIND_PORT" "$HTDIGEST"
+        [ $? != 1 ] || NET_CHECK=0
+    fi
+    say "== Заменяю версию ${OLD_VERSION:-?} на $VERSION" "== Replacing version ${OLD_VERSION:-?} with $VERSION"
+    rm -rf "$SHARE_DIR.failed" "$SHARE_DIR/.saved"
+    # Более ранняя версия, к которой можно было вернуться до сих пор, ждёт исхода в
+    # xray-panel.prev: она снова понадобится, если обновление не удастся.
+    if ! mkdir "$SHARE_DIR/.saved" || ! chmod 700 "$SHARE_DIR/.saved" ||
+        ! cp -p "$PANEL_CONF" "$HTTPD_CONF" "$S85" "$SHARE_DIR/.saved/" ||
+        { [ -d "$SHARE_DIR.old" ] && ! { rm -rf "$SHARE_DIR.prev" && mv "$SHARE_DIR.old" "$SHARE_DIR.prev"; }; }; then
+        die "не удалось сохранить файлы прежней версии" "could not save the files of the previous version"
+    fi
+    sync
+    # Обрыв SSH и Ctrl+C посреди замены не должны её прервать: это несколько секунд.
+    trap '' HUP INT PIPE
+    trap on_term TERM
+    REPLACING=1
+    put_file "$S85_NEW" "$S85" 755 || die "не удалось создать $S85" "could not create $S85"
+    if ! echo "$$" >"$UPDATE_PID" || ! : >"$UPDATE_MARK"; then
+        die "не удалось записать $UPDATE_MARK" "could not write $UPDATE_MARK"
+    fi
+    sync
+    run_s85 "$S85" stop >/dev/null 2>&1
+    if ! mv "$SHARE_DIR" "$SHARE_DIR.old" || ! mv "$STAGE" "$SHARE_DIR"; then
+        die "не удалось установить файлы в $SHARE_DIR" "could not install the files to $SHARE_DIR"
+    fi
+    STAGE=""
+    if ! mv -f "$PANEL_CONF.new" "$PANEL_CONF" || ! mv -f "$HTTPD_CONF.new" "$HTTPD_CONF"; then
+        die "не удалось записать настройки в $CONF_DIR" "could not write the settings to $CONF_DIR"
+    fi
+    sync
+else
+    rm -rf "$SHARE_DIR.old"
+    [ ! -d "$SHARE_DIR" ] || mv "$SHARE_DIR" "$SHARE_DIR.old"
+    mv "$STAGE" "$SHARE_DIR" || die "не удалось установить файлы в $SHARE_DIR" "could not install the files to $SHARE_DIR"
+    STAGE=""
+    rm -rf "$SHARE_DIR.old"
+    [ "$CONF_WORK" = "$PANEL_CONF" ] || mv -f "$CONF_WORK" "$PANEL_CONF"
+    mv -f "$HTTPD_CONF.new" "$HTTPD_CONF"
+    check_httpd_conf "$HTTPD_CONF"
+    put_file "$S85_NEW" "$S85" 755 || die "не удалось создать $S85" "could not create $S85"
 fi
-render "$SRC_DIR/etc/S85xray-panel.in" "$S85" || die "не удалось создать $S85" "could not create $S85"
-chmod 755 "$S85"
+
+if [ "$NO_START" = 0 ]; then
+    run_s85 "$S85" start || die "панель не запустилась — см. $TMP_DIR/xray-panel-httpd.log" "the panel did not start: see $TMP_DIR/xray-panel-httpd.log"
+    say "== Проверяю, что панель отвечает" "== Checking that the panel responds"
+    if ! panel_answers; then
+        [ -z "${XP_PANEL_ERR:-}" ] || printf '%s\n' "$XP_PANEL_ERR" >&2
+        if [ "$UPGRADE" = 1 ]; then
+            die "новая версия запустилась, но не отвечает на запросы" "the new version started but does not respond to requests"
+        fi
+        say "ВНИМАНИЕ: панель запущена, но на проверочный запрос не ответила. Попробуйте открыть её; журнал: $TMP_DIR/xray-panel-httpd.log" "WARNING: the panel is running but did not answer the test request. Try to open it; log: $TMP_DIR/xray-panel-httpd.log"
+    fi
+fi
+if [ "$UPGRADE" = 1 ]; then
+    rm -f "$UPDATE_MARK"
+    sync
+    rm -f "$UPDATE_PID"
+    REPLACING=0
+    trap - HUP INT PIPE TERM
+    # Из прежней версии: ссылка на lighttpd больше не нужна, а panel.conf при возврате
+    # через неделю был бы уже старым.
+    rm -f "$SHARE_DIR.old/bin/xray-panel-httpd" "$SHARE_DIR.old/.saved/panel.conf"
+    # Переустановка той же версии (сменили адрес или порт): вернуться, как и раньше,
+    # можно к более ранней.
+    if [ "$OLD_VERSION" = "$VERSION" ]; then
+        rm -rf "$SHARE_DIR.old"
+        [ ! -d "$SHARE_DIR.prev" ] || mv "$SHARE_DIR.prev" "$SHARE_DIR.old"
+    fi
+    rm -rf "$SHARE_DIR.prev"
+fi
+rm -f "$S85_NEW"
+if [ -n "$FROM_JOB" ]; then
+    say "== Установлена версия $VERSION" "== Version $VERSION is installed"
+    exit 0
+fi
 
 # --- Xray: проверки без изменений -----------------------------------------
 # Копия скрипта запуска Xray на случай, если его затрёт «opkg upgrade».
@@ -573,18 +810,12 @@ if [ -z "$ROOT" ]; then
     done
 fi
 
-# --- Запуск ---------------------------------------------------------------
-if [ "$NO_START" = 0 ]; then
-    "$SH_BIN" "$S85" start || die "панель не запустилась — см. $TMP_DIR/xray-panel-httpd.log" "the panel did not start: see $TMP_DIR/xray-panel-httpd.log"
-fi
-
 # --- Ядро Xray, если его нет ------------------------------------------------
 # Та же задача, что кнопка «Установить ядро» в панели (bin/job.sh core-install):
 # ставит только недостающее, а ядро, которое не запускается, сама удаляет.
 install_core() {
-    _lock=$(conf_get LOCK_FILE)
-    _flock=$(conf_get FLOCK_BIN)
-    _run=$(conf_get RUN_DIR)
+    # Блокировку возьмёт сама задача.
+    exec 9>&-
     if [ -f "$XRAY_BIN_C" ]; then
         say "== Создаю скрипт автозапуска Xray…" "== Creating the Xray startup script…"
     else
@@ -595,9 +826,9 @@ install_core() {
         return 1
     fi
     # Задача держит блокировку до конца: общий режим flock дождётся её.
-    "${_flock:-/opt/bin/flock}" -w 1800 -s "${_lock:-/var/run/xray-panel.lock}" true
-    sed 's/^/   /' "${_run:-/tmp}/xray-panel-job.log" 2>/dev/null
-    grep -q '"status":"ok"' "${_run:-/tmp}/xray-panel-job.json" 2>/dev/null
+    "$FLOCK_C" -w 1800 -s "$LOCK_C" true
+    sed 's/^/   /' "$RUN_DIR/xray-panel-job.log" 2>/dev/null
+    grep -q '"status":"ok"' "$RUN_DIR/xray-panel-job.json" 2>/dev/null
 }
 
 XRAY_BIN_C=$(conf_get XRAY_BIN)
@@ -626,12 +857,12 @@ if [ ! -f "$XRAY_BIN_C" ] || [ ! -f "$XRAY_INIT_C" ]; then
             say "== Ядро Xray и скрипт автозапуска на месте" "== The Xray core and the startup script are in place"
             backup_init
         else
-            CORE_NOTE=$(xp_t "Установка ядра не удалась — подробности выше. Повторить: в панели (вкладка «Ядро») или sh install.sh --with-xray" \
-                "The core installation failed, see the details above. To retry: in the panel (the “Core” tab) or sh install.sh --with-xray")
+            CORE_NOTE=$(xp_t "Установка ядра не удалась — подробности выше. Повторить: в панели (вкладка «Обновления») или sh install.sh --with-xray" \
+                "The core installation failed, see the details above. To retry: in the panel (the “Updates” tab) or sh install.sh --with-xray")
         fi
     else
-        CORE_NOTE="$_missing $(xp_t "Это можно сделать в панели (вкладка «Ядро») или командой: sh install.sh --with-xray" \
-            "You can do it in the panel (the “Core” tab) or with: sh install.sh --with-xray")"
+        CORE_NOTE="$_missing $(xp_t "Это можно сделать в панели (вкладка «Обновления») или командой: sh install.sh --with-xray" \
+            "You can do it in the panel (the “Updates” tab) or with: sh install.sh --with-xray")"
     fi
 fi
 
@@ -646,6 +877,7 @@ if [ "$XP_LANG" = en ]; then
 Done! Panel: http://$PANEL_HOST:$PANEL_PORT/   (login: $_user)
 Open it from a phone or computer on your home network.
 Change the password:  sh $SHARE_DIR/scripts/set-password.sh
+Update the panel:     the “Updates” tab or sh $SHARE_DIR/scripts/update.sh
 Remove the panel:     sh $SHARE_DIR/uninstall.sh   (together with Xray: --all)
 The panel language can be switched in the panel itself (the RU/EN button).
 
@@ -654,26 +886,29 @@ The panel language can be switched in the panel itself (the RU/EN button).
  It will overwrite $INIT_DIR/S24xray with the stock version without
  memory limits (GOMEMLIMIT/GOGC), and a router with little memory
  may hang.
- Upgrade the Xray core with the button in the panel (or: opkg upgrade
- xray-core), and other packages one by one, by name
- (curl together with its library: opkg upgrade curl libcurl).
+ Upgrade the Xray core and the packages the panel needs (lighttpd with
+ its modules, curl, lua5.4) with the buttons on the “Updates” tab: the
+ panel checks the new versions and restores the previous ones if they
+ do not work. Upgrade your other packages one by one, by name.
 EOF
 else
     cat <<EOF
 
 Готово! Панель: http://$PANEL_HOST:$PANEL_PORT/   (логин: $_user)
 Открывайте с телефона или компьютера в домашней сети.
-Сменить пароль:  sh $SHARE_DIR/scripts/set-password.sh
-Удалить панель:  sh $SHARE_DIR/uninstall.sh   (вместе с Xray: --all)
+Сменить пароль:   sh $SHARE_DIR/scripts/set-password.sh
+Обновить панель:  вкладка «Обновления» или sh $SHARE_DIR/scripts/update.sh
+Удалить панель:   sh $SHARE_DIR/uninstall.sh   (вместе с Xray: --all)
 
 ======================================================================
  ВАЖНО: не обновляйте все пакеты разом командой «opkg upgrade».
  Она перезапишет $INIT_DIR/S24xray стандартной версией без лимитов
  памяти (GOMEMLIMIT/GOGC) — роутеру с небольшой памятью это грозит
  зависаниями.
- Ядро Xray обновляйте кнопкой в панели (или: opkg upgrade xray-core),
- остальные пакеты — по одному, по имени
- (curl — вместе с его библиотекой: opkg upgrade curl libcurl).
+ Ядро Xray и пакеты, которые нужны панели (lighttpd с модулями, curl,
+ lua5.4), обновляйте кнопками на вкладке «Обновления»: панель проверит
+ новые версии и вернёт прежние, если они не заработают. Остальные свои
+ пакеты — по одному, по имени.
 EOF
 fi
 [ -f "$ROOT/opt/root/S24xray.backup" ] && say " Копия скрипта запуска: /opt/root/S24xray.backup" " Backup of the startup script: /opt/root/S24xray.backup"

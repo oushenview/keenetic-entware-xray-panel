@@ -7,7 +7,18 @@
 # системный lighttpd. По той же причине веб-сервер запускается через жёсткую
 # ссылку xray-panel-httpd — так его процесс не путается с другими lighttpd.
 #
+# Обновление панели (install.sh, кнопка в панели) меняет её файлы не мгновенно, и
+# в это время может пропасть питание. Пока файлы меняются, в каталоге настроек лежит
+# отметка .update, а прежняя версия — в каталоге xray-panel.old. Если отметка есть,
+# а того, кто менял файлы, уже нет, start возвращает прежнюю версию. То же — с
+# пакетами (отметка .packages, bin/pkgs.sh).
+#
 # Использование: S85xray-panel start|stop|restart|status
+#   S85xray-panel restore — вернуть прежнюю версию панели; swap — то же, но нынешняя
+#   остаётся рядом как прежняя (их вызывают install.sh и bin/job-update.sh)
+#
+# Веб-сервер и сторож запускаются с «9>&-»: дескриптор 9 — блокировка операций
+# панели, долгоживущим процессам она достаться не должна.
 
 LIGHTTPD="@LIGHTTPD_BIN@"
 HTTPD_CONF="@CONF_DIR@/lighttpd.conf"
@@ -16,6 +27,12 @@ HTTPD_PID="@VAR_RUN@/xray-panel-httpd.pid"
 GUARD="@SHARE_DIR@/bin/log-guard.sh"
 GUARD_PID="@VAR_RUN@/xray-panel-logguard.pid"
 SH_BIN="@SH_BIN@"
+SHARE_DIR="@SHARE_DIR@"
+CONF_DIR="@CONF_DIR@"
+S85="@INIT_DIR@/S85xray-panel"
+UPDATE_MARK="@CONF_DIR@/.update"
+PKGS_MARK="@CONF_DIR@/.packages"
+UPDATE_PID="@VAR_RUN@/xray-panel-update.pid"
 XRAY_PANEL_CONF="@CONF_DIR@/panel.conf"
 export XRAY_PANEL_CONF
 
@@ -39,14 +56,22 @@ say() {
     if [ "$UI_LANG" = en ] && [ $# -ge 2 ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
 }
 
-# Напечатать PID из файла $1, если процесс жив и среди его аргументов есть $2.
-pid_alive() {
+# Процесс из PID-файла $1: его номер — в _pid, аргументы (каждый — с новой строки) — в
+# _args. Без grep: на роутере это бывает отдельный пакет, который зависит от libpcre2,
+# а её как раз могут обновлять (bin/pkgs.sh).
+NL='
+'
+pid_args() {
     [ -r "$1" ] || return 1
     _pid=$(head -n 1 "$1" 2>/dev/null | tr -cd '0-9')
-    [ -n "$_pid" ] || return 1
-    [ -r "/proc/$_pid/cmdline" ] || return 1
-    tr '\000' '\n' <"/proc/$_pid/cmdline" 2>/dev/null | grep -qxF -- "$2" || return 1
-    echo "$_pid"
+    [ -n "$_pid" ] && [ -r "/proc/$_pid/cmdline" ] || return 1
+    _args=$NL$(tr '\000' '\n' <"/proc/$_pid/cmdline" 2>/dev/null)$NL
+}
+
+# Напечатать PID из файла $1, если процесс жив и среди его аргументов есть $2.
+pid_alive() {
+    pid_args "$1" || return 1
+    case $_args in *"$NL$2$NL"*) echo "$_pid" ;; *) return 1 ;; esac
 }
 
 inode_of() {
@@ -94,8 +119,102 @@ stop_one() {
     rm -f "$1"
 }
 
+# Работает ли ещё тот, кто меняет файлы (свой PID пишут install.sh и job.sh)?
+updater_alive() {
+    pid_args "$UPDATE_PID" || return 1
+    case $_args in *install.sh"$NL"* | *job.sh"$NL"*) return 0 ;; *) return 1 ;; esac
+}
+
+# Записать файл целиком: временный рядом (имя с точки — rc.unslung его не запустит),
+# на накопитель, переименовать. put_file ОТКУДА КУДА ПРАВА
+put_file() {
+    _pf_tmp=${2%/*}/.${2##*/}.tmp
+    if cp "$1" "$_pf_tmp" && chmod "$3" "$_pf_tmp" && { fsync "$_pf_tmp" 2>/dev/null || sync; } &&
+        mv -f "$_pf_tmp" "$2"; then
+        return 0
+    fi
+    rm -f "$_pf_tmp"
+    return 1
+}
+
+# Вернуть прежнюю версию панели: каталог .old и её файлы настроек веб-сервера и
+# автозапуска из .saved. Возврат тоже может прерваться, поэтому любой шаг можно
+# повторить, а этот скрипт заменяется последним: он новее и умеет больше.
+# KEEP_CURRENT=1 — нынешняя версия не удаляется, а сама становится прежней.
+KEEP_CURRENT=0
+restore_files() {
+    if [ -d "$SHARE_DIR.old" ]; then
+        rm -rf "$SHARE_DIR.failed"
+        if [ -d "$SHARE_DIR" ] && ! mv "$SHARE_DIR" "$SHARE_DIR.failed"; then return 1; fi
+        mv "$SHARE_DIR.old" "$SHARE_DIR" || return 1
+    fi
+    [ -d "$SHARE_DIR" ] || return 1
+    for _f in panel.conf lighttpd.conf; do
+        [ -f "$SHARE_DIR/.saved/$_f" ] || continue
+        put_file "$SHARE_DIR/.saved/$_f" "$CONF_DIR/$_f" 600 || return 1
+    done
+    if [ -f "$SHARE_DIR/.saved/S85xray-panel" ]; then
+        put_file "$SHARE_DIR/.saved/S85xray-panel" "$S85" 755 || return 1
+    fi
+    sync
+    rm -f "$UPDATE_MARK" "$UPDATE_PID"
+    if [ "$KEEP_CURRENT" = 1 ] && [ ! -d "$SHARE_DIR.old" ]; then
+        mv "$SHARE_DIR.failed" "$SHARE_DIR.old"
+        rm -f "$SHARE_DIR.old/bin/xray-panel-httpd"
+    fi
+    # Более ранняя версия, к которой можно было вернуться до обновления (см. install.sh).
+    # Только теперь, без отметки: иначе прерванный возврат принял бы её за прежнюю.
+    if [ -d "$SHARE_DIR.prev" ] && [ ! -d "$SHARE_DIR.old" ]; then
+        mv "$SHARE_DIR.prev" "$SHARE_DIR.old"
+    fi
+    rm -rf "$SHARE_DIR.failed" "$SHARE_DIR.prev" "$SHARE_DIR/.saved" "$SHARE_DIR".new.* \
+        "$CONF_DIR/panel.conf.new" "$CONF_DIR/lighttpd.conf.new"
+}
+
+# swap командой по SSH: файлы нынешней версии сохранить (к ней тоже можно будет
+# вернуться) и поставить отметку на случай, если пропадёт питание. Операция «Вернуть»
+# (bin/job-update.sh) делает это сама, и отметка уже стоит.
+prepare_swap() {
+    if [ ! -d "$SHARE_DIR.old" ]; then
+        say "xray-panel: прежней версии нет — менять не на что" "xray-panel: there is no previous version to switch to" >&2
+        return 1
+    fi
+    [ ! -f "$UPDATE_MARK" ] || return 0
+    rm -rf "$SHARE_DIR/.saved"
+    mkdir "$SHARE_DIR/.saved" && cp -p "$HTTPD_CONF" "$S85" "$SHARE_DIR/.saved/" && printf '' >"$UPDATE_MARK"
+}
+
+# Обновление панели или пакетов прервалось (скорее всего, пропало питание) — вернуть
+# как было. Отметка для предупреждения на вкладке «Статус» — в оперативной памяти.
+finish_interrupted() {
+    updater_alive && return 0
+    _what=""
+    if [ -f "$UPDATE_MARK" ]; then
+        say "xray-panel: обновление панели прервалось — возвращаю прежнюю версию" \
+            "xray-panel: the panel update was interrupted, restoring the previous version"
+        if restore_files; then
+            _what=panel
+        else
+            say "xray-panel: вернуть прежнюю версию не удалось — установите панель заново" \
+                "xray-panel: could not restore the previous version: install the panel again" >&2
+        fi
+    fi
+    if [ -f "$PKGS_MARK" ] && [ -f "$SHARE_DIR/bin/pkgs.sh" ]; then
+        say "xray-panel: обновление пакетов прервалось — возвращаю прежние" \
+            "xray-panel: the package upgrade was interrupted, restoring the previous packages"
+        "$SH_BIN" "$SHARE_DIR/bin/pkgs.sh" restore "$PKGS_MARK" && _what="$_what${_what:+ }packages"
+    fi
+    # Остались, если задачу убили, а роутер не выключался (/tmp — в памяти).
+    rm -rf "@TMP_DIR@"/xray-panel-unpack.* "@TMP_DIR@"/xray-panel-archive.* "@TMP_DIR@"/xray-panel-S85.*
+    if [ -n "$_what" ]; then
+        read -r _now _ </proc/uptime
+        printf 'what=%s\nuptime=%s\n' "$_what" "${_now%%.*}" >"@TMP_DIR@/xray-panel-repair.state"
+    fi
+}
+
 start() {
     _rc=0
+    if [ -f "$UPDATE_MARK" ] || [ -f "$PKGS_MARK" ]; then finish_interrupted; fi
     if _p=$(pid_alive "$HTTPD_PID" "$HTTPD_CONF"); then
         say "xray-panel: веб-сервер уже работает (PID $_p)" "xray-panel: the web server is already running (PID $_p)"
     else
@@ -106,7 +225,7 @@ start() {
             echo "$_err" >&2
             return 1
         fi
-        "$_bin" -f "$HTTPD_CONF" </dev/null >/dev/null 2>&1
+        "$_bin" -f "$HTTPD_CONF" </dev/null >/dev/null 2>&1 9>&-
         _i=0
         while [ "$_i" -lt 10 ]; do
             pid_alive "$HTTPD_PID" "$HTTPD_CONF" >/dev/null && break
@@ -128,7 +247,7 @@ start() {
         say "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)" \
             "xray-panel: the watchdog is off (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
     elif ! pid_alive "$GUARD_PID" "$GUARD" >/dev/null; then
-        "$SH_BIN" "$GUARD" </dev/null >/dev/null 2>&1 &
+        "$SH_BIN" "$GUARD" </dev/null >/dev/null 2>&1 9>&- &
         echo "$!" >"$GUARD_PID"
     fi
     return "$_rc"
@@ -167,6 +286,15 @@ case ${1:-} in
         start
         ;;
     status | check) status ;;
+    restore | swap)
+        if [ "$1" = swap ]; then
+            KEEP_CURRENT=1
+            prepare_swap || exit 1
+        fi
+        stop
+        restore_files || exit 1
+        start
+        ;;
     *)
         say "Использование: $0 start|stop|restart|status" "Usage: $0 start|stop|restart|status" >&2
         exit 1

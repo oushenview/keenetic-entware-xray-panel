@@ -8,8 +8,8 @@ If you have just installed the panel, start with “First setup”.
 
 1. [First setup](setup.md): the Xray core, the server link, Proxy0 in Keenetic, the check.
 2. [User guide](manual.md): what each tab of the panel shows and does, the subscription
-   and failover, the watchdog, the diagnostic report, the interface language, and why
-   you should not upgrade all packages at once.
+   and failover, updates, the watchdog, the diagnostic report, the interface language, and
+   why you should not upgrade all packages at once.
 3. [Installing, updating and removing](install.md): installer options, updating
    the panel, changing the password, removing (including together with Xray), a clean
    reinstall.
@@ -21,8 +21,8 @@ If you have just installed the panel, start with “First setup”.
 **How it works and for developers**
 
 - [How it works](how-it-works.md): the traffic flow, what the panel consists of, where
-  the files are, security, router resources.
-- [For developers](development.md): code structure, API, tests, plans.
+  the files are, how it is updated, security, router resources.
+- [For developers](development.md): code structure, API, releases, tests, plans.
 - [Changelog](../../CHANGELOG.en.md).
 - [Original specification](../spec.md): the requirements of the first version (for
   history; in Russian only).

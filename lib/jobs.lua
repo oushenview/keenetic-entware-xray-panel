@@ -30,6 +30,10 @@ M.KINDS = {
   ["sub-set"] = true,
   ["sub-update"] = true,
   ["sub-delete"] = true,
+  ["updates-check"] = true,
+  ["panel-upgrade"] = true,
+  ["panel-rollback"] = true,
+  ["pkgs-upgrade"] = true,
 }
 
 M.FINAL = { ok = true, failed = true, rolled_back = true, critical = true, interrupted = true }

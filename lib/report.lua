@@ -13,6 +13,7 @@ local xray = require("xray")
 local jobs = require("jobs")
 local sub = require("sub")
 local sysinfo = require("sysinfo")
+local update = require("update")
 local L = require("i18n").L
 
 local M = {}
@@ -111,6 +112,15 @@ function M.build(conf, st, now)
     put((L("Лимиты для Xray (класс %d МБ%s): GOMEMLIMIT=%s, GOGC=%s", "Xray limits (class %d MB%s): GOMEMLIMIT=%s, GOGC=%s")):format(p.class or 0,
       p.auto and "" or L(", из panel.conf", ", from panel.conf"), tostring(p.gomemlimit), tostring(p.gogc)))
   end
+
+  section(L("Обновления", "Updates"))
+  local u = update.summary(conf, st.panel and st.panel.version, "ru")
+  local c = u.panel.check
+  put((L("Прежняя версия панели: %s; проверка новых: %s", "Previous panel version: %s; last check for new ones: %s")):format(
+    u.panel.previous or L("нет", "none"),
+    type(c) ~= "table" and L("не было", "none") or when(c.time) .. ", "
+      .. (c.error or c.available or (c.none and L("выпусков нет", "no releases") or L("новых нет", "nothing new")))))
+  put(L("Пакеты панели: ", "Panel packages: ") .. table.concat(update.package_versions(util.read_file(conf.OPKG_STATUS)), ", "))
 
   section("Xray")
   local x = st.xray or {}

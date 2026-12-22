@@ -24,7 +24,8 @@ local json = require("json")
 local util = require("util")
 local vless = require("vless")
 local builder = require("config_builder")
-local sysinfo = require("sysinfo")
+local fetch = require("fetch")
+local xray = require("xray")
 local L = require("i18n").L
 
 local M = {}
@@ -530,32 +531,23 @@ local function http_error(status)
   })[status]
 end
 
-local function download(conf, url, id, via_socks)
+local function download(conf, url, id, say)
   local tp = M.temp_paths(conf, id)
   local ok, err = util.write_file_atomic(tp.curl, M.curl_config(url, M.user_agent(conf)))
   if not ok then return nil, L("не удалось записать временный файл: ", "could not write a temporary file: ") .. tostring(err) end
-  os.remove(tp.headers)
-  os.remove(tp.body)
-  local argv = { conf.CURL_BIN, "-K", tp.curl, "-s", "-L", "--max-redirs", "3",
-    "--proto", "=https", "--proto-redir", "=https",
-    "--connect-timeout", "10", "--max-time", "30", "--max-filesize", tostring(M.MAX_BODY),
-    "-D", tp.headers, "-o", tp.body, "-w", "%{http_code}" }
-  if via_socks then
-    argv[#argv + 1] = "--socks5-hostname"
-    argv[#argv + 1] = conf.SOCKS_HOST .. ":" .. conf.SOCKS_PORT
-  end
-  local out, _, code = util.capture(argv)
-  os.remove(tp.curl)
+  local via, why = fetch.get(conf, {
+    source = { "-K", tp.curl }, path = tp.body, headers = tp.headers, max = M.MAX_BODY, say = say,
+    http_error = function(status)
+      return http_error(status) or (L("сайт подписки ответил кодом %d", "the subscription site answered with code %d")):format(status)
+    end,
+  })
   local headers = util.read_file(tp.headers, 65536) or ""
   local body = util.read_file(tp.body, M.MAX_BODY + 1) or ""
+  os.remove(tp.curl)
   os.remove(tp.headers)
   os.remove(tp.body)
-  if code ~= 0 then return nil, util.curl_error(code, conf.CURL_BIN) end
-  local status = tonumber(util.trim(out)) or 0
-  if status ~= 200 then
-    return nil, http_error(status) or (L("сайт подписки ответил кодом %d", "the subscription site answered with code %d")):format(status)
-  end
-  return body, headers
+  if not via then return nil, why end
+  return body, headers, via
 end
 
 --- Обновить подписку. mode: "stored" — по сохранённому адресу, "staged" —
@@ -592,26 +584,9 @@ function M.update(conf, id, mode, now)
   end
 
   say((L("Сайт подписки: %s", "Subscription site: %s")):format(M.url_host(url) or "?"))
-  local body, headers, via
-  local listening = sysinfo.listening(conf.PROC_DIR, conf.SOCKS_HOST, conf:num("SOCKS_PORT"))
-  if listening then
-    local b, h = download(conf, url, id, true)
-    if b then
-      body, headers, via = b, h, "tunnel"
-    else
-      say(L("Через туннель не получилось: ", "Failed through the tunnel: ") .. h)
-    end
-  end
-  if not body then
-    local b, h = download(conf, url, id, false)
-    if b then
-      body, headers, via = b, h, "direct"
-    else
-      say((listening and L("Напрямую тоже не получилось: ", "Failed directly too: ") or L("Не получилось: ", "Failed: ")) .. h)
-      return failed(L("Не удалось скачать подписку: ", "Could not download the subscription: ") .. h)
-    end
-  end
-  say((L("Скачано %s, %d байт", "Downloaded %s, %d bytes")):format(via == "tunnel" and L("через туннель", "through the tunnel") or L("напрямую", "directly"), #body))
+  local body, headers, via = download(conf, url, id, say)
+  if not body then return failed(L("Не удалось скачать подписку: ", "Could not download the subscription: ") .. headers) end
+  say((L("Скачано %s, %d байт", "Downloaded %s, %d bytes")):format(fetch.via_text(via), #body))
 
   local meta = M.parse_meta(M.parse_headers(headers))
   local parsed, perr = M.parse_body(body)
@@ -706,7 +681,9 @@ end
 function M.build_config(conf, server, cfg, fragment)
   local l, err = vless.parse(server.link)
   if not l then return nil, err end
-  local opts = { socks_host = conf.SOCKS_HOST, socks_port = conf:num("SOCKS_PORT") }
+  -- Версия ядра — только из кэша: здесь идёт задача, ядро запускать нельзя.
+  local opts = { socks_host = conf.SOCKS_HOST, socks_port = conf:num("SOCKS_PORT"),
+    nested = xray.needs_nested(xray.binary_version(conf, conf.XRAY_BIN, true)) }
   local new = builder.build(l, M.finalmask_for(cfg, fragment, l.network), opts)
   local errs = builder.validate(new, opts)
   if #errs > 0 then return nil, errs[1] end

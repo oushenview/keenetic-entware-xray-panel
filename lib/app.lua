@@ -18,12 +18,13 @@ local jobs = require("jobs")
 local redact = require("redact")
 local report = require("report")
 local sub = require("sub")
+local update = require("update")
 local i18n = require("i18n")
 local L = i18n.L
 
 local M = {}
 
-M.VERSION = "1.4.1"
+M.VERSION = "1.5.0"
 
 local function busy_msg()
   return L("Сейчас выполняется другая операция. Дождитесь её завершения.", "Another operation is in progress. Wait for it to finish.")
@@ -54,9 +55,7 @@ local function read_current_config(c)
 end
 
 local function panel_version(c)
-  local v = util.read_file(c.SHARE_DIR .. "/VERSION", 64)
-  v = v and util.trim(v) or ""
-  return v ~= "" and v or M.VERSION
+  return update.installed(c) or M.VERSION
 end
 
 local function job_summary(st)
@@ -111,6 +110,7 @@ local function h_status(ctx)
   xs.version = xray.binary_version(c, c.XRAY_BIN, busy)
   xs.finalmask_supported = xray.supports_finalmask(xs.version)
 
+  local version = panel_version(c)
   local cfg, _, cfg_err = read_current_config(c)
   local server = cfg and builder.summary(cfg) or nil
   local subinfo = sub.status_info(c, cfg)
@@ -155,6 +155,14 @@ local function h_status(ctx)
     W(L("Ядро Xray не запускалось — возможно, его обновление прервалось. Сторож вернул предыдущую версию. ", "The Xray core did not start; its upgrade may have been interrupted. The watchdog restored the previous version. ")
       .. L("opkg может показывать новую версию как установленную, хотя работает прежняя.", "opkg may show the new version as installed, although the previous one is running."))
   end
+  if repair and repair.panel then
+    W((L("Обновление панели прервалось — скорее всего, пропало питание. Возвращена прежняя версия (%s): ", "The panel update was interrupted; the power probably went out. The previous version (%s) is restored: ")
+      .. L("всё работает как раньше, обновление можно повторить.", "everything works as before, and you can run the update again.")):format(version))
+  end
+  if repair and repair.packages then
+    W(L("Обновление пакетов прервалось — скорее всего, пропало питание. Возвращены прежние пакеты: ", "The package upgrade was interrupted; the power probably went out. The previous packages are restored: ")
+      .. L("всё работает как раньше, обновление можно повторить.", "everything works as before, and you can run the upgrade again."))
+  end
   local opt = (c.OPKG_STATUS or ""):match("^(.*)/lib/opkg/status$")
   local storage = opt and sysinfo.storage(c.PROC_DIR, opt)
   if storage and storage.readonly then
@@ -165,7 +173,7 @@ local function h_status(ctx)
       .. L("Панель пока работает, но сохраните копию config.json и проверьте накопитель на компьютере.", "The panel still works, but save a copy of config.json and check the drive on a computer.")):format(opt, storage.errors))
   end
   if not xs.binary_exists then
-    W(L("Ядро Xray не установлено (нет ", "The Xray core is not installed (") .. c.XRAY_BIN .. L("). Установите его на вкладке «Ядро» ", " is missing). Install it on the “Core” tab ")
+    W(L("Ядро Xray не установлено (нет ", "The Xray core is not installed (") .. c.XRAY_BIN .. L("). Установите его на вкладке «Обновления» ", " is missing). Install it on the “Updates” tab ")
       .. L("кнопкой «Установить ядро».", "with the “Install the core” button."))
   elseif not xs.running and not xs.version and not busy then
     W((L("Ядро Xray не запускается: файл %s испорчен или не подходит этому роутеру. ", "The Xray core does not start: the file %s is damaged or does not suit this router. ")
@@ -173,7 +181,7 @@ local function h_status(ctx)
   end
   if not init.exists then
     W(L("Нет скрипта автозапуска Xray ", "The Xray startup script ") .. c.XRAY_INIT .. L(": без него Xray не запустится после ", " is missing: without it Xray will not start after ")
-      .. L("перезагрузки роутера. Панель создаст его на вкладке «Ядро».", "a router reboot. The panel will create it on the “Core” tab."))
+      .. L("перезагрузки роутера. Панель создаст его на вкладке «Обновления».", "a router reboot. The panel will create it on the “Updates” tab."))
   elseif not init.gomemlimit then
     W((L("В скрипте запуска %s не задан GOMEMLIMIT: без лимита Xray со временем может занять ", "GOMEMLIMIT is not set in the startup script %s: without a limit Xray may eventually use ")
       .. L("слишком много памяти. Для этого роутера (%d МБ) подойдут GOMEMLIMIT=\"%s\" и GOGC=\"%s\". ", "too much memory. For this router (%d MB), GOMEMLIMIT=\"%s\" and GOGC=\"%s\" are suitable. ")
@@ -194,7 +202,7 @@ local function h_status(ctx)
   for _, msg in ipairs(subinfo and subinfo.warnings or {}) do W(msg) end
 
   return 200, {
-    panel = { version = panel_version(c) },
+    panel = { version = version, update = update.available(c, version) },
     lang = i18n.get(),
     time = os.time(),
     busy = busy,
@@ -367,7 +375,9 @@ local function build_candidate(ctx)
     if not link then fail(400, "bad_link", err) end
     local fm, ferr = builder.normalize_finalmask(body.finalmask)
     if not fm then fail(400, "bad_finalmask", ferr) end
-    cfg = builder.build(link, fm, socks_opts(c))
+    local opts = socks_opts(c)
+    opts.nested = xray.needs_nested(xray.binary_version(c, c.XRAY_BIN, jobs.busy(c)))
+    cfg = builder.build(link, fm, opts)
     local enc = json.encode(cfg, { indent = "  " })
     if not enc then fail(500, "encode", L("Не удалось собрать конфиг", "Could not build the config")) end
     text = enc .. "\n"
@@ -467,6 +477,37 @@ local function h_core_backup_delete(ctx)
     fail(409, "no_backup", L("Резервной копии ядра (xray.bak) нет", "There is no core backup (xray.bak)"))
   end
   return start_job(c, "core-delete-backup")
+end
+
+---------------------------------------------------------------------------
+-- Обновления: панель и её пакеты (lib/update.lua, bin/job-update.sh)
+---------------------------------------------------------------------------
+
+local function h_updates(ctx)
+  local c = ctx.conf
+  local data = update.summary(c, panel_version(c), i18n.get())
+  data.busy = jobs.busy(c)
+  return 200, data
+end
+
+--- Проверить всё сразу: панель, ядро и пакеты.
+local function h_updates_check(ctx)
+  return start_job(ctx.conf, "updates-check")
+end
+
+local function h_panel_upgrade(ctx)
+  return start_job(ctx.conf, "panel-upgrade")
+end
+
+local function h_panel_rollback(ctx)
+  if not update.previous(ctx.conf) then
+    fail(409, "no_backup", L("Прежней версии панели на роутере нет", "There is no previous panel version on the router"))
+  end
+  return start_job(ctx.conf, "panel-rollback")
+end
+
+local function h_packages_upgrade(ctx)
+  return start_job(ctx.conf, "pkgs-upgrade")
 end
 
 ---------------------------------------------------------------------------
@@ -575,6 +616,7 @@ M.routes = {
     ["/job"] = h_job,
     ["/report"] = h_report,
     ["/sub"] = h_sub,
+    ["/updates"] = h_updates,
   },
   POST = {
     ["/tunnel-check"] = h_tunnel_check,
@@ -589,6 +631,10 @@ M.routes = {
     ["/core/install"] = h_core_install,
     ["/core/rollback"] = h_core_rollback,
     ["/core/backup/delete"] = h_core_backup_delete,
+    ["/updates/check"] = h_updates_check,
+    ["/panel/upgrade"] = h_panel_upgrade,
+    ["/panel/rollback"] = h_panel_rollback,
+    ["/packages/upgrade"] = h_packages_upgrade,
     ["/sub/set"] = h_sub_set,
     ["/sub/update"] = h_sub_update,
     ["/sub/delete"] = h_sub_delete,

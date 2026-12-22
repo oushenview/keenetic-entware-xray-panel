@@ -22,6 +22,7 @@ M.KEYS = {
   "APPLY_TIMEOUT", "UPGRADE_TIMEOUT", "UPGRADE_SOAK", "STABLE_SECONDS",
   "UPGRADE_MIN_FREE_MB", "RUN_DIR", "LOCK_FILE", "PROC_DIR", "PROFILES_DIR",
   "SUB_FILE", "SUB_USER_AGENT", "LUA_BIN", "FAILOVER_INTERVAL", "DIRECT_CHECK_URL",
+  "UPDATE_URL", "UPDATE_CHECK_HOURS",
 }
 
 M.DEFAULTS = {
@@ -73,6 +74,8 @@ M.DEFAULTS = {
   -- и какой сайт открывать напрямую, чтобы понять, есть ли у роутера интернет.
   FAILOVER_INTERVAL = "120",
   DIRECT_CHECK_URL = "https://ya.ru",
+  UPDATE_URL = "https://github.com/oushenview/keenetic-entware-xray-panel/releases/latest/download",
+  UPDATE_CHECK_HOURS = "24",
 }
 
 local KNOWN = {}

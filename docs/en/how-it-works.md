@@ -36,12 +36,15 @@ manages only Xray: its config, its core and how it starts.
 | Path | What it is |
 |---|---|
 | `/opt/share/xray-panel` | the panel files (the installer updates them) |
+| `/opt/share/xray-panel.old` | the previous panel version, you can [go back](manual.md#panel) to it |
 | `/opt/etc/xray-panel/panel.conf` | [panel settings](settings.md#panelconf) |
 | `/opt/etc/xray-panel/htdigest` | the login and the password hash (`600` permissions) |
 | `/opt/etc/xray-panel/lang` | the [panel language](settings.md#language): `ru` or `en` |
 | `/opt/etc/xray-panel/lighttpd.conf` | the panel web server config (the installer builds it) |
 | `/opt/etc/xray-panel/subscription.json` | the subscription: the link and the server list (`600` permissions); next to it, `subscription.prefs` (auto-update, failover, “auto-pick”) and `subscription.active` (which subscription server is connected) |
-| `/opt/etc/init.d/S85xray-panel` | starts the panel |
+| `/opt/etc/xray-panel/.update`, `.packages` | marks meaning “the panel files (packages) are being replaced”; they exist only during an update |
+| `/opt/etc/init.d/S85xray-panel` | starts the panel; it also restores the previous version if an update was interrupted |
+| `/opt/tmp/xray-panel-pkgs` | a copy of the previous packages, only while they are being upgraded |
 | `/opt/etc/xray/config.json` | the working Xray config (`600` permissions); next to it, the `config.json.bak` copy and, if the watchdog has restored that copy, the damaged file itself, `config.json.failed` |
 | `/opt/etc/init.d/S24xray` | starts Xray |
 | `/opt/sbin/xray`, `/opt/sbin/xray.bak` | the Xray core and its backup |
@@ -61,6 +64,41 @@ script and the backups are first written to a temporary file next to the old one
 only a finished file replaces it, as a whole. There is no such thing as a half-written
 config. If a file is damaged in some other way and Xray does not start, the
 [watchdog](manual.md#watchdog) restores the backup.
+
+## Updating without risk
+
+A panel update is built so that at any moment, whether there is an error, a lost
+connection or a power outage, the router is left with a working panel: the new one or
+the previous one.
+
+1. The new version is prepared in a separate directory nearby. It is checked there: do
+   its scripts run on this router, does the web server accept its config. The previous
+   version keeps running meanwhile.
+2. The web server and startup files that are about to be replaced are copied. The
+   `.update` mark is written: “files are being replaced”.
+3. The panel stops, the directories are swapped by renaming (this is instant), the new
+   version starts and must answer a request with the password.
+4. If it answers, the mark is removed. If not, everything is put back.
+
+If the router turned off at step 3, `S85xray-panel` sees the mark at boot and restores the
+previous version. The same goes for packages: their files and the `opkg` records about them
+are saved before the upgrade, because `opkg` cannot go back to previous versions, and
+Entware no longer has them.
+
+New panel versions are releases on GitHub: an archive and its description with a SHA-256
+checksum. The description is downloaded only over HTTPS (over HTTP only if you set such an
+address in `UPDATE_URL` yourself). When the panel checks for updates, GitHub sees the same as when you open any page: the address the request came from (usually
+the address of your server, because the request goes through the tunnel). The panel sends
+nothing about the router or about you.
+
+## Future Xray versions
+
+The server in `config.json` can be written in two ways: inside `settings.vnext` (as it has
+always been) and right in `settings` (versions 25.9.11 and later can do this). Versions
+after 26.11.9 understand only the second one. The panel writes configs the second way and
+converts an old one when the core rejects the config because of it: when upgrading the
+core, applying, restoring, restarting and from the watchdog. The conversion changes only
+the form; the previous file stays as `config.json.bak`.
 
 ## Security
 
@@ -91,7 +129,8 @@ config. If a file is damaged in some other way and Xray does not start, the
   a minute the watchdog also checks the state of Xray: a few short reads of `/proc`. You
   can turn the watchdog off (`LOG_GUARD_INTERVAL=0`, `WATCHDOG_INTERVAL=0` and
   `FAILOVER_INTERVAL=0`): then the panel itself trims the log when you open it, nobody
-  restarts a crashed Xray, and the subscription is not updated automatically.
+  restarts a crashed Xray, and the subscription is not updated automatically. The panel
+  then learns about new versions only from the button.
 - With a subscription, the watchdog downloads the server list once every few hours, and
   for failover it makes a short HTTPS request through the tunnel every 2 minutes: about
   6 KB, roughly 130 MB a month. Without a subscription, with failover turned off, or

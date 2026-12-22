@@ -1,0 +1,25 @@
+#!/bin/sh
+# Мок /bin/sh из KeeneticOS («NDM Shell Wrapper», проверено на роутере). Это не оболочка,
+# а обёртка: «sh файл [аргументы]» и «sh -c команда» она передаёт в /opt/bin/sh (BusyBox
+# из Entware). Других ключей (-n, -s, -x, --) не знает, аргументы после команды в -c
+# теряет.
+#
+# Панель и S85xray-panel запускают свои скрипты через SH_BIN=/bin/sh — на роутере всегда
+# через эту обёртку. Если в песочнице есть программы BusyBox, скрипты получают их и здесь.
+SH=@SB@/opt/bin/sh
+if [ -d "@SB@/bbin" ]; then
+    PATH=@SB@/bin:@SB@/bbin:$PATH
+    export PATH
+fi
+case ${1:-} in
+    -c) exec "$SH" -c "${2:-}" ;;
+    '')
+        echo "ndm-sh: сеанс CLI в тестах не поддерживается" >&2
+        exit 1
+        ;;
+    -*)
+        echo "Invalid option \"$1\"" >&2
+        exit 245
+        ;;
+    *) exec "$SH" "$@" ;;
+esac

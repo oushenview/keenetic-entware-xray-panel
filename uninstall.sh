@@ -308,7 +308,10 @@ main() {
         rm -f "$S85"
     fi
     rm -f "$ROOT"/var/run/xray-panel-httpd.pid "$ROOT"/var/run/xray-panel-logguard.pid \
-        "$ROOT"/var/run/xray-panel.lock
+        "$ROOT"/var/run/xray-panel-update.pid "$ROOT"/var/run/xray-panel.lock
+    # Остатки обновлений: распакованный архив, копия пакетов и скачанные пакеты.
+    _opkg_tmp=$(conf_get OPKG_TMP_DIR "$OPT/tmp")
+    rm -rf "$ROOT"/tmp/xray-panel-unpack.* "$_opkg_tmp/xray-panel-pkgs" "$_opkg_tmp/xray-panel-cache"
     rm -f "$ROOT"/tmp/xray-panel-*
 
     _s80_note=0
@@ -320,11 +323,13 @@ main() {
     fi
 
     if [ "$KEEP_CONFIG" = 1 ]; then
+        rm -f "$CONF_DIR/.update" "$CONF_DIR/.packages"
         say "  настройки и пароль сохранены в $CONF_DIR" "  settings and password are kept in $CONF_DIR"
     else
         rm -rf "$CONF_DIR"
     fi
-    rm -rf "$SHARE_DIR"
+    # Вместе с прежней версией (.old) и остатками прерванных обновлений.
+    rm -rf "$SHARE_DIR" "$SHARE_DIR.old" "$SHARE_DIR.prev" "$SHARE_DIR.failed" "$SHARE_DIR".new.*
     say "  файлы панели удалены" "  panel files removed"
 
     if [ "$ALL" = 1 ]; then

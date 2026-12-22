@@ -199,12 +199,13 @@ T.test("отпечаток: ссылка и собранный из неё ко�
       "фрагментация не влияет на отпечаток")
   end
   T.no(sub.config_fingerprint(cfg_for(L1)) == sub.config_fingerprint(cfg_for(L2)), "разные серверы")
-  -- raw = tcp; плоская форма настроек VLESS (без vnext).
+  -- raw = tcp; прежняя, вложенная запись сервера (settings.vnext) узнаётся тоже.
   local cfg = cfg_for(L1)
   local ob = cfg.outbounds[1]
   ob.streamSettings.network = "raw"
-  local srv = ob.settings.vnext[1]
-  ob.settings = { address = srv.address, port = srv.port, id = srv.users[1].id, encryption = "none" }
+  local st = ob.settings
+  ob.settings = json.decode(json.encode(json.obj("vnext", json.arr(json.obj("address", st.address, "port", st.port,
+    "users", json.arr(json.obj("id", st.id, "encryption", "none")))))))
   T.eq(sub.config_fingerprint(cfg), sub.link_fingerprint(assert(vless.parse(L1))))
   T.eq(sub.config_fingerprint({ outbounds = { { protocol = "freedom" } } }), nil)
   T.eq(sub.config_fingerprint(nil), nil)

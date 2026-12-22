@@ -52,11 +52,17 @@
     'core-delete-backup': L('Удаление резервной копии ядра', 'Deleting the core backup'),
     'core-install': L('Установка ядра Xray', 'Installing the Xray core'),
     watchdog: L('Сторож: перезапуск Xray', 'Watchdog: restarting Xray'),
+    'updates-check': L('Проверка обновлений', 'Checking for updates'),
+    'panel-upgrade': L('Обновление панели', 'Updating the panel'),
+    'panel-rollback': L('Возврат прежней версии панели', 'Going back to the previous panel version'),
+    'pkgs-upgrade': L('Обновление пакетов панели', 'Upgrading the panel packages'),
     'sub-set': L('Подключение подписки', 'Connecting the subscription'),
     'sub-update': L('Обновление подписки', 'Updating the subscription'),
     'sub-delete': L('Удаление подписки', 'Deleting the subscription'),
     failover: L('Автопереключение сервера', 'Server failover'),
   };
+  // Эти операции на несколько секунд останавливают веб-сервер панели.
+  const RESTARTS_PANEL = new Set(['panel-upgrade', 'panel-rollback', 'pkgs-upgrade']);
   const STEP_LABELS = {
     test: L('Проверка конфига (xray run -test)', 'Config check (xray run -test)'),
     backup: L('Резервная копия текущего конфига', 'Backup of the current config'),
@@ -76,6 +82,29 @@
     select: L('Выбор сервера из подписки', 'Choosing a server from the subscription'),
     switch: L('Переключение сервера', 'Switching the server'),
     probe: L('Проверка: открываются ли сайты', 'Check: do sites open'),
+    panel: L('Новая версия панели', 'A new panel version'),
+  };
+  // Названия шагов, которые у этой операции значат другое, чем обычно.
+  const KIND_STEP_LABELS = {
+    'panel-upgrade': {
+      download: L('Скачивание новой версии', 'Downloading the new version'),
+      unpack: L('Распаковка архива', 'Unpacking the archive'),
+      install: L('Проверка новой версии и замена файлов', 'Checking the new version and replacing the files'),
+      rollback: L('Возврат прежней версии', 'Restoring the previous version'),
+    },
+    'panel-rollback': {
+      check: L('Проверка прежней версии', 'Checking the previous version'),
+      swap: L('Замена файлов панели', 'Replacing the panel files'),
+      verify: L('Проверка: панель отвечает', 'Check: the panel responds'),
+      rollback: L('Возврат нынешней версии', 'Restoring the current version'),
+    },
+    'pkgs-upgrade': {
+      prepare: L('Что можно обновить', 'What can be upgraded'),
+      download: L('Скачивание пакетов', 'Downloading the packages'),
+      install: L('Копия прежних пакетов и установка новых', 'A copy of the previous packages and installing the new ones'),
+      check: L('Проверка программ и панели', 'Checking the programs and the panel'),
+      rollback: L('Возврат прежних пакетов', 'Restoring the previous packages'),
+    },
   };
   const FINAL_TITLES = {
     ok: L('Готово', 'Done'),
@@ -87,6 +116,7 @@
   const FINAL_CLASS = { ok: 'ok', rolled_back: 'warn', failed: 'bad', critical: 'bad', interrupted: 'warn' };
 
   function stepLabel(kind, step) {
+    if (KIND_STEP_LABELS[kind] && KIND_STEP_LABELS[kind][step]) return KIND_STEP_LABELS[kind][step];
     if (step === 'swap') return kind === 'core-rollback' ? L('Замена ядра на резервное', 'Switching to the backup core') : L('Замена конфига на предыдущий', 'Swapping in the previous config');
     if (step === 'check' && kind === 'core-rollback') return L('Проверка резервного ядра', 'Checking the backup core');
     if (step === 'test' && kind === 'rollback-config') return L('Проверка предыдущего конфига', 'Checking the previous config');
@@ -110,6 +140,9 @@
     statusLoading: false,
     netWarned: false,
     core: null,
+    updates: null,
+    panelVersion: '',
+    reload: false,
     job: null,
     jobTimer: 0,
     sheetOpen: false,
@@ -208,6 +241,11 @@
   function fmtDate(unix) {
     if (!unix) return '';
     return new Date(unix * 1000).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric' });
+  }
+
+  // День выпуска: «2027-01-20».
+  function fmtDay(day) {
+    return new Date(day + 'T00:00:00').toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric' });
   }
 
   function plural(n, one, few, many) {
@@ -325,9 +363,10 @@
   }
 
   // ---------- Вкладки ----------
-  const TABS = ['status', 'servers', 'config', 'core'];
+  const TABS = ['status', 'servers', 'config', 'updates'];
 
   function showTab(name, updateHash) {
+    if (name === 'core') name = 'updates'; // так вкладка называлась до 1.5.0
     if (!TABS.includes(name)) name = 'status';
     S.tab = name;
     for (const b of document.querySelectorAll('.tabs [data-tab]')) {
@@ -343,8 +382,8 @@
     } else if (name === 'config') {
       renderConfigBackup();
       if (S.mode === 'json' && !S.jsonLoaded) loadJson(false);
-    } else if (name === 'core') {
-      loadCore();
+    } else if (name === 'updates') {
+      loadUpdates();
     }
   }
 
@@ -370,6 +409,7 @@
       if (LANGS.includes(d.lang) && d.lang !== LANG && reloadInLang(d.lang)) return;
       S.status = d;
       S.netWarned = false;
+      if (panelReplaced(d)) return;
       renderStatus(d);
       if (S.tab === 'status' && $('log-auto').checked) refreshLog();
     } catch (e) {
@@ -380,6 +420,18 @@
       S.statusLoading = false;
       scheduleStatus();
     }
+  }
+
+  // Панель обновили или вернули прежнюю версию (кнопкой, по SSH, с другого устройства):
+  // открытая страница — от другой версии, её нужно перезагрузить. Не под руку: не пока
+  // открыто окно операции и не когда в поле JSON есть несохранённые правки.
+  function panelReplaced(d) {
+    const v = (d.panel && d.panel.version) || '';
+    if (!S.panelVersion) S.panelVersion = v;
+    S.reload = v !== '' && v !== S.panelVersion;
+    if (!S.reload || S.sheetOpen || S.jsonDirty || !$('confirm').hidden) return false;
+    location.reload();
+    return true;
   }
 
   function meter(label, text, frac, cls) {
@@ -517,8 +569,14 @@
       prof && [L('Класс памяти', 'Memory class'), L(`${prof.class === 512 ? '512 МБ и больше' : prof.class + ' МБ'}`, `${prof.class === 512 ? '512 MB or more' : prof.class + ' MB'}`)
         + L(` — лимиты для Xray ${prof.gomemlimit} и GOGC ${prof.gogc}${prof.auto ? '' : ' (из panel.conf)'}`, `: Xray limits ${prof.gomemlimit} and GOGC ${prof.gogc}${prof.auto ? '' : ' (from panel.conf)'}`)],
       [L('Журнал Xray', 'Xray log'), d.log ? L(`${fmtBytes(d.log.size)} (обрезается после ${d.log.max_kb} КБ)`, `${fmtBytes(d.log.size)} (trimmed after ${d.log.max_kb} KB)`) : ''],
-      [L('Панель', 'Panel'), d.panel ? L(`версия ${d.panel.version}`, `version ${d.panel.version}`) : ''],
+      [L('Панель', 'Panel'), d.panel ? L(`версия ${d.panel.version}`, `version ${d.panel.version}`)
+        + (d.panel.update ? L(` (вышла ${d.panel.update} — вкладка «Обновления»)`, ` (${d.panel.update} is out, see the “Updates” tab)`) : '') : ''],
     ]);
+    const news = d.panel && d.panel.update;
+    const tb = $('tabbtn-updates');
+    tb.classList.toggle('news', !!news);
+    if (news) tb.title = L(`Вышла новая версия панели: ${news}`, `A new panel version is out: ${news}`);
+    else tb.removeAttribute('title');
     $('footer-version').textContent = d.panel ? `keenetic-entware-xray-panel ${d.panel.version}` : '';
 
     renderConfigBackup();
@@ -681,7 +739,9 @@
     try {
       j = (await api('GET', '/job')).job;
     } catch (e) {
-      $('sheet-msg').textContent = L('Нет связи с роутером, повторяю… Операция продолжается на роутере.', 'No connection to the router, retrying… The operation continues on the router.');
+      $('sheet-msg').textContent = RESTARTS_PANEL.has(S.job && S.job.kind)
+        ? L('Панель перезапускается — подождите несколько секунд…', 'The panel is restarting, wait a few seconds…')
+        : L('Нет связи с роутером, повторяю… Операция продолжается на роутере.', 'No connection to the router, retrying… The operation continues on the router.');
       S.jobTimer = setTimeout(pollJob, 2000);
       return;
     }
@@ -716,7 +776,10 @@
     });
     const msg = $('sheet-msg');
     if (FINAL.has(j.status)) {
-      msg.textContent = `${FINAL_TITLES[j.status]}. ${j.message || ''}`;
+      // Многие итоги и сами начинаются со слова «Готово».
+      const title = FINAL_TITLES[j.status];
+      const text = j.message || '';
+      msg.textContent = text.startsWith(title) ? text : `${title}. ${text}`;
       msg.className = 'sheet-msg ' + FINAL_CLASS[j.status];
     } else {
       msg.textContent = j.message || L('Выполняется…', 'In progress…');
@@ -744,7 +807,7 @@
     if (after && after.kind === 'sub-check' && j.kind === 'apply' && j.status === 'ok') subTunnelCheck(after.name);
     if (S.tab === 'servers') loadSub();
     refreshStatus();
-    if (S.tab === 'core') loadCore();
+    if (S.tab === 'updates') loadUpdates();
     if (S.tab === 'status') refreshLog();
     $('sheet-close').focus();
   }
@@ -753,6 +816,10 @@
     if (S.job) return;
     $('sheet').hidden = true;
     S.sheetOpen = false;
+    if (S.reload) {
+      location.reload();
+      return;
+    }
     if (S.tab === 'config' && S.mode === 'json' && !S.jsonLoaded) loadJson(false);
   }
 
@@ -1217,7 +1284,94 @@
     loadSub();
   }
 
-  // ---------- Ядро ----------
+  // ---------- Обновления: панель и её пакеты ----------
+  function loadUpdates() {
+    loadPanelUpdates();
+    loadCore();
+  }
+
+  async function loadPanelUpdates() {
+    let d;
+    try {
+      d = await api('GET', '/updates');
+    } catch (e) {
+      showError(e);
+      return;
+    }
+    S.updates = d;
+    const p = d.panel || {};
+    const c = p.check;
+    $('upd-hint').textContent = L('Панель проверит, не вышли ли новые версии: её самой, ядра Xray и пакетов, на которых она работает. Устанавливаете их вы — кнопками ниже.', 'The panel will check for new versions of itself, the Xray core and the packages it runs on. You install them with the buttons below.')
+      + (d.auto_hours ? L(` О своих новых версиях она узнаёт и сама, раз в ${d.auto_hours} ч.`, ` It also learns about its own new versions by itself, every ${d.auto_hours} h.`) : '');
+
+    // Панель
+    const box = $('pn-check');
+    clear(box);
+    if (c && c.available) {
+      setBadge($('pn-badge'), 'warn', L('есть новая версия', 'a new version is out'));
+      const date = c.date ? L(` от ${fmtDay(c.date)}`, `, ${fmtDay(c.date)}`) : '';
+      box.append(notice('warn', L(`Вышла версия ${c.available}${date}`, `Version ${c.available} is out${date}`), c.notes));
+    } else if (c && c.none) {
+      box.append(notice('', null, null, h('p', null, L(`Проверено ${fmtTime(c.time)}: опубликованных выпусков пока нет.`, `Checked ${fmtTime(c.time)}: there are no published releases yet.`))));
+    } else if (c && !c.error) {
+      box.append(notice('ok', L('Установлена последняя версия', 'The latest version is installed'), null,
+        h('p', null, L(`Проверено ${fmtTime(c.time)}.`, `Checked ${fmtTime(c.time)}.`))));
+    }
+    if (!(c && c.available)) setBadge($('pn-badge'), '', '');
+    if (c && c.error) {
+      box.append(notice('', null, null, h('p', null, L(`Последняя проверка (${fmtTime(c.time)}) не удалась: ${c.error}.`, `The last check (${fmtTime(c.time)}) failed: ${c.error}.`))));
+    }
+    box.hidden = !box.firstChild;
+    setKV($('pn-kv'), [
+      [L('Установлена', 'Installed'), p.version],
+      p.previous && [L('Прежняя', 'Previous'), p.previous],
+      !c && [L('Проверка', 'Check'), L('после включения роутера ещё не проверялось', 'not checked since the router was turned on')],
+    ]);
+    $('btn-panel-upgrade').hidden = !(c && c.available);
+    $('btn-panel-rollback').hidden = !p.previous;
+    $('btn-panel-rollback').textContent = L(`Вернуть версию ${p.previous}`, `Go back to version ${p.previous}`);
+
+    // Пакеты
+    const pk = d.packages;
+    const list = (pk && pk.list) || [];
+    setBadge($('pk-badge'), list.length ? 'warn' : '', list.length ? L(`можно обновить: ${list.length}`, `can be upgraded: ${list.length}`) : '');
+    setKV($('pk-kv'), list.length
+      ? list.map((x) => [x.name, `${x.old} → ${x.new}`])
+      : [[L('Проверка', 'Check'), pk ? L(`${fmtTime(pk.time)}, новых версий нет`, `${fmtTime(pk.time)}, no new versions`)
+        : L('после включения роутера ещё не проверялось', 'not checked since the router was turned on')]]);
+    $('btn-pkgs-upgrade').hidden = !list.length;
+    if (S.status) S.status.busy = d.busy;
+    updateLocks();
+  }
+
+  async function panelUpgrade() {
+    const c = (S.updates && S.updates.panel && S.updates.panel.check) || {};
+    const size = c.size ? ` (${fmtBytes(c.size)})` : '';
+    const ok = await confirmBox(L(`Обновить панель до версии ${c.available}?`, `Update the panel to version ${c.available}?`),
+      L(`Панель скачает новую версию${size}, проверит её на этом роутере и заменит свои файлы: на несколько секунд страница перестанет отвечать. Xray и туннель продолжат работать. Настройки, пароль и подписка сохранятся. Если новая версия не заработает, вернётся прежняя.`, `The panel will download the new version${size}, check it on this router and replace its files: the page will stop responding for a few seconds. Xray and the tunnel will keep working. The settings, password and subscription stay. If the new version does not work, the previous one comes back.`),
+      L('Обновить', 'Update'));
+    if (ok) startJob('/panel/upgrade', {}, 'panel-upgrade');
+  }
+
+  async function panelRollback() {
+    const p = (S.updates && S.updates.panel) || {};
+    const ok = await confirmBox(L(`Вернуть версию ${p.previous}?`, `Go back to version ${p.previous}?`),
+      L('Страница на несколько секунд перестанет отвечать, Xray и туннель продолжат работать. Настройки, пароль и подписка не изменятся. ', 'The page will stop responding for a few seconds; Xray and the tunnel will keep working. The settings, password and subscription will not change. ')
+        + (p.back_by_ssh
+          ? L(`В версии ${p.previous} ещё нет обновления кнопкой, поэтому перейти обратно на ${p.version} можно будет только по SSH, командой: ${p.back_by_ssh}`, `Version ${p.previous} cannot be updated with a button yet, so switching back to ${p.version} will only be possible over SSH, with the command: ${p.back_by_ssh}`)
+          : L(`Версия ${p.version} останется на роутере — к ней тоже можно будет вернуться.`, `Version ${p.version} stays on the router, so you can go back to it as well.`)),
+      L('Вернуть', 'Go back'));
+    if (ok) startJob('/panel/rollback', {}, 'panel-rollback');
+  }
+
+  async function packagesUpgrade() {
+    const ok = await confirmBox(L('Обновить пакеты панели?', 'Upgrade the panel packages?'),
+      L('Панель скачает новые пакеты, сохранит прежние, установит новые и проверит, что всё работает: страница на несколько секунд перестанет отвечать. Xray и туннель продолжат работать. Если что-то не заработает, вернутся прежние пакеты. Не выключайте роутер минуту-две.', 'The panel will download the new packages, save the previous ones, install the new ones and check that everything works: the page will stop responding for a few seconds. Xray and the tunnel will keep working. If something does not work, the previous packages come back. Do not turn off the router for a minute or two.'),
+      L('Обновить', 'Upgrade'));
+    if (ok) startJob('/packages/upgrade', {}, 'pkgs-upgrade');
+  }
+
+  // ---------- Обновления: ядро Xray ----------
   async function loadCore() {
     try {
       const d = await api('GET', '/core');
@@ -1247,6 +1401,9 @@
       ]);
       const box = $('core-check');
       const lc = d.last_check;
+      const news = !!(lc && lc.upgradable);
+      setBadge($('core-badge'), news ? 'warn' : '', news ? L('есть новая версия', 'a new version is out') : '');
+      $('btn-core-upgrade').classList.toggle('primary', news);
       clear(box);
       if (lc && lc.missing) {
         box.append(notice('warn', L('Пакет xray-core не установлен', 'The xray-core package is not installed'), null, h('p', null, d.binary_exists
@@ -1413,7 +1570,10 @@
     on('btn-link-apply', applyConfig);
     on('btn-json-apply', applyConfig);
     on('btn-json-load', () => loadJson(true));
-    on('btn-core-check', () => startJob('/core/check', {}, 'core-check'));
+    on('btn-upd-check', () => startJob('/updates/check', {}, 'updates-check'));
+    on('btn-panel-upgrade', panelUpgrade);
+    on('btn-panel-rollback', panelRollback);
+    on('btn-pkgs-upgrade', packagesUpgrade);
     on('btn-core-upgrade', coreUpgrade);
     on('btn-core-install', coreInstall);
     on('btn-core-rollback', coreRollback);

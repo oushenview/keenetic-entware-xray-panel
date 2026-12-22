@@ -19,3 +19,6 @@ tests/.cache/
 Thumbs.db
 *.swp
 *~
+
+# Собранные выпуски (tools/release.sh)
+dist/

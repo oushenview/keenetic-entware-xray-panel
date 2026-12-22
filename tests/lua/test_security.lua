@@ -85,7 +85,7 @@ T.test("все элементы, которые ищет app.js, есть в ind
   for list_ in js:gmatch("for %(const id of %[([^%]]+)%]") do
     for id in list_:gmatch("'([%w%-]+)'") do used[id] = true end
   end
-  for _, t in ipairs({ "status", "servers", "config", "core" }) do used["tab-" .. t] = true end
+  for _, t in ipairs({ "status", "servers", "config", "updates" }) do used["tab-" .. t] = true end
   local n = 0
   for id in pairs(used) do
     n = n + 1

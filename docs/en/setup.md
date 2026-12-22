@@ -11,7 +11,7 @@ config.
 
 When the installer asks “The Xray core is not installed. Install the xray-core
 package and the startup script?”, answer “yes” (or run `sh install.sh --with-xray`
-right away). If you skipped this step, use the “Core” tab → the “Install the core”
+right away). If you skipped this step, use the “Updates” tab → the “Install the core”
 button. The router itself needs internet access.
 
 What the panel does:

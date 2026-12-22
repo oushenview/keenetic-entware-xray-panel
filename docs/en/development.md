@@ -5,13 +5,16 @@
 ## Structure
 
 ```text
-bin/        background jobs (POSIX sh): job.sh, tunnel-check.sh, log-guard.sh (watchdog), common.sh;
-            sub.lua: the subscription for background jobs (download, failover candidates)
+bin/        background jobs (POSIX sh): job.sh, job-update.sh (updating the panel and packages),
+            pkgs.sh (a copy of the packages and going back to it), tunnel-check.sh, log-guard.sh
+            (watchdog), common.sh; for them: sub.lua (the subscription), update.lua (what to
+            update and from where), migrate-config.lua (converting config.json to the new form)
 lib/        Lua modules: app (API), http, json, vless, config_builder, jobs, xray, report, sub,
-            i18n (language), ...
+            update, fetch (downloading), i18n (language), ...
 www/        the interface (index.html, app.css, app.js) and cgi-bin/api.lua
 etc/        templates: lighttpd.conf.in, S85xray-panel.in, S24xray.in, panel.conf.example(.en)
-scripts/    set-password.sh
+scripts/    set-password.sh, update.sh (updating over SSH)
+tools/      release.sh: building a release; gen-icons.lua
 tests/      unit, integration and e2e tests
 docs/       documentation (Russian); docs/en/: the same in English
 install.sh, uninstall.sh: installation and removal
@@ -55,6 +58,10 @@ Paths are `/cgi-bin/api.lua/…`, responses are JSON:
 | POST | `/logs/clear` | clear the Xray log |
 | POST | `/core/check`, `/core/upgrade`, `/core/rollback`, `/core/backup/delete` | the core |
 | POST | `/core/install` | install `xray-core` and/or `S24xray`, only what is missing |
+| GET | `/updates` | the panel: version, previous version (and the command for the way back if the previous one has no buttons yet), what the last check found; the packages that can be upgraded |
+| POST | `/updates/check` | check for updates of the panel, the core and the packages, the `updates-check` operation |
+| POST | `/panel/upgrade`, `/panel/rollback` | update the panel to the latest release; go back to the previous version |
+| POST | `/packages/upgrade` | upgrade the panel packages (`pkgs-upgrade`) |
 | POST | `/sub/set` | connect a subscription or change the link (`{"url": …}`), the `sub-set` background operation |
 | POST | `/sub/update` | update the server list (`sub-update`) |
 | POST | `/sub/delete` | delete the subscription (`sub-delete`) |
@@ -67,6 +74,35 @@ cannot be started through the API.
 
 All POST requests require the `X-Requested-With: xray-panel` and
 `Content-Type: application/json` headers.
+
+## Updates and releases
+
+How it works is described in [“Updating without risk”](how-it-works.md#updating-without-risk).
+What must not change, because installed versions rely on it:
+- **the release description `update.txt`**: `key=value` lines with `version`, `date`,
+  `file`, `size`, `sha256` and the “what is new” items `ru=` and `en=`. The panel skips
+  unknown keys, so new ones can be added;
+- **the archive**: a `tar.gz` with one directory inside, which has `install.sh` and
+  `VERSION`; only files and directories, no links;
+- **running the installer from the panel**: `XRAY_PANEL_JOB=<id> sh install.sh --yes
+  [--root DIR]`, descriptor 9 is the operation lock, already taken. Exit codes:
+  0 installed, 1 nothing was changed, 3 the previous version was restored, 4 it does not
+  respond either. The reason is in the `ОШИБКА: …` or `ERROR: …` line;
+- **the operation state** (`/tmp/xray-panel-job.json`): the previous version starts the
+  operation, and the new one shows it.
+
+To build a release:
+
+1. Raise the number in `VERSION` and `M.VERSION` (`lib/app.lua`), describe the version in
+   `CHANGELOG.md` and `CHANGELOG.en.md` with the same number of items. The bold beginning
+   of each item goes into “what is new”.
+2. Run `sh tools/release.sh`: it creates `dist/xray-panel-X.Y.Z.tar.gz` and
+   `dist/update.txt`. The same sources give the same archive.
+3. Check it on the router before publishing: serve `dist` from your computer
+   (`python3 -m http.server`), set it in `panel.conf` (`UPDATE_URL=http://address:8000`)
+   and update the panel with the button.
+4. Upload both files to a GitHub release:
+   `gh release create vX.Y.Z dist/xray-panel-X.Y.Z.tar.gz dist/update.txt`.
 
 ## Two languages
 
@@ -103,14 +139,21 @@ What is checked:
   and anchors, and an English copy of every document (`tests/lint_docs.lua`);
 - Lua unit tests (`tests/lua`): JSON, link parsing, config building and checking,
   secret masking, memory profiles, the subscription (parsing, server fingerprints,
-  candidate selection), the language, and more;
+  candidate selection), updates (the release description, downloading, choosing packages),
+  the language, and more;
 - integration tests, twice: background scripts under `dash` and under BusyBox (as on
-  the router). `tests/integration/test_api.sh` covers requests, the config, the core and
-  the language; `tests/integration/test_watch.sh` covers the watchdog, the subscription,
-  failover and the report, including starting after a power outage and damaged files;
+  the router). `tests/integration/test_api.sh` covers requests, the config and the
+  language; `tests/integration/test_core.sh` covers installing and upgrading the core and
+  converting the config to the new form; `tests/integration/test_watch.sh` covers the
+  watchdog, the subscription, failover and the report, including starting after a power
+  outage and damaged files;
 - e2e (`tests/e2e/test_lighttpd.sh`): a real lighttpd with our config, Digest sign-in,
   security headers, installation (including `--lang en`), removal (including `--all`)
   and a clean reinstall;
+- e2e of updates (`tests/e2e/test_update.sh`): the button, `scripts/update.sh` and
+  `install.sh` on a running panel; releases that do not start, do not respond or are
+  forged; an interruption at every step of the replacement; packages that did not
+  download, did not install or do not work;
 - a check with a real Xray (`tests/integration/test_real_xray.sh`): all kinds of links
   pass `xray run -test`, a running Xray is visible to the panel, config apply and
   restore, subscription server configs and failover, restoring a damaged config and
@@ -137,5 +180,3 @@ GitHub Actions.
   switching.
 - Checking a server before applying a link.
 - A backup of the panel settings and the Xray config in one file.
-- Updating the panel from the panel itself.
-- Release builds with checksums.

@@ -9,6 +9,8 @@ local M = {}
 
 -- Фрагментация TCP в finalmask появилась в Xray v26.3.27.
 M.FINALMASK_FRAGMENT_MIN = "26.3.27"
+-- Адрес сервера прямо в "settings" выхода (без vnext) — с v25.9.11.
+M.FLAT_OUTBOUND_MIN = "25.9.11"
 
 --- "Xray 26.10.29 (Xray, Penetrates Everything.) ..." -> "26.10.29".
 function M.parse_version(out)
@@ -34,6 +36,12 @@ end
 
 function M.supports_finalmask(version)
   return version ~= nil and M.compare_versions(version, M.FINALMASK_FRAGMENT_MIN) >= 0
+end
+
+--- Ядро ещё не понимает плоскую запись сервера (config_builder.build). Версия
+--- неизвестна — считаем ядро новым: версии после 26.11.9 понимают только её.
+function M.needs_nested(version)
+  return version ~= nil and M.compare_versions(version, M.FLAT_OUTBOUND_MIN) < 0
 end
 
 local function cache_path(conf)
@@ -179,17 +187,19 @@ function M.watchdog_status(conf, now)
   return res
 end
 
---- Что сторож за последние сутки вернул из резервной копии, потому что Xray не
---- запускался (пишет job.sh watchdog): { config = bool, core = bool } или nil.
---- Время — по работе роутера: после отключения питания часы сначала отстают.
+--- Что за последние сутки возвращено из резервной копии: { config, core, panel,
+--- packages } (true или nil) либо nil. config и core возвращает сторож, если Xray не
+--- запускался (job.sh watchdog), panel и packages — S85xray-panel, если обновление
+--- прервалось. Время — по работе роутера: после отключения питания часы отстают.
 function M.recent_repair(conf)
   local text = util.read_file(conf.RUN_DIR .. "/xray-panel-repair.state", 256)
   if not text then return nil end
   local at = tonumber(text:match("uptime=(%d+)"))
   local up = sysinfo.uptime_seconds(conf.PROC_DIR)
   if not at or not up or up - at >= 86400 then return nil end
-  local what = text:match("what=([%l ]*)") or ""
-  return { config = what:find("config", 1, true) ~= nil, core = what:find("core", 1, true) ~= nil }
+  local what = {}
+  for word in (text:match("what=([%l ]*)") or ""):gmatch("%l+") do what[word] = true end
+  return what
 end
 
 --- Посторонние *.json рядом с config.json: при запуске с -confdir Xray

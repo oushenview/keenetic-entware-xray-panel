@@ -102,6 +102,15 @@ PANEL_PORT=8088
 # Minimum free space on /opt for a core upgrade, MB.
 # UPGRADE_MIN_FREE_MB=128
 
+# --- Panel and package updates ------------------------------------------
+# Where the latest panel release is: the update.txt description and the archive.
+# UPDATE_URL=https://github.com/oushenview/keenetic-entware-xray-panel/releases/latest/download
+# How often, in hours, to find out whether a new version is out (only the
+# description is downloaded, about a kilobyte; the panel never installs anything
+# by itself). 0 means never.
+# After a change: /opt/etc/init.d/S85xray-panel restart
+# UPDATE_CHECK_HOURS=24
+
 # --- Service paths (RAM only!) ------------------------------------------
 # RUN_DIR=/tmp
 # LOCK_FILE=/var/run/xray-panel.lock

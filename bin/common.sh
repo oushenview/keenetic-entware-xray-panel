@@ -17,7 +17,8 @@ OPKG_BIN OPKG_STATUS OPKG_TMP_DIR FLOCK_BIN SH_BIN \
 CHECK_IP_URL CHECK_URL CHECK_TIMEOUT \
 APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS \
 UPGRADE_MIN_FREE_MB RUN_DIR LOCK_FILE PROC_DIR PROFILES_DIR \
-SUB_FILE SUB_USER_AGENT LUA_BIN FAILOVER_INTERVAL DIRECT_CHECK_URL"
+SUB_FILE SUB_USER_AGENT LUA_BIN FAILOVER_INTERVAL DIRECT_CHECK_URL \
+UPDATE_URL UPDATE_CHECK_HOURS"
 
 xp_defaults() {
     PANEL_HOST=192.168.1.1
@@ -64,6 +65,8 @@ xp_defaults() {
     LUA_BIN=/opt/bin/lua5.4
     FAILOVER_INTERVAL=120
     DIRECT_CHECK_URL=https://ya.ru
+    UPDATE_URL=https://github.com/oushenview/keenetic-entware-xray-panel/releases/latest/download
+    UPDATE_CHECK_HOURS=24
 }
 
 # Разобрать panel.conf как данные (файл не исполняется).
@@ -196,7 +199,7 @@ xp_init() {
     xp_load_lang
     for _k in XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL WATCHDOG_INTERVAL SOCKS_PORT \
         CHECK_TIMEOUT APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB \
-        FAILOVER_INTERVAL; do
+        FAILOVER_INTERVAL UPDATE_CHECK_HOURS; do
         eval "_d=\$(xp_defaults; echo \"\${$_k}\")"
         xp_num "$_k" "$_d"
     done
@@ -220,8 +223,11 @@ xp_init() {
     SUB_ACTIVE=${SUB_FILE%/*}/subscription.active
     SUB_STATE=$RUN_DIR/xray-panel-sub.state
     FAILOVER_STATE=$RUN_DIR/xray-panel-failover.state
-    # Что сторож вернул из резервной копии (config, core), и когда (по xp_uptime).
+    # Что возвращено из резервной копии и когда (по xp_uptime): config, core — сторож,
+    # panel, packages — S85xray-panel после прерванного обновления.
     REPAIR_STATE=$RUN_DIR/xray-panel-repair.state
+    # Когда в последний раз проверялись обновления панели (см. xp_update_check).
+    UPDATE_SCHED=$RUN_DIR/xray-panel-update.sched
     # Есть, пока последний запуск Xray сторожем — неудачный (см. log-guard.sh).
     WATCHDOG_FAILED=$RUN_DIR/xray-panel-watchdog.failed
     XP_TAB=$(printf '\t')
@@ -523,6 +529,34 @@ xp_xray_test() {
     return "$_rc"
 }
 
+# Проверить конфиг $1 (ядром $2). Если ядро его отклонило, возможно, дело только
+# в прежней записи сервера (settings.vnext): версии Xray после 26.11.9 её не
+# понимают. Тогда перевести конфиг в новую запись, проверить ещё раз и заменить
+# файл (прежний config.json остаётся как config.json.failed). XP_MIGRATED=1 — файл
+# переведён; код — как у xp_xray_test.
+xp_xray_test_migrate() {
+    XP_MIGRATED=0
+    _tm_rc=0
+    xp_xray_test "$1" "${2:-$XRAY_BIN}" || _tm_rc=$?
+    [ "$_tm_rc" = 23 ] || return "$_tm_rc"
+    XP_MIGRATE_TMP=$RUN_DIR/xray-panel-migrate.$$.json
+    if "$LUA_BIN" "$XP_SELF_DIR/migrate-config.lua" "$1" "$XP_MIGRATE_TMP" </dev/null >/dev/null 2>&1 9>&-; then
+        xp_log "Это ядро не понимает прежнюю запись сервера в конфиге (settings.vnext) — проверяю тот же конфиг в новой записи" \
+            "This core does not understand the old way the server is written in the config (settings.vnext); checking the same config written the new way"
+        # Прежний рабочий конфиг не выбрасывать: в нём могли быть комментарии.
+        if xp_xray_test "$XP_MIGRATE_TMP" "${2:-$XRAY_BIN}" &&
+            { [ "$1" != "$XRAY_CONFIG" ] || xp_copy_secure "$1" "$1.failed"; } &&
+            xp_install_config "$XP_MIGRATE_TMP" "$1"; then
+            xp_log "${1##*/} переведён в новую запись: сервер и настройки те же" \
+                "${1##*/} is converted to the new form: the server and settings are the same"
+            XP_MIGRATED=1
+            _tm_rc=0
+        fi
+    fi
+    rm -f "$XP_MIGRATE_TMP"
+    return "$_tm_rc"
+}
+
 # Запускается ли ядро $1. Кода 0 мало: пустой или забитый нулями файл (питание
 # пропало во время записи) sh «выполняет» как пустой скрипт, и ошибки нет.
 xp_core_runs() {
@@ -603,6 +637,44 @@ xp_clean_version() {
         *) echo "$1" ;;
     esac
 }
+
+# opkg update. Он считается неудачным, если не ответил хоть один источник, а у
+# пользователя могут быть подключены и чужие (/opt/etc/opkg/*.conf): такой источник
+# однажды исчезает и не должен мешать обновлению из Entware. Достаточно, чтобы
+# обновились списки источников самого Entware (они — в opkg.conf).
+xp_opkg_update() {
+    _ou_out=$RUN_DIR/xray-panel-opkg.$$
+    xp_opkg update >"$_ou_out" 2>&1 9>&-
+    _rc=$?
+    xp_redact <"$_ou_out" >>"$JOB_LOG"
+    if [ "$_rc" != 0 ]; then
+        _ou_ok=0
+        while read -r _ou_src _ou_name _; do
+            case $_ou_src in src*) ;; *) continue ;; esac
+            case $_ou_name in '' | *[!A-Za-z0-9_.-]*) continue ;; esac
+            if grep -q "^Updated list of available packages in .*/$_ou_name\$" "$_ou_out"; then
+                _ou_ok=1
+            else
+                _ou_ok=0
+                break
+            fi
+        done 2>/dev/null <"${OPKG_BIN%/bin/*}/etc/opkg.conf"
+        if [ "$_ou_ok" = 1 ]; then
+            xp_log "Не ответил сторонний источник пакетов (он подключён в ${OPKG_BIN%/bin/*}/etc/opkg/) — списки Entware обновлены, продолжаю" \
+                "A third-party package source did not respond (it is connected in ${OPKG_BIN%/bin/*}/etc/opkg/); the Entware lists are updated, continuing"
+            _rc=0
+        fi
+    fi
+    rm -f "$_ou_out"
+    return "$_rc"
+}
+
+# opkg с обычными правами на новые файлы: у задач панели umask 077, а то, что создают
+# сценарии пакетов, может понадобиться и программам, которые работают не от root.
+xp_opkg() (
+    umask 022
+    exec "$OPKG_BIN" "$@"
+)
 
 xp_opkg_installed() {
     _v=$("$OPKG_BIN" list-installed xray-core 2>/dev/null 9>&- | sed -n 's/^xray-core - \([^ ]*\).*/\1/p' | head -n 1)
@@ -758,4 +830,92 @@ xp_probe_direct() {
         [ "$_pr_rc" = 1 ] || return "$_pr_rc"
     done
     return 1
+}
+
+# --- Обновление панели и пакетов ------------------------------------------------
+
+# Есть ли новая версия панели (bin/update.lua check). Вывод — в файл $2, <id> — $1.
+# Когда проверяли и успешно ли — для сторожа, в UPDATE_SCHED; отметка о попытке
+# ставится заранее: если не запустится сама Lua, сторож не будет пробовать каждую минуту.
+xp_update_check() {
+    printf 'tried=%s\nok=0\n' "$(xp_uptime)" >"$UPDATE_SCHED"
+    "$LUA_BIN" "$XP_SELF_DIR/update.lua" check "$1" </dev/null >"$2" 2>/dev/null 9>&- || return 1
+    printf 'tried=%s\nok=1\n' "$(xp_uptime)" >"$UPDATE_SCHED"
+}
+
+# Ответ панели из каталога $1 на GET /status без веб-сервера, прямо через Lua ($3):
+# $2 — panel.conf, $4 — адрес:порт панели. Окружение — чистое: у задачи, запущенной
+# кнопкой, в нём остались переменные её собственного запроса.
+xp_cgi_status() {
+    env -i PATH="$PATH" XRAY_PANEL_CONF="$2" REQUEST_METHOD=GET PATH_INFO=/status QUERY_STRING="" \
+        SCRIPT_FILENAME="$1/www/cgi-bin/api.lua" HTTP_HOST="$4" \
+        "$3" "$1/www/cgi-bin/api.lua" </dev/null 9>&-
+}
+
+# Работают ли скрипты панели из каталога $1 (параметры — как у xp_cgi_status). Так
+# новая версия проверяется на этом роутере ещё до замены файлов. Причина неудачи —
+# в XP_PANEL_ERR.
+xp_panel_cgi() {
+    XP_PANEL_ERR=""
+    _pg_out=$(xp_cgi_status "$@" 2>/dev/null)
+    case $_pg_out in
+        "Status: 200"*'"ok":true'*) return 0 ;;
+    esac
+    XP_PANEL_ERR=$(xp_cgi_status "$@" 2>&1 >/dev/null | xp_redact | tail -n 3)
+    [ -n "$XP_PANEL_ERR" ] || XP_PANEL_ERR=$(printf '%s\n' "$_pg_out" | xp_redact | tail -n 1 | cut -c1-300)
+    return 1
+}
+
+# Отвечает ли панель по сети: вход по паролю и запрос /status.
+# xp_panel_check АДРЕС ПОРТ ФАЙЛ_HTDIGEST [ВЕРСИЯ] — коды: 0 — отвечает (и версия та),
+# 1 — нет, 2 — не работает curl, проверить нечем. Сам пароль не нужен: для Digest
+# хватает хэша из htdigest. Он и ответ на запрос пароля — в файле (права 600), а не
+# в аргументах curl. Нужны CURL_BIN и RUN_DIR.
+xp_panel_check() {
+    _pc_uri=/cgi-bin/api.lua/status
+    _pc_tmp=$RUN_DIR/xray-panel-self.$$
+    _pc_line=$(head -n 1 "$3" 2>/dev/null)
+    _pc_user=${_pc_line%%:*}
+    _pc_realm=${_pc_line#*:}
+    _pc_ha1=${_pc_realm##*:}
+    _pc_realm=${_pc_realm%:*}
+    _pc_rc=1
+    for _pc_n in 1 2 3; do
+        [ "$_pc_n" = 1 ] || sleep 2
+        "$CURL_BIN" -s -o /dev/null -D "$_pc_tmp" --noproxy '*' --connect-timeout 5 --max-time 20 \
+            "http://$1:$2$_pc_uri" </dev/null >/dev/null 2>&1 9>&-
+        case $? in
+            0) ;;
+            126 | 127 | 132 | 134 | 135 | 138 | 139)
+                _pc_rc=2
+                break
+                ;;
+            *) continue ;;
+        esac
+        _pc_nonce=$(tr -d '\r' <"$_pc_tmp" | sed -n 's/^[Ww][Ww][Ww]-[Aa]uthenticate: Digest .*nonce="\([^"]*\)".*/\1/p' | head -n 1)
+        [ -n "$_pc_nonce" ] || continue
+        _pc_cn=$(printf '%s:%s:%s' "$$" "$(xp_now)" "$_pc_nonce" | md5sum | cut -c1-16)
+        _pc_ha2=$(printf 'GET:%s' "$_pc_uri" | md5sum | cut -d' ' -f1)
+        _pc_resp=$(printf '%s:%s:00000001:%s:auth:%s' "$_pc_ha1" "$_pc_nonce" "$_pc_cn" "$_pc_ha2" | md5sum | cut -d' ' -f1)
+        rm -f "$_pc_tmp"
+        (
+            umask 077
+            printf 'header = "Authorization: Digest username=\\"%s\\", realm=\\"%s\\", nonce=\\"%s\\", uri=\\"%s\\", algorithm=MD5, qop=auth, nc=00000001, cnonce=\\"%s\\", response=\\"%s\\""\n' \
+                "$_pc_user" "$_pc_realm" "$_pc_nonce" "$_pc_uri" "$_pc_cn" "$_pc_resp" >"$_pc_tmp"
+        )
+        _pc_body=$("$CURL_BIN" -s -K "$_pc_tmp" --noproxy '*' --connect-timeout 5 --max-time 30 \
+            "http://$1:$2$_pc_uri" </dev/null 2>/dev/null 9>&-)
+        case $_pc_body in
+            *'"ok":true'*) ;;
+            *) continue ;;
+        esac
+        case $_pc_body in
+            *"\"version\":\"${4:+$4\"}"*)
+                _pc_rc=0
+                break
+                ;;
+        esac
+    done
+    rm -f "$_pc_tmp"
+    return "$_pc_rc"
 }

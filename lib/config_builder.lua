@@ -119,17 +119,29 @@ local function stream_settings(link, fm)
   return stream
 end
 
+--- Настройки выхода VLESS. Плоская запись (адрес и пользователь прямо
+--- в "settings") — единственная, которую понимают версии Xray после 26.11.9;
+--- вложенная (settings.vnext) нужна только ядрам старше 25.9.11.
+local function vless_settings(link, nested)
+  local flow = (link.flow ~= nil and link.flow ~= "") and link.flow or nil
+  local encryption = link.encryption or "none"
+  if nested then
+    return json.obj("vnext", json.arr(json.obj(
+      "address", link.address,
+      "port", link.port,
+      "users", json.arr(json.obj("id", link.uuid, "encryption", encryption, "flow", flow)))))
+  end
+  return json.obj("address", link.address, "port", link.port,
+    "id", link.uuid, "encryption", encryption, "flow", flow)
+end
+
 --- Собрать полный конфиг Xray из разобранной ссылки (lib/vless.lua).
---- opts: { socks_host = "127.0.0.1", socks_port = 1080 }.
+--- opts: { socks_host = "127.0.0.1", socks_port = 1080, nested = bool } —
+--- nested: ядро не понимает плоскую запись (xray.needs_nested).
 function M.build(link, fm, opts)
   opts = opts or {}
   local socks_host = opts.socks_host or "127.0.0.1"
   local socks_port = math.tointeger(tonumber(opts.socks_port)) or 1080
-
-  local user = json.obj(
-    "id", link.uuid,
-    "encryption", link.encryption or "none",
-    "flow", (link.flow ~= nil and link.flow ~= "") and link.flow or nil)
 
   local blocked_ips = json.array()
   for i, cidr in ipairs(M.BLOCKED_CIDRS) do blocked_ips[i] = cidr end
@@ -146,10 +158,7 @@ function M.build(link, fm, opts)
       json.obj(
         "tag", "proxy",
         "protocol", "vless",
-        "settings", json.obj("vnext", json.arr(json.obj(
-          "address", link.address,
-          "port", link.port,
-          "users", json.arr(user)))),
+        "settings", vless_settings(link, opts.nested),
         "streamSettings", stream_settings(link, fm)),
       json.obj("tag", "blocked", "protocol", "blackhole")),
     "routing", json.obj(
@@ -158,6 +167,42 @@ function M.build(link, fm, opts)
         "type", "field",
         "ip", blocked_ips,
         "outboundTag", "blocked"))))
+end
+
+-- Где у выхода лежал сервер в прежней, вложенной записи.
+local NESTED_KEYS = {
+  vless = "vnext", vmess = "vnext",
+  trojan = "servers", shadowsocks = "servers", socks = "servers", http = "servers",
+}
+
+--- Перевести выходы из вложенной записи (settings.vnext, settings.servers)
+--- в плоскую: после 26.11.9 Xray с вложенной не запускается. Прочие поля
+--- сохраняются. Возвращает число переведённых выходов.
+function M.flatten_outbounds(cfg)
+  local n = 0
+  if not json.is_object(cfg) or not json.is_array(cfg.outbounds) then return n end
+  for _, ob in ipairs(cfg.outbounds) do
+    local key = json.is_object(ob) and NESTED_KEYS[ob.protocol]
+    local st = key and ob.settings
+    local list = json.is_object(st) and st[key]
+    local srv = json.is_array(list) and #list == 1 and list[1]
+    local users = json.is_object(srv) and srv.users
+    -- Несколько серверов или пользователей в одном выходе Xray не принимал и раньше.
+    if json.is_object(srv) and (users == nil or (json.is_array(users) and #users <= 1)) then
+      local flat = json.obj()
+      local function copy(from, skip)
+        for _, k in ipairs(json.keys(from)) do
+          if k ~= skip then json.set(flat, k, from[k]) end
+        end
+      end
+      copy(srv, "users")
+      if users and json.is_object(users[1]) then copy(users[1]) end
+      copy(st, key)
+      json.set(ob, "settings", flat)
+      n = n + 1
+    end
+  end
+  return n
 end
 
 ---------------------------------------------------------------------------

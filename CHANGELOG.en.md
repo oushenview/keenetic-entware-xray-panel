@@ -2,6 +2,40 @@
 
 [Русский](CHANGELOG.md) · **English**
 
+## 1.5.0 — 2026-12-22
+
+- **The panel is updated with a button.** The “Core” tab is now called “Updates”: one
+  button checks the panel, the Xray core and the packages. A new version is first
+  checked on your router, then replaces the previous one, and if the panel does not
+  respond after that, the previous version comes back by itself. The settings, password
+  and subscription stay. The same over SSH: `sh /opt/share/xray-panel/scripts/update.sh`.
+- **An update survives a power outage.** If the power goes out while the files of the
+  panel or packages are being replaced, everything returns to the previous version when
+  the router starts, and the “Status” tab tells you about it.
+- **You can go back to the previous panel version.** It is kept nearby; the button is on
+  the same tab.
+- **The panel packages are upgraded together.** `lighttpd` does not work with modules of
+  another version, and `curl` does not work with an old `libcurl`, so upgrading them one
+  by one was risky. Now the panel downloads all the packages first, saves the previous
+  ones, installs the new ones and checks both itself and other programs that need the
+  same libraries. If something does not work, it restores the previous ones.
+- **The panel learns about new versions itself.** Once a day the watchdog downloads the
+  description of the latest release (a couple of kilobytes) and shows it on the “Updates” tab.
+  It never installs anything by itself. To turn it off: `UPDATE_CHECK_HOURS=0` in
+  `panel.conf`.
+- **Ready for future Xray versions.** Core versions after 26.11.9 do not understand the
+  old way the server is written in `config.json` (`settings.vnext`). The panel now writes
+  the config the new way and converts an old one itself: when upgrading the core, on
+  a restart and from the watchdog. The server and settings do not change.
+- **A new core is also checked in practice.** If sites opened through the tunnel before
+  the core upgrade but do not open with the new core, the panel restores the previous one.
+- **The installer rolls back too.** `install.sh` no longer stops the panel until it has
+  checked the new version, and restores the previous one if the new one does not work.
+- **A third-party package source does not get in the way.** If `opkg update` could not
+  update only a third-party source while the Entware lists were updated, the panel goes on.
+- **Advice in the documentation is fixed.** `lighttpd` must not be upgraded separately
+  from its modules: the panel web server would not start after that.
+
 ## 1.4.1 — 2026-12-22
 
 Fixes after two and a half weeks on a router that sometimes loses power.
