@@ -42,6 +42,7 @@ end
 
 --- Версия бинарника Xray. Запуск 34-МБ Go-бинарника на MIPS дорогой,
 --- поэтому результат кэшируется в /tmp по ключу «путь|размер|mtime».
+--- Неудача помнится не дольше 10 минут: могло просто не хватить памяти.
 --- Во время работы задачи (обновление ядра) бинарник не запускается.
 function M.binary_version(conf, path, busy)
   if not util.exists(path) then return nil end
@@ -55,9 +56,11 @@ function M.binary_version(conf, path, busy)
     return nil
   end
   local key = prefix .. tostring(util.file_size(path) or 0) .. "|" .. tostring(util.mtime(path) or 0)
+  local failed = ("%s|failed%d"):format(key, (sysinfo.uptime_seconds(conf.PROC_DIR) or 0) // 600)
   for line in cache:gmatch("[^\n]+") do
     local k, v = line:match("^(.-)\t(.*)$")
-    if k == key then return v ~= "" and v or nil end
+    if k == key and v ~= "" then return v end
+    if k == failed then return nil end
   end
   local out = util.capture({ path, "version" }, { stderr = true })
   local ver = M.parse_version(out)
@@ -66,7 +69,7 @@ function M.binary_version(conf, path, busy)
     local k = line:match("^(.-)\t")
     if k and k:sub(1, #prefix) ~= prefix and #keep < 4 then keep[#keep + 1] = line end
   end
-  keep[#keep + 1] = key .. "\t" .. (ver or "")
+  keep[#keep + 1] = (ver and key or failed) .. "\t" .. (ver or "")
   util.write_file_atomic(cache_path(conf), table.concat(keep, "\n") .. "\n")
   return ver
 end
@@ -140,7 +143,12 @@ end
 
 local WD_STATES = {
   ok = true, busy = true, idle = true, stopped = true, suspect = true, gave_up = true, restarted = true,
+  blocked = true,
 }
+
+-- Причины перезапуска: процесс завершился, не слушал порт, не запустился при
+-- включении роутера.
+local WD_REASONS = { dead = true, port = true, boot = true }
 
 --- Состояние сторожа Xray (bin/log-guard.sh) из /tmp/xray-panel-watchdog.state.
 function M.watchdog_status(conf, now)
@@ -157,7 +165,7 @@ function M.watchdog_status(conf, now)
   res.checked = math.tointeger(tonumber(st.checked))
   local last = math.tointeger(tonumber(st.last_restart))
   res.last_restart = (last and last > 0) and last or nil
-  if st.last_reason == "dead" or st.last_reason == "port" then res.last_reason = st.last_reason end
+  res.last_reason = WD_REASONS[st.last_reason] and st.last_reason or nil
   local n = 0
   for t in (st.restarts or ""):gmatch("%d+") do
     if now - tonumber(t) < 3600 then n = n + 1 end
@@ -169,6 +177,19 @@ function M.watchdog_status(conf, now)
   local lines = util.tail_lines(conf.RUN_DIR .. "/xray-panel-watchdog.log", 5, 8192)
   res.events = redact.lines(lines or {})
   return res
+end
+
+--- Что сторож за последние сутки вернул из резервной копии, потому что Xray не
+--- запускался (пишет job.sh watchdog): { config = bool, core = bool } или nil.
+--- Время — по работе роутера: после отключения питания часы сначала отстают.
+function M.recent_repair(conf)
+  local text = util.read_file(conf.RUN_DIR .. "/xray-panel-repair.state", 256)
+  if not text then return nil end
+  local at = tonumber(text:match("uptime=(%d+)"))
+  local up = sysinfo.uptime_seconds(conf.PROC_DIR)
+  if not at or not up or up - at >= 86400 then return nil end
+  local what = text:match("what=([%l ]*)") or ""
+  return { config = what:find("config", 1, true) ~= nil, core = what:find("core", 1, true) ~= nil }
 end
 
 --- Посторонние *.json рядом с config.json: при запуске с -confdir Xray

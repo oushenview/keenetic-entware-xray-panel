@@ -1,0 +1,5 @@
+#!/bin/sh
+# Мок fsync (BusyBox): записывает имена файлов в @SB@/ctl/fsync.calls. Без него
+# воркеры вызывали бы sync — запись на все диски машины, где идут тесты.
+printf '%s\n' "$1" >>"@SB@/ctl/fsync.calls"
+exit 0

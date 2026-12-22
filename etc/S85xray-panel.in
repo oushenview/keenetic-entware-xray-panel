@@ -21,6 +21,9 @@ export XRAY_PANEL_CONF
 
 PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+# При загрузке роутера KeeneticOS задаёт LD_BIND_NOW=1: программа новее своих
+# библиотек (так бывает с curl) с этой переменной не запускается.
+unset LD_BIND_NOW
 umask 077
 
 # Язык сообщений — как у панели (файл lang рядом с panel.conf, ru или en).

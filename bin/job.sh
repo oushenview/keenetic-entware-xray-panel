@@ -280,7 +280,64 @@ job_restart() {
     return 1
 }
 
-# Перезапуск от сторожа (log-guard.sh): Xray упал или не слушает порт.
+# Ядро не запускается два раза подряд: при нехватке памяти целое ядро тоже может
+# упасть при запуске, но это проходит.
+wd_core_broken() {
+    xp_core_runs "$XRAY_BIN" && return 1
+    sleep 3
+    ! xp_core_runs "$XRAY_BIN"
+}
+
+# Xray не запускается и после перезапуска. Питание могло пропасть во время
+# записи файла или обновления ядра: если испорчены ядро или config.json, а
+# резервная копия исправна, — вернуть её. Прежний файл не удаляется. Что сделано —
+# в WR_DONE; код 1 — возвращать нечего (дело не в файлах или исправной копии нет).
+WR_DONE=""
+wd_repair() {
+    _wr_what=""
+    xp_log "Проверяю, не испорчены ли ядро и конфиг…" "Checking whether the core or the config is damaged…"
+    if wd_core_broken; then
+        if [ ! -f "$XRAY_BIN.bak" ] || ! xp_core_runs "$XRAY_BIN.bak"; then
+            xp_log "Ядро Xray не запускается, а рабочей резервной копии нет. Переустановите его по SSH: opkg update && opkg install --force-reinstall xray-core" \
+                "The Xray core does not start and there is no working backup. Reinstall it over SSH: opkg update && opkg install --force-reinstall xray-core"
+            return 1
+        fi
+        # Поменять местами. Жёсткая ссылка — чтобы ядро всё время было на месте.
+        ln -f "$XRAY_BIN" "$XRAY_BIN.prev" 2>>"$JOB_LOG"
+        if ! mv -f "$XRAY_BIN.bak" "$XRAY_BIN" 2>>"$JOB_LOG"; then
+            rm -f "$XRAY_BIN.prev"
+            return 1
+        fi
+        [ ! -f "$XRAY_BIN.prev" ] || mv -f "$XRAY_BIN.prev" "$XRAY_BIN.bak"
+        xp_forget_versions
+        _wr_what=core
+        xp_tr "ядро Xray не запускалось — возвращена предыдущая версия (xray.bak)" \
+            "the Xray core did not start, the previous version (xray.bak) is restored"
+        WR_DONE=$XP_T
+    fi
+    _wr_rc=0
+    xp_xray_test "$XRAY_CONFIG" || _wr_rc=$?
+    # 23 — Xray не принял сам файл. Другие коды (не хватило памяти, упал) —
+    # не повод его менять.
+    if [ "$_wr_rc" = 23 ] && [ -f "$XRAY_CONFIG.bak" ] && xp_xray_test "$XRAY_CONFIG.bak"; then
+        # Испорченный файл не выбрасывать: в нём могли быть ручные правки.
+        xp_copy_secure "$XRAY_CONFIG" "$XRAY_CONFIG.failed"
+        if xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
+            _wr_what=$_wr_what${_wr_what:+ }config
+            xp_tr "config.json был испорчен — возвращён предыдущий конфиг (испорченный сохранён как config.json.failed)" \
+                "config.json was damaged, the previous config is restored (the damaged one is kept as config.json.failed)"
+            WR_DONE=$WR_DONE${WR_DONE:+; }$XP_T
+        fi
+    fi
+    [ -n "$_wr_what" ] || return 1
+    # Для предупреждения на вкладке «Статус».
+    printf 'what=%s\nuptime=%s\n' "$_wr_what" "$(xp_uptime)" >"$REPAIR_STATE"
+    xp_guard_event "$WR_DONE"
+    return 0
+}
+
+# Запуск от сторожа (log-guard.sh): Xray упал, не слушает порт или не запустился
+# при включении роутера.
 job_watchdog() {
     xp_steps "restart verify"
     xp_running restart "Сторож: Xray не работал — перезапускаю…" \
@@ -289,9 +346,29 @@ job_watchdog() {
     xp_running verify "Проверяю работу Xray…" \
         "Checking that Xray works…"
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
+        rm -f "$WATCHDOG_FAILED"
         xp_finish ok verify "Сторож перезапустил Xray — он снова работает." \
             "The watchdog restarted Xray and it works again."
         return 0
+    fi
+    # S24xray после неудачного запуска убирает PID-файл, как и команда stop:
+    # по этой отметке сторож их различает и попробует ещё раз.
+    : >"$WATCHDOG_FAILED"
+    XP_FAILED_STEP=$XP_CUR_STEP
+    if wd_repair; then
+        xp_steps_add rollback
+        xp_running rollback "Запускаю Xray с резервной копией…" \
+            "Starting Xray with the backup…"
+        xp_service restart
+        if xp_wait_healthy "$APPLY_TIMEOUT"; then
+            rm -f "$WATCHDOG_FAILED"
+            xp_finish rolled_back rollback "Xray не запускался: $WR_DONE. Теперь Xray работает." \
+                "Xray did not start: $WR_DONE. Now Xray is running."
+            return 1
+        fi
+        xp_finish failed rollback "Xray не запускался: $WR_DONE, но он всё равно не заработал. Причина — в журнале ниже и в разделе «Журнал Xray»." \
+            "Xray did not start: $WR_DONE, but it still does not work. The reason is in the log below and in the “Xray log” section."
+        return 1
     fi
     xp_finish failed verify "Сторож перезапустил Xray, но он не заработал. Причина — в журнале ниже и в разделе «Журнал Xray»." \
         "The watchdog restarted Xray, but it did not start working. The reason is in the log below and in the “Xray log” section."
@@ -321,6 +398,7 @@ job_sub_update() {
         xp_running save "Список серверов сохранён" \
             "Server list saved"
         chmod 600 "$SUB_FILE" 2>/dev/null
+        xp_fsync "$SUB_FILE"
         xp_finish ok save "$_su_msg"
         return 0
     fi
@@ -603,7 +681,7 @@ job_core_upgrade() {
 
     xp_running check "Проверяю новое ядро (xray version и xray run -test)…" \
         "Checking the new core (xray version and xray run -test)…"
-    if ! xp_run "$XRAY_BIN" version; then
+    if ! xp_core_runs "$XRAY_BIN"; then
         core_rollback "новое ядро не запускается на этом роутере" "the new core does not start on this router"
         core_cleanup
         return 1
@@ -631,6 +709,7 @@ job_core_upgrade() {
         return 1
     fi
     core_cleanup
+    xp_fsync "$XRAY_BIN"
     _inst=$(xp_opkg_installed)
     xp_write_core_check "${_inst:-$_new}" ""
     xp_finish ok verify "Готово: xray-core обновлён до ${_inst:-$_new}. Предыдущая версия сохранена в xray.bak." \
@@ -647,7 +726,7 @@ job_core_rollback() {
     fi
     xp_running check "Проверяю резервное ядро…" \
         "Checking the backup core…"
-    if ! xp_run "$XRAY_BIN.bak" version; then
+    if ! xp_core_runs "$XRAY_BIN.bak"; then
         xp_finish failed check "Резервная копия ядра не запускается — текущее ядро не тронуто." \
             "The backup core does not start; the current core is untouched."
         return 1
@@ -804,7 +883,7 @@ job_core_install() {
                 "opkg finished without errors, but $XRAY_BIN did not appear. Check XRAY_BIN in the panel's panel.conf."
             return 1
         fi
-        if ! xp_run "$XRAY_BIN" version; then
+        if ! xp_core_runs "$XRAY_BIN"; then
             XP_FAILED_STEP=$XP_CUR_STEP
             xp_steps_add rollback
             xp_running rollback "Ядро не запускается на этом роутере — удаляю пакет…" \
@@ -819,6 +898,7 @@ job_core_install() {
             fi
             return 1
         fi
+        xp_fsync "$XRAY_BIN"
     fi
 
     [ -d "${XRAY_CONFIG%/*}" ] || mkdir -p "${XRAY_CONFIG%/*}"

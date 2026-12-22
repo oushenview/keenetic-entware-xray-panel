@@ -41,7 +41,39 @@ step() {
     shift
     _log=$LOGDIR/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9' '_').log
     "$@" >"$_log" 2>&1
-    _rc=$?
+    step_result "$_name" "$_log" "$?"
+}
+
+# Долгие проверки независимы (у каждой своя песочница) и больше ждут, чем
+# считают, поэтому идут одновременно: bg_step ИМЯ команда…, затем bg_wait.
+# Исключение — настоящий Xray: он работает с настоящим /proc и принял бы за
+# свой процесс мок xray соседнего набора, поэтому идёт вместе с быстрыми.
+BG_N=0
+BG_DONE=0
+bg_step() {
+    BG_N=$((BG_N + 1))
+    printf '%s\n' "$1" >"$LOGDIR/bg$BG_N.name"
+    shift
+    (
+        "$@" >"$LOGDIR/bg$BG_N.log" 2>&1
+        echo "$?" >"$LOGDIR/bg$BG_N.rc"
+    ) &
+}
+
+bg_wait() {
+    wait
+    while [ "$BG_DONE" -lt "$BG_N" ]; do
+        BG_DONE=$((BG_DONE + 1))
+        step_result "$(cat "$LOGDIR/bg$BG_DONE.name")" "$LOGDIR/bg$BG_DONE.log" \
+            "$(cat "$LOGDIR/bg$BG_DONE.rc" 2>/dev/null || echo 1)"
+    done
+}
+
+# step_result ИМЯ ЖУРНАЛ КОД — записать итог проверки в сводку.
+step_result() {
+    _name=$1
+    _log=$2
+    _rc=$3
     _last=$(grep -E 'Итого|пройдено' "$_log" | tail -n 1)
     if [ "$_rc" -eq 0 ]; then
         record "$_name" ok "$_last"
@@ -58,8 +90,9 @@ step() {
 SH_FILES="bin/common.sh bin/job.sh bin/log-guard.sh bin/tunnel-check.sh
 scripts/set-password.sh install.sh uninstall.sh etc/S85xray-panel.in etc/S24xray.in
 tests/lib.sh tests/run_all.sh tests/tools/fetch-xray.sh
-tests/integration/test_api.sh tests/integration/test_real_xray.sh tests/e2e/test_lighttpd.sh
-tests/mocks/xray tests/mocks/S24xray tests/mocks/opkg tests/mocks/ndmc tests/mocks/curl"
+tests/integration/test_api.sh tests/integration/test_watch.sh tests/integration/test_real_xray.sh tests/e2e/test_lighttpd.sh
+tests/mocks/xray tests/mocks/S24xray tests/mocks/opkg tests/mocks/ndmc tests/mocks/curl
+tests/mocks/fsync"
 
 lua_syntax() {
     _rc=0
@@ -124,6 +157,7 @@ unit_tests() {
     return "$_rc"
 }
 
+[ "$QUICK" = 1 ] || bg_step "Настоящий Xray" sh tests/integration/test_real_xray.sh
 step "Синтаксис Lua (luac5.4 -p)" lua_syntax
 step "shellcheck -s sh" shell_lint
 step "Разбор busybox sh и dash" shell_parse
@@ -134,10 +168,13 @@ step "Документация: ссылки и английские копии"
 step "Юнит-тесты Lua" unit_tests
 
 if [ "$QUICK" = 0 ]; then
-    step "Интеграция: воркеры под dash" sh tests/integration/test_api.sh dash
-    step "Интеграция: воркеры и утилиты BusyBox" sh tests/integration/test_api.sh busybox
-    step "E2E: lighttpd + Digest + install.sh" sh tests/e2e/test_lighttpd.sh
-    step "Настоящий Xray" sh tests/integration/test_real_xray.sh
+    bg_wait
+    bg_step "Интеграция: запросы и ядро, dash" sh tests/integration/test_api.sh dash
+    bg_step "Интеграция: запросы и ядро, BusyBox" sh tests/integration/test_api.sh busybox
+    bg_step "Интеграция: сторож и подписка, dash" sh tests/integration/test_watch.sh dash
+    bg_step "Интеграция: сторож и подписка, BusyBox" sh tests/integration/test_watch.sh busybox
+    bg_step "E2E: lighttpd + Digest + install.sh" sh tests/e2e/test_lighttpd.sh
+    bg_wait
 fi
 
 printf '\n===== Сводка =====\n%s' "$SUMMARY"

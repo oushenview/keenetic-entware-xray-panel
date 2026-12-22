@@ -12,7 +12,7 @@
 #   - пакет xray-core (и мета-пакет xray, если он стоит — вместе с его S24xray);
 #   - скрипт автозапуска S24xray, только если его создала панель (в нём есть
 #     строка «Создан панелью keenetic-entware-xray-panel»): чужой остаётся;
-#   - config.json и config.json.bak (с --keep-xray-config — остаются),
+#   - config.json, config.json.bak и config.json.failed (с --keep-xray-config — остаются),
 #     резервную копию ядра xray.bak, PID-файл и журнал Xray;
 #   - пакеты, которые поставил установщик панели (их список он сохраняет),
 #     если они больше ничему не нужны (с --keep-packages — остаются).
@@ -156,7 +156,7 @@ remove_xray() {
         fi
     fi
 
-    rm -f "$XRAY_BIN.bak" "${XRAY_BIN%/*}/.${XRAY_BIN##*/}.tmp."* "${XRAY_BIN%/*}/.${XRAY_BIN##*/}.bak.tmp."*
+    rm -f "$XRAY_BIN.bak" "$XRAY_BIN.prev" "${XRAY_BIN%/*}/.${XRAY_BIN##*/}.tmp."* "${XRAY_BIN%/*}/.${XRAY_BIN##*/}.bak.tmp."*
     rm -f "$XRAY_LOG" "$XRAY_LOG.guard."*
 
     _xdir=${XRAY_CONFIG%/*}
@@ -164,8 +164,8 @@ remove_xray() {
     if [ "$KEEP_XRAY_CONFIG" = 1 ]; then
         [ -f "$XRAY_CONFIG" ] && say "  конфиг Xray оставлен: $XRAY_CONFIG" "  the Xray config is kept: $XRAY_CONFIG"
     else
-        rm -f "$XRAY_CONFIG" "$XRAY_CONFIG.bak" "$_xdir/.$_xbase.new" "$_xdir/.$_xbase.tmp."* \
-            "$_xdir/.$_xbase.bak.tmp."*
+        rm -f "$XRAY_CONFIG" "$XRAY_CONFIG.bak" "$XRAY_CONFIG.failed" "$_xdir/.$_xbase.new" \
+            "$_xdir/.$_xbase.tmp."* "$_xdir/.$_xbase.bak.tmp."* "$_xdir/.$_xbase.failed.tmp."*
         if [ -d "$_xdir" ]; then
             if rmdir "$_xdir" 2>/dev/null; then
                 say "  удалён каталог $_xdir" "  removed directory $_xdir"

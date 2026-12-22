@@ -22,12 +22,17 @@ report” → “Copy” or “Download the file”. It contains no secrets
 | “Xray keeps crashing” | the watchdog restarted Xray three times within an hour and stopped. The reason is in the Xray log (often a lack of memory or an error in the config). Fix it and click “Restart Xray”: the watchdog starts watching again |
 | Watchdog: “not watching: the startup script does not write a PID file” | your `S24xray` starts Xray without a PID file (`/var/run/opt-xray.pid`), so the watchdog cannot tell a crash from a stop. The script the panel creates does write a PID file |
 | Watchdog: “not responding” | `/opt/etc/init.d/S85xray-panel restart` |
+| “Xray did not start: config.json was damaged” | the watchdog restored the previous config, and Xray works. Check on the “Status” tab that it is the server you want; if not, connect the right one. You can then delete `/opt/etc/xray/config.json.failed` |
+| “The Xray core does not start” | the core file is damaged. Over SSH: `opkg update && opkg install --force-reinstall xray-core`, then “Restart Xray”. If the “Core” tab has a backup, you can switch back to it |
+| “curl does not start…” | its `libcurl` library is older than `curl` itself: `opkg` does not make sure their versions match. Over SSH: `opkg update && opkg upgrade libcurl` |
+| “The Entware drive… is read-only” or “…has file system errors” | a power outage damaged the file system, or the drive is worn out. Save a copy of `config.json` and reboot the router. If that does not help, turn the router off, connect the drive to a Linux computer and check its partition: `e2fsck -f /dev/sdX1` (replace `sdX1` with the partition name). If the errors come back, replace the drive |
 | Xray does not start after a package upgrade | check `S24xray`: `grep GOMEMLIMIT /opt/etc/init.d/S24xray`; if needed, restore the copy from `/opt/root/S24xray.backup` (see [“Do not upgrade all packages at once”](manual.md#do-not-upgrade-all-packages-at-once)) |
 | A warning about extra `*.json` files | the stock `S24xray` starts Xray with `-confdir`: it reads **all** `*.json` files in `/opt/etc/xray`. Remove the extra files from that directory |
 | “Memory limit: not set in the startup script” | `S24xray` has no `GOMEMLIMIT`, usually because `opkg upgrade` overwrote it. Restore the copy from `/opt/root/S24xray.backup` |
 | Subscription: “The provider returned a web page…”, “…a JSON config” or “…a Clash subscription” | providers serve different content to different apps. Set `SUB_USER_AGENT=v2rayN` in `panel.conf` (or the app the provider recommends) and click “Update the list” |
 | Subscription: “…(403)” or “…(404)” | the link has changed or the subscription has ended: copy the new one from the provider’s account page and click “Change the link” |
 | Subscription: “Could not download the subscription” | the subscription site is reachable neither through the tunnel nor directly. The panel tries again in 15 minutes; the previous server list stays |
+| “The subscription has not been updated for … days” | the reason is at the end of the warning. Click “Update the list” on the “Servers” tab; if the error is the same, check the link on the provider’s account page |
 | Subscription: “The subscription has no servers the panel supports” | the panel works only with VLESS servers (REALITY or TLS); ask the provider whether it has such servers |
 | Failover: “the current server is not from the subscription” | the server was set up with a link on the “Config” tab: connect any server from the list on the “Servers” tab |
 | Failover “stopped switching” | there were already 3 switches within an hour, so the servers are most likely not the problem (the subscription has ended, the provider blocks something). Check the subscription; when the tunnel works again, failover resumes by itself |
@@ -50,6 +55,21 @@ report” → “Copy” or “Download the file”. It contains no secrets
    “Restore the previous config”.
 3. To get internet back while you investigate, assign the devices a policy without
    Proxy0 in the Keenetic web interface, or turn Proxy0 off in “Connection priorities”.
+
+## After a power outage
+
+Usually there is nothing to do: the router turns on, and Xray and the panel start by
+themselves. If Xray did not start, the [watchdog](manual.md#watchdog) starts it within
+1–2 minutes and restores a damaged config or core from the backup. Check:
+- “Status”: are there warnings at the top, and is it the right server? The previous
+  config may have had a different one;
+- “Diagnostic report”: the “Entware drive” line should say “file system errors: 0”.
+
+Right after it turns on, the router clock is behind until it syncs the time over the
+network, so the first log entries may have an old date. This is not an error.
+
+If the power goes out often, keep a copy of `config.json` outside the router too.
+A UPS also helps: the smallest one is enough for a router.
 
 ## Logs
 

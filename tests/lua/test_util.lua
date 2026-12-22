@@ -1,0 +1,41 @@
+local T = dofile((arg[0]:match("^(.*)/[^/]+$") or ".") .. "/t.lua")
+local util = require("util")
+local L = require("i18n")
+
+T.test("curl_error: curl не установлен и не запускается — разные причины", function()
+  local d = T.tmpdir()
+  T.write(d .. "/curl", "#!/bin/sh\n", "755")
+  T.match(util.curl_error(127, d .. "/curl"), "не запускается")
+  T.match(util.curl_error(127, d .. "/curl"), "opkg upgrade libcurl", "подсказка, что обновить")
+  T.match(util.curl_error(126, d .. "/curl"), "не запускается")
+  T.match(util.curl_error(139, d .. "/curl"), "не запускается", "падает при запуске")
+  T.match(util.curl_error(127, d .. "/missing"), "не установлен")
+  T.match(util.curl_error(127), "не установлен")
+  T.match(util.curl_error(28, d .. "/curl"), "превышено время")
+  T.match(util.curl_error(99), "код 99")
+  T.match(util.curl_error(nil), "не выполнялась")
+end)
+
+T.test("curl_broken: только коды, при которых не работает сам curl", function()
+  for _, rc in ipairs({ 126, 127, 132, 134, 135, 138, 139 }) do T.ok(util.curl_broken(rc), rc) end
+  for _, rc in ipairs({ 0, 1, 6, 7, 28, 35, 60, 97, 137 }) do T.no(util.curl_broken(rc), rc) end
+  T.no(util.curl_broken(nil))
+end)
+
+T.test("capture: код программы, завершённой сигналом, — 128 + номер", function()
+  local _, ok, code = util.capture({ "sh", "-c", "kill -9 $$" })
+  T.eq(ok, false)
+  T.eq(code, 137)
+  _, ok, code = util.capture({ "sh", "-c", "exit 7" })
+  T.eq(ok, false)
+  T.eq(code, 7)
+end)
+
+T.test("curl_error по-английски", function()
+  L.set("en")
+  local msg = util.curl_error(127)
+  L.set("ru")
+  T.match(msg, "not installed")
+end)
+
+T.done()

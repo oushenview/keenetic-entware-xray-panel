@@ -18,7 +18,9 @@ interrupt internet access for the devices that go through Proxy0.
 8. “Restart Xray”: it works, the tunnel is alive.
 9. **Core**: “Check for updates” (only a check, it changes nothing).
 10. `free` again: the panel should take a few megabytes.
-11. Reboot the router: the panel should start by itself.
+11. Reboot the router: the panel should start by itself. After 5 minutes the “Status”
+    tab has no warnings, and the “Automatically” card on the “Servers” tab (if you have
+    a subscription) says “the server responds”.
 12. Open the panel from a phone and from a computer.
 13. **Watchdog**: `kill $(cat /var/run/opt-xray.pid)`; within 1–2 minutes Xray should
     be running again, and the watchdog on the “Status” tab should show the restart time.

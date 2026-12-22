@@ -2,6 +2,38 @@
 
 [Русский](CHANGELOG.md) · **English**
 
+## 1.4.1 — 2026-12-22
+
+Fixes after two and a half weeks on a router that sometimes loses power.
+
+- **After the router booted, subscription auto-update and failover did not work.**
+  KeeneticOS starts services at boot with the `LD_BIND_NOW=1` variable, and `curl` does
+  not start with it if its `libcurl` library is older, although it works over SSH. The
+  panel reported “curl is not installed” and “the router has no internet”. Now it clears
+  this variable, and the installer checks `curl` and upgrades its library if needed. If
+  `curl` still does not start, the panel says so and suggests the command.
+- **Logs no longer fill up with repeats.** “The router has no internet” is written once
+  for the whole outage, and one more line appears when the internet is back: how long it
+  was down.
+- **The watchdog starts Xray if it did not start when the router booted.** Before, this
+  looked like the `stop` command, and the watchdog did not step in. If a restart does
+  not help either, it tries again, within the same 3 times per hour.
+- **Damaged files are restored from the backup.** If Xray does not start because a power
+  outage damaged `config.json` or the core, the watchdog restores the previous config
+  (the damaged one stays as `config.json.failed`) or the previous core and shows
+  a warning about it on the “Status” tab.
+- The config, the core, the subscription and the startup script are written to the drive
+  right away (`fsync`): a sudden power loss does not leave an empty file in their place.
+- The core check recognizes an empty file; before, it was considered working.
+- New warnings on the “Status” tab: the subscription has not been updated for a long
+  time; the core does not start; the Entware drive is read-only or has file system
+  errors.
+- The diagnostic report shows how long the router has been up, the state of the drive
+  and the `curl` and `libcurl` versions.
+- Documentation: the
+  [“After a power outage”](docs/en/troubleshooting.md#after-a-power-outage) section;
+  `curl` must be upgraded together with `libcurl`.
+
 ## 1.4.0 — 2026-12-04
 
 - **English.** The interface, panel messages and errors, operation and watchdog logs,

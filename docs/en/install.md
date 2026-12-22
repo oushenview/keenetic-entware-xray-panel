@@ -46,9 +46,11 @@ cd /opt/tmp && curl -fsSL https://github.com/OushenView/keenetic-entware-xray-pa
 
 ### What the installer does
 
-- installs the missing packages with `opkg install` (and **never** runs
-  `opkg upgrade`); remembers which packages it installed itself, so that a full
+- installs the missing packages with `opkg install` (and **never** upgrades all
+  packages at once); remembers which packages it installed itself, so that a full
   removal removes only those;
+- checks that `curl` starts. If its library is older than `curl` itself, upgrades only
+  the library: `opkg upgrade libcurl` (and `libnghttp2` if that does not help);
 - copies the panel to `/opt/share/xray-panel` and the settings to
   `/opt/etc/xray-panel`;
 - on first installation, asks for the panel language, Russian or English (you can

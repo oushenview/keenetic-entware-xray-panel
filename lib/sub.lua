@@ -35,6 +35,8 @@ M.MAX_CANDIDATES = 8
 M.DEFAULT_INTERVAL_HOURS = 12
 -- После неудачного обновления — повтор через 15 минут, а не каждую минуту.
 M.RETRY_SECONDS = 900
+-- Обновление опаздывает на столько и всё это время не удаётся — предупредить.
+M.STALE_SECONDS = 86400
 M.FAILOVER_MAX_PER_HOUR = 3
 M.FAILOVER_MIN_INTERVAL = 30
 -- Так начинаются события автопереключения в журнале сторожа (на обоих языках).
@@ -463,7 +465,7 @@ function M.save_active(conf, key, fp, name)
     ("key=%s\nfp=%s\nname=%s\n"):format(key, fp, (tostring(name or ""):gsub("%c", " "))))
 end
 
-local STATE_KEYS = { "next_update", "last_try", "last_ok", "via", "error", "servers", "expire", "total", "used" }
+local STATE_KEYS = { "next_update", "last_try", "last_ok", "interval", "via", "error", "servers", "expire", "total", "used" }
 
 function M.read_state(conf)
   local t = read_kv(M.paths(conf).state, 8192)
@@ -494,7 +496,8 @@ end
 --- роутера состояния нет — его восстанавливает log-guard.sh через `sub.lua sched`).
 function M.state_from(d, st)
   st = st or {}
-  st.next_update = (int(d.updated) or 0) + (int(d.interval_hours) or M.DEFAULT_INTERVAL_HOURS) * 3600
+  st.interval = int(d.interval_hours) or M.DEFAULT_INTERVAL_HOURS
+  st.next_update = (int(d.updated) or 0) + st.interval * 3600
   st.last_ok = int(d.updated)
   st.via = d.via
   st.servers = #d.servers
@@ -547,7 +550,7 @@ local function download(conf, url, id, via_socks)
   local body = util.read_file(tp.body, M.MAX_BODY + 1) or ""
   os.remove(tp.headers)
   os.remove(tp.body)
-  if code ~= 0 then return nil, util.curl_error(code) end
+  if code ~= 0 then return nil, util.curl_error(code, conf.CURL_BIN) end
   local status = tonumber(util.trim(out)) or 0
   if status ~= 200 then
     return nil, http_error(status) or (L("сайт подписки ответил кодом %d", "the subscription site answered with code %d")):format(status)
@@ -772,7 +775,7 @@ end
 
 local FO_STATES = {
   ok = true, suspect = true, offline = true, switching = true, gave_up = true,
-  busy = true, off = true, idle = true, na = true,
+  busy = true, off = true, idle = true, na = true, nocurl = true,
 }
 
 function M.failover_interval(conf)
@@ -869,8 +872,17 @@ function M.summary(conf, cfg, now)
   return res
 end
 
+--- Подписка не обновляется больше суток после срока: предупреждение или nil.
+--- st — состояние из /tmp (read_state), в файле подписки ошибок нет.
+function M.stale_warning(st, now)
+  if not st.error or not st.last_ok or st.last_ok <= 0 then return nil end
+  if now - st.last_ok - (st.interval or M.DEFAULT_INTERVAL_HOURS) * 3600 < M.STALE_SECONDS then return nil end
+  return (L("Подписка не обновляется уже %s, список серверов мог устареть. Последняя ошибка: %s.", "The subscription has not been updated for %s, the server list may be out of date. Last error: %s.")):format(
+    days_text((now - st.last_ok) // 86400), st.error)
+end
+
 --- Для вкладки «Статус» — только маленькие файлы: название текущего сервера
---- подписки и предупреждения о сроке, трафике и автопереключении.
+--- подписки и предупреждения о сроке, трафике, обновлении и автопереключении.
 function M.status_info(conf, cfg, now)
   if not M.exists(conf) then return nil end
   now = now or os.time()
@@ -881,8 +893,15 @@ function M.status_info(conf, cfg, now)
   end
   local r = M.load_active(conf)
   if r and cfg and M.config_fingerprint(cfg) == r.fp and r.name ~= "" then info.server_name = r.name end
+  local prefs = M.load_prefs(conf)
+  local late = prefs.auto_update and M.stale_warning(st, now)
+  if late then info.warnings[#info.warnings + 1] = late end
   local fo = M.failover_status(conf, now)
-  if fo.enabled and fo.gave_up and M.load_prefs(conf).auto_switch then
+  if fo.enabled and fo.state == "nocurl" and prefs.auto_switch then
+    info.warnings[#info.warnings + 1] = L("Автопереключение не работает: ", "Failover is not working: ")
+      .. util.curl_error(127, conf.CURL_BIN) .. "."
+  end
+  if fo.enabled and fo.gave_up and prefs.auto_switch then
     info.warnings[#info.warnings + 1] = L("Автопереключение: серверы подписки за последний час уже ", "Failover: the subscription servers have already been switched several times in the last hour ")
       .. L("переключались несколько раз и не помогли, поэтому панель больше не переключает их сама. ", "without success, so the panel no longer switches them on its own. ")
       .. L("Проверьте подписку на вкладке «Серверы».", "Check the subscription on the “Servers” tab.")

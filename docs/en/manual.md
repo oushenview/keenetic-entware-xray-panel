@@ -17,11 +17,13 @@ the [watchdog](#watchdog), the [diagnostic report](#diagnostic-report), the
 
 ## Status
 
-Warnings appear above the cards when the panel notices something: the core or the
-startup script is not installed, the startup script has no memory limit, there are
-extra `*.json` files next to `config.json`, the core is too old for fragmentation,
-Xray keeps crashing, the [subscription](#subscription) is running out of time or
-traffic, failover has stopped switching servers. Each warning says what to do.
+Warnings appear above the cards when the panel notices something: the core is not
+installed or does not start, there is no startup script or it has no memory limit,
+there are extra `*.json` files next to `config.json`, the core is too old for
+fragmentation, Xray keeps crashing, the [watchdog](#watchdog) has restored the config
+or the core from the backup, the [subscription](#subscription) is running out of time
+or traffic or has not been updated for a long time, failover does not work or has
+stopped switching servers, the Entware drive has errors. Each warning says what to do.
 
 ### Xray
 
@@ -111,7 +113,8 @@ term ends and when 90% of the traffic is used, a warning appears, here and on th
 The list is downloaded through the tunnel or, if that fails, directly. It is updated
 as often as the provider recommends: usually every 12 hours, at most once an hour and
 at least once a week. If the download fails, the panel keeps the previous list, shows
-the error and tries again in 15 minutes. Buttons:
+the error and tries again in 15 minutes; if it keeps failing for more than a day,
+a warning also appears on the “Status” tab. Buttons:
 - “Update the list”: download it now;
 - “Change the link”: if the provider gave you a new one;
 - “Delete”: remove the list and the failover settings; the current server keeps
@@ -147,6 +150,8 @@ the current server, with the same request as “Check the tunnel”. If two chec
 row fail:
 1. The panel checks whether the router itself has internet access (directly, bypassing
    Xray). If it does not, the server is not the problem, and servers are not switched.
+   The watchdog log gets two lines: that there is no internet and, when it is back, how
+   long it was down.
 2. It tries the servers in list order: first the current one with new settings, if the
    provider has changed them, then the others. Servers without “auto-pick” are skipped.
 3. For each one: a config check, an Xray restart, a check that sites open. The first
@@ -276,6 +281,17 @@ it waits for two failed checks in a row so as not to react to a random glitch. T
 “Watchdog” row in the Xray card shows whether it is watching and when it last
 restarted Xray.
 
+The watchdog also starts Xray if it did not start when the router booted. If
+a restart does not help, it checks whether a power outage damaged the files and
+restores the backup:
+- a `config.json` that Xray does not accept is replaced with the previous config
+  (`config.json.bak`), possibly with a different server. The damaged file stays next to
+  it as `config.json.failed`;
+- a core that does not start is swapped with `xray.bak` (this copy appears after a core
+  upgrade from the panel).
+
+A warning about it stays on the “Status” tab for a day.
+
 What the watchdog does not do:
 - it does not touch Xray stopped with `/opt/etc/init.d/S24xray stop`: that is not
   a crash;
@@ -297,6 +313,8 @@ The same process makes sure the Xray log does not take up all the RAM, updates t
 “Status” → the “Router” card → “Diagnostic report”. The panel collects everything
 needed to understand a problem into one text:
 - the router model, the KeeneticOS version, the CPU and the Entware architecture;
+- how long the router has been up, the state of the Entware drive, the versions of
+  `curl` and its library;
 - memory, the memory class and the Xray limits;
 - the Xray version and state, the server from the config, the Proxy0 state;
 - the subscription: how many servers, when it was updated, the failover state;
@@ -336,7 +354,10 @@ free memory, and a router with 128–256 MB starts to hang and reboot.
 
 - Upgrade the Xray core **with the button in the panel** (the “Core” tab) or with
   `opkg upgrade xray-core`, only this package.
-- Upgrade other packages **one by one, by name**: `opkg upgrade curl`.
+- Upgrade other packages **one by one, by name**: `opkg upgrade lighttpd`.
+- Upgrade `curl` only together with its library: `opkg upgrade curl libcurl`. A `curl`
+  newer than its library may not start, and without it the panel cannot update the
+  subscription or switch servers.
 - Keep a copy of the startup script. The installer saves it by itself to
   `/opt/root/S24xray.backup` if there is no copy yet. To make a copy by hand:
 

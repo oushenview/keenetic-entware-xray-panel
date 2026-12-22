@@ -296,6 +296,47 @@ APPLY_TIMEOUT=20"
 fi
 
 ###########################################################################
+section "Сторож с настоящим Xray: отключение питания испортило файлы"
+if grep -qi ':0438 ' /proc/net/tcp /proc/net/udp 2>/dev/null; then
+    say "  порт 1080 на этой машине занят — проверка пропущена"
+else
+    ln -sf "$XRAY_REAL" "$SB/opt/sbin/xray"
+    write_panel_conf "$REPO" "PROC_DIR=/proc
+APPLY_TIMEOUT=6"
+    CFG=$SB/opt/etc/xray/config.json
+    run_watchdog() {
+        env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/job.sh" watchdog "$1" </dev/null >/dev/null 2>&1
+        wait_job 90
+    }
+    "$LUA" "$TESTS_DIR/tools/mkconfig.lua" "vless://$U@nl.example.com:443?type=tcp&$R&sid=6ba8&flow=xtls-rprx-vision" >"$CFG.bak"
+    : >"$CFG"
+    run_watchdog wd-config
+    assert_eq "$JOB_STATUS" rolled_back "config.json пустой — возвращён предыдущий"
+    [ "$JOB_STATUS" = rolled_back ] || say "$(jget data.job.log)"
+    assert_eq "$(server_address "$CFG")" nl.example.com "сервер — из резервной копии"
+    cgi GET /status
+    expect_json data.xray.running true "Xray работает"
+    expect_json data.xray.listen_tcp true
+    xray_stop
+
+    # Обрезанный файл ядра. Сначала убрать ссылку: иначе испортился бы сам XRAY_REAL.
+    rm -f "$SB/opt/sbin/xray"
+    head -c 20000000 "$XRAY_REAL" >"$SB/opt/sbin/xray"
+    cp "$XRAY_REAL" "$SB/opt/sbin/xray.bak"
+    chmod 755 "$SB/opt/sbin/xray" "$SB/opt/sbin/xray.bak"
+    run_watchdog wd-core
+    assert_eq "$JOB_STATUS" rolled_back "ядро обрезано — возвращена резервная копия"
+    [ "$JOB_STATUS" = rolled_back ] || say "$(jget data.job.log)"
+    check "ядро — из резервной копии" cmp -s "$XRAY_REAL" "$SB/opt/sbin/xray"
+    assert_eq "$(server_address "$CFG")" nl.example.com "конфиг не тронут"
+    cgi GET /status
+    expect_json data.xray.running true "Xray работает"
+    expect_json data.xray.listen_tcp true
+    xray_stop
+    rm -f "$SB/opt/sbin/xray" "$SB/opt/sbin/xray.bak"
+fi
+
+###########################################################################
 section "Скрипт автозапуска из шаблона запускает настоящий Xray"
 if grep -qi ':0438 ' /proc/net/tcp /proc/net/udp 2>/dev/null; then
     say "  порт 1080 на этой машине занят — проверка пропущена"

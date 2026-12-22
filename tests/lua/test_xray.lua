@@ -22,7 +22,7 @@ T.test("binary_version: кэш, во время задачи бинарник н
   local d = T.tmpdir()
   local bin = d .. "/xray"
   T.write(bin, "#!/bin/sh\necho run >>'" .. d .. "/calls'\necho 'Xray 26.10.29 (Xray, Penetrates Everything.)'\n", "755")
-  local conf = { RUN_DIR = d }
+  local conf = { PROC_DIR = "/proc", RUN_DIR = d }
   T.eq(xray.binary_version(conf, bin, true), nil, "кэша нет, а запускать нельзя")
   T.eq(T.read(d .. "/calls"), nil)
   T.eq(xray.binary_version(conf, bin, false), "26.10.29")
@@ -43,6 +43,23 @@ T.test("init_info", function()
   T.eq(i.mode, "config")
   T.eq(i.gomemlimit, false)
   T.eq(xray.init_info({ XRAY_INIT = d .. "/none" }).exists, false)
+end)
+
+T.test("binary_version: неудача помнится не дольше 10 минут", function()
+  local d = T.tmpdir()
+  local conf = { RUN_DIR = d, PROC_DIR = d .. "/proc" }
+  local bin = d .. "/xray"
+  T.write(d .. "/proc/uptime", "1000.00 1.00\n")
+  T.write(d .. "/fail", "")
+  T.write(bin, "#!/bin/sh\necho x >>" .. d .. "/calls\n[ -e " .. d .. "/fail ] && exit 2\necho 'Xray 26.10.29 (Xray)'\n", "755")
+  T.eq(xray.binary_version(conf, bin, false), nil, "не хватило памяти")
+  T.eq(xray.binary_version(conf, bin, false), nil)
+  T.eq(T.read(d .. "/calls"), "x\n", "на каждом опросе статуса ядро не запускается")
+  os.remove(d .. "/fail")
+  T.write(d .. "/proc/uptime", "1700.00 1.00\n")
+  T.eq(xray.binary_version(conf, bin, false), "26.10.29", "через 10 минут — проверено заново")
+  T.eq(xray.binary_version(conf, bin, false), "26.10.29")
+  T.eq(T.read(d .. "/calls"), "x\nx\n", "удача помнится, пока файл не меняется")
 end)
 
 T.test("init_info: значения лимитов и пометка панели", function()
@@ -90,6 +107,35 @@ T.test("log_tail убирает цвета и секреты", function()
   local none, _, ex = xray.log_tail({ XRAY_LOG = d .. "/none.log" }, 10)
   T.eq(none, {})
   T.eq(ex, false)
+end)
+
+T.test("watchdog_status: причина «не запустился при включении» и ожидание", function()
+  local d = T.tmpdir()
+  local conf = { RUN_DIR = d, WATCHDOG_INTERVAL = "60" }
+  T.write(d .. "/xray-panel-watchdog.state",
+    "state=blocked\nchecked=1000\nfails=2\nrestarts=900\ngave_up=0\nlast_restart=900\nlast_reason=boot\nseen=1\n")
+  local w = xray.watchdog_status(conf, 1010)
+  T.eq(w.state, "blocked")
+  T.eq(w.last_reason, "boot")
+  T.eq(w.restarts_hour, 1)
+  T.eq(w.stale, false)
+  T.write(d .. "/xray-panel-watchdog.state", "state=<b>\nchecked=1000\nlast_reason=<i>\n")
+  w = xray.watchdog_status(conf, 1010)
+  T.eq(w.state, nil, "неизвестное состояние не показывается")
+  T.eq(w.last_reason, nil)
+end)
+
+T.test("recent_repair: возврат из резервной копии виден сутки", function()
+  local d = T.tmpdir()
+  local conf = { RUN_DIR = d, PROC_DIR = d .. "/proc" }
+  T.write(d .. "/proc/uptime", "500.00 900.00\n")
+  T.eq(xray.recent_repair(conf), nil, "ничего не возвращали")
+  T.write(d .. "/xray-panel-repair.state", "what=config\nuptime=200\n")
+  T.eq(xray.recent_repair(conf), { config = true, core = false })
+  T.write(d .. "/xray-panel-repair.state", "what=core config\nuptime=200\n")
+  T.eq(xray.recent_repair(conf), { config = true, core = true })
+  T.write(d .. "/proc/uptime", "86700.00 900.00\n")
+  T.eq(xray.recent_repair(conf), nil, "прошли сутки")
 end)
 
 T.done()

@@ -1,5 +1,7 @@
 #!/bin/sh
 # Мок /opt/etc/init.d/S24xray: PID-файл и запуск с -confdir, как у пользователя.
+# Не запустился — PID-файл убирается (так делают и S24xray панели, и свой у
+# пользователя): для сторожа это выглядит как остановка командой stop.
 export GOMEMLIMIT="24MiB"
 export GOGC="25"
 XRAY=@SB@/opt/sbin/xray
@@ -19,6 +21,11 @@ start() {
     "$XRAY" run -confdir "$CONFDIR" >>"$LOG" 2>&1 &
     echo $! >"$PIDFILE"
     sleep 0.3
+    if ! running; then
+        rm -f "$PIDFILE"
+        echo " Starting Xray...              failed."
+        return 1
+    fi
     echo " Starting Xray...              done."
 }
 

@@ -14,7 +14,7 @@ almost no memory: when idle, only a small web server and a watchdog are running.
 - Status of Xray, Proxy0 and the server, a tunnel check, the Xray log.
 - One-click installation and upgrade of the `xray-core` core, also with automatic
   rollback.
-- A watchdog restarts Xray if it crashes.
+- A watchdog restarts Xray if it crashes or does not start after a power outage.
 - A diagnostic report without secrets, for asking for help.
 - The interface, messages and installer are in Russian and English (the RU/EN button).
 

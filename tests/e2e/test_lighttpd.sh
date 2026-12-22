@@ -96,6 +96,39 @@ assert_eq "$(cat "$SB/ctl/opkg.calls")" "update
 install curl" "opkg ставит только curl"
 assert_eq "$(cat "$ROOT/opt/etc/xray-panel/.installed-packages" 2>/dev/null)" "curl" \
     "в списке «поставлено установщиком» — только curl"
+
+section "Установщик: libcurl старее curl"
+# На таком роутере curl работает по SSH, но не запускается при загрузке:
+# KeeneticOS запускает сервисы с LD_BIND_NOW=1.
+mkdir -p "$ROOT/opt/bin"
+install_mock curl "$ROOT/opt/bin/curl"
+# shellcheck disable=SC2086
+pkg_status $PANEL_PKGS
+libcurl_install() {
+    _log=$1
+    shift
+    : >"$SB/ctl/opkg.calls"
+    (cd "$REPO" && PATH="$SB/opt/bin:$PATH" sh install.sh --root "$ROOT" --no-start --yes "$@" \
+        --lua-bin "$(command -v lua5.4)" --lighttpd-bin "$LIGHTTPD") >"$SB/$_log" 2>&1
+}
+touch "$SB/ctl/curl_old_lib"
+libcurl_install install-curl1.log
+assert_eq "$?" 0 "установка при несовпадении библиотек"
+assert_eq "$(cat "$SB/ctl/opkg.calls")" "update
+upgrade libcurl" "обновлена только libcurl"
+assert_contains "$(cat "$SB/install-curl1.log")" "Библиотека libcurl не подходит" "установщик объясняет, что делает"
+assert_not_contains "$(cat "$SB/install-curl1.log")" "ВНИМАНИЕ: curl" "и помогло — предупреждения нет"
+touch "$SB/ctl/curl_old_lib" "$SB/ctl/libcurl_stuck"
+libcurl_install install-curl2.log
+assert_eq "$?" 0 "обновление библиотек не помогло — установка всё равно завершается"
+assert_eq "$(cat "$SB/ctl/opkg.calls")" "update
+upgrade libcurl
+upgrade libnghttp2" "пробовал обе библиотеки curl и ничего больше"
+assert_contains "$(cat "$SB/install-curl2.log")" "ВНИМАНИЕ: curl не запускается" "предупреждение с командой"
+libcurl_install install-curl3.log --skip-packages
+assert_eq "$(cat "$SB/ctl/opkg.calls")" "" "--skip-packages: opkg не вызывается"
+assert_contains "$(cat "$SB/install-curl3.log")" "ВНИМАНИЕ: curl не запускается" "но предупреждение есть"
+rm -f "$SB/ctl/curl_old_lib" "$SB/ctl/libcurl_stuck" "$ROOT/opt/bin/curl"
 # Как было: следующие разделы списка пакетов не ждут.
 rm -f "$ROOT/opt/etc/xray-panel/.installed-packages" "$PKG_STATUS"
 [ -f "$SB/status.saved" ] && mv "$SB/status.saved" "$PKG_STATUS"
@@ -143,6 +176,13 @@ GUARD_PID=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
 check "сторож журнала запущен" kill -0 "$GUARD_PID"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" start >/dev/null 2>&1
 assert_eq "$(cat "$ROOT/var/run/xray-panel-httpd.pid")" "$HTTPD_PID" "повторный start не плодит процессы"
+# Как при загрузке роутера: KeeneticOS запускает сервисы с LD_BIND_NOW=1.
+LD_BIND_NOW=1 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >/dev/null 2>&1
+HTTPD_PID=$(cat "$ROOT/var/run/xray-panel-httpd.pid" 2>/dev/null)
+GUARD_PID=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
+check "после запуска с LD_BIND_NOW=1 оба процесса работают" sh -c "kill -0 '$HTTPD_PID' && kill -0 '$GUARD_PID'"
+assert_not_contains "$(tr '\000' '\n' <"/proc/$GUARD_PID/environ" 2>/dev/null)" "LD_BIND_NOW" "сторожу LD_BIND_NOW не передаётся"
+assert_not_contains "$(tr '\000' '\n' <"/proc/$HTTPD_PID/environ" 2>/dev/null)" "LD_BIND_NOW" "и веб-серверу тоже"
 
 ###########################################################################
 section "Авторизация и заголовки"
@@ -319,6 +359,7 @@ check "панель поставлена заново" reinstall_panel
 assert_contains "$(cat "$SB/opt/etc/init.d/S24xray")" "Создан панелью keenetic-entware-xray-panel" \
     "S24xray из шаблона панели (с пометкой)"
 cp "$SB/opt/etc/xray/config.json" "$SB/opt/etc/xray/config.json.bak"
+cp "$SB/opt/etc/xray/config.json" "$SB/opt/etc/xray/config.json.failed"
 : >"$SB/opt/sbin/xray.bak"
 printf 'lighttpd\nlua5.4\nbad;name\n' >"$ROOT/opt/etc/xray-panel/.installed-packages"
 add_pkg lighttpd
@@ -335,7 +376,7 @@ check "пакет xray-core удалён" sh -c "! grep -qx 'Package: xray-core'
 check "бинарник Xray удалён" test ! -e "$SB/opt/sbin/xray"
 check "резервная копия ядра удалена" test ! -e "$SB/opt/sbin/xray.bak"
 check "S24xray панели удалён" test ! -e "$SB/opt/etc/init.d/S24xray"
-check "конфиг и его копия удалены" test ! -e "$SB/opt/etc/xray/config.json" -a ! -e "$SB/opt/etc/xray/config.json.bak"
+check "конфиг и его копии удалены" test ! -e "$SB/opt/etc/xray/config.json" -a ! -e "$SB/opt/etc/xray/config.json.bak" -a ! -e "$SB/opt/etc/xray/config.json.failed"
 check "пустой каталог конфигов удалён" test ! -e "$SB/opt/etc/xray"
 check "PID-файл Xray удалён" test ! -e "$SB/var/run/opt-xray.pid"
 check "пакеты, поставленные установщиком, удалены" \

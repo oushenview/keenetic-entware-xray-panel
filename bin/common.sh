@@ -184,6 +184,11 @@ xp_mem_profile() {
 xp_init() {
     PATH="${PATH:+$PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     export PATH
+    # KeeneticOS при загрузке роутера запускает сервисы Entware с LD_BIND_NOW=1
+    # (по SSH этой переменной нет). С ней загрузчик требует сразу все функции
+    # библиотек, и curl новее своей libcurl — opkg ставит их порознь — не
+    # запускается вовсе (код 127), хотя без неё работает.
+    unset LD_BIND_NOW
     umask 077
     XP_CR=$(printf '\r')
     XP_ESC=$(printf '\033')
@@ -215,6 +220,10 @@ xp_init() {
     SUB_ACTIVE=${SUB_FILE%/*}/subscription.active
     SUB_STATE=$RUN_DIR/xray-panel-sub.state
     FAILOVER_STATE=$RUN_DIR/xray-panel-failover.state
+    # Что сторож вернул из резервной копии (config, core), и когда (по xp_uptime).
+    REPAIR_STATE=$RUN_DIR/xray-panel-repair.state
+    # Есть, пока последний запуск Xray сторожем — неудачный (см. log-guard.sh).
+    WATCHDOG_FAILED=$RUN_DIR/xray-panel-watchdog.failed
     XP_TAB=$(printf '\t')
     JOB_ID=${JOB_ID:-}
     JOB_KIND=${JOB_KIND:-}
@@ -227,6 +236,42 @@ xp_init() {
 
 xp_now() {
     date +%s
+}
+
+# Сколько секунд работает роутер (0 — не удалось узнать). Для промежутков
+# времени надёжнее часов: после отключения питания часы отстают, пока роутер
+# не сверит время по сети, а потом прыгают вперёд.
+xp_uptime() {
+    _up=
+    read -r _up 2>/dev/null <"$PROC_DIR/uptime" || :
+    _up=${_up%%.*}
+    case $_up in '' | *[!0-9]*) _up=0 ;; esac
+    echo "$_up"
+}
+
+# Промежуток времени словами — в XP_T: xp_span СЕКУНДЫ.
+xp_span() {
+    _sp_m=$((($1 + 30) / 60))
+    [ "$_sp_m" -gt 0 ] || _sp_m=1
+    if [ "$_sp_m" -lt 60 ]; then
+        xp_tr "$_sp_m мин" "$_sp_m min"
+    elif [ "$_sp_m" -lt 1440 ]; then
+        xp_tr "$((_sp_m / 60)) ч $((_sp_m % 60)) мин" "$((_sp_m / 60)) h $((_sp_m % 60)) min"
+    else
+        xp_tr "$((_sp_m / 1440)) д $((_sp_m % 1440 / 60)) ч" "$((_sp_m / 1440)) d $((_sp_m % 1440 / 60)) h"
+    fi
+}
+
+# Дождаться, пока файл $1 окажется на накопителе. Новый файл до 30 секунд
+# живёт только в памяти: пропади питание — он остался бы пустым.
+# fsync есть в BusyBox; без него — sync (все диски сразу).
+xp_fsync() {
+    if command -v fsync >/dev/null 2>&1; then
+        fsync "$1" 2>/dev/null
+    else
+        sync 2>/dev/null
+    fi
+    return 0
 }
 
 # Запись в журнал задачи: xp_log "по-русски" ["in English"].
@@ -478,10 +523,26 @@ xp_xray_test() {
     return "$_rc"
 }
 
+# Запускается ли ядро $1. Кода 0 мало: пустой или забитый нулями файл (питание
+# пропало во время записи) sh «выполняет» как пустой скрипт, и ошибки нет.
+xp_core_runs() {
+    _cr_tmp=$RUN_DIR/xray-panel-core.$$
+    "$1" version >"$_cr_tmp" 2>&1 9>&-
+    _rc=$?
+    xp_redact <"$_cr_tmp" >>"$JOB_LOG"
+    if [ "$_rc" = 0 ] && ! grep -q 'Xray  *v*[0-9]' "$_cr_tmp"; then
+        xp_log "${1##*/} — не программа Xray: файл пуст или испорчен" \
+            "${1##*/} is not the Xray program: the file is empty or damaged"
+        _rc=126
+    fi
+    rm -f "$_cr_tmp"
+    return "$_rc"
+}
+
 # Копия файла с правами 600 (временный файл рядом + rename).
 xp_copy_secure() {
     _dst_tmp="${2%/*}/.${2##*/}.tmp.$$"
-    if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
+    if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && xp_fsync "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
         return 0
     fi
     rm -f "$_dst_tmp"
@@ -491,7 +552,7 @@ xp_copy_secure() {
 # Копия бинарника с сохранением прав.
 xp_copy_bin() {
     _dst_tmp="${2%/*}/.${2##*/}.tmp.$$"
-    if cp -p "$1" "$_dst_tmp" 2>>"$JOB_LOG" && mv -f "$_dst_tmp" "$2"; then
+    if cp -p "$1" "$_dst_tmp" 2>>"$JOB_LOG" && xp_fsync "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
         return 0
     fi
     rm -f "$_dst_tmp"
@@ -506,7 +567,7 @@ xp_install_config() {
     if [ ! -d "${2%/*}" ] && mkdir -p "${2%/*}" 2>>"$JOB_LOG"; then
         xp_log "Создан каталог ${2%/*}" "Created directory ${2%/*}"
     fi
-    if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
+    if cp "$1" "$_dst_tmp" 2>>"$JOB_LOG" && chmod 600 "$_dst_tmp" && xp_fsync "$_dst_tmp" && mv -f "$_dst_tmp" "$2"; then
         return 0
     fi
     rm -f "$_dst_tmp"
@@ -618,7 +679,7 @@ xp_write_init() {
         -e "s|@XRAY_PIDFILE@|$XRAY_PIDFILE|g" -e "s|@XRAY_LOG@|$XRAY_LOG|g" \
         -e "s|@XRAY_GOMEMLIMIT@|$XRAY_GOMEMLIMIT|g" -e "s|@XRAY_GOGC@|$XRAY_GOGC|g" -e "s|@LANG@|$XP_LANG|g" \
         "$_it_tpl" >"$_it_tmp" 2>>"$JOB_LOG" && ! grep -q '@[A-Z_]*@' "$_it_tmp" &&
-        chmod 755 "$_it_tmp" && mv -f "$_it_tmp" "$XRAY_INIT"; then
+        chmod 755 "$_it_tmp" && xp_fsync "$_it_tmp" && mv -f "$_it_tmp" "$XRAY_INIT"; then
         return 0
     fi
     rm -f "$_it_tmp"
@@ -661,21 +722,40 @@ xp_kv_set() {
     { grep -v "^$2=" "$1" 2>/dev/null; printf '%s=%s\n' "$2" "$3"; } >"$_kv_tmp" && mv -f "$_kv_tmp" "$1"
 }
 
+# Запрос curl без вывода: 0 — сайт ответил, 1 — нет, 2 — не работает сам curl
+# (не установлен, не запускается или падает): о сети это ничего не говорит.
+# 138 — SIGBUS на MIPS (у других процессоров — 135).
+xp_curl() {
+    "$CURL_BIN" "$@" </dev/null >/dev/null 2>&1 9>&-
+    _cu_rc=$?
+    case $_cu_rc in
+        0) return 0 ;;
+        126 | 127 | 132 | 134 | 135 | 138 | 139) return 2 ;;
+    esac
+    return 1
+}
+
 # Работает ли туннель через Xray и сервер: хоть один из двух проверочных
 # адресов отвечает через SOCKS (любой HTTP-ответ — туннель работает).
+# Коды — как у xp_curl.
 xp_probe_socks() {
     for _pr_url in "$CHECK_URL" "$CHECK_IP_URL"; do
-        "$CURL_BIN" -s -o /dev/null --max-time "$CHECK_TIMEOUT" \
-            --socks5-hostname "$SOCKS_HOST:$SOCKS_PORT" "$_pr_url" </dev/null 2>/dev/null 9>&- && return 0
+        xp_curl -s -o /dev/null --max-time "$CHECK_TIMEOUT" \
+            --socks5-hostname "$SOCKS_HOST:$SOCKS_PORT" "$_pr_url"
+        _pr_rc=$?
+        [ "$_pr_rc" = 1 ] || return "$_pr_rc"
     done
     return 1
 }
 
 # Есть ли интернет у самого роутера (напрямую, мимо Xray): без него
 # переключать серверы бесполезно. Запрос HEAD: страница не скачивается.
+# Коды — как у xp_curl.
 xp_probe_direct() {
     for _pr_url in "$DIRECT_CHECK_URL" "$CHECK_URL"; do
-        "$CURL_BIN" -s -I -o /dev/null --max-time "$CHECK_TIMEOUT" "$_pr_url" </dev/null 2>/dev/null 9>&- && return 0
+        xp_curl -s -I -o /dev/null --max-time "$CHECK_TIMEOUT" "$_pr_url"
+        _pr_rc=$?
+        [ "$_pr_rc" = 1 ] || return "$_pr_rc"
     done
     return 1
 }

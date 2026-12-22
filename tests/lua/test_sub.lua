@@ -245,7 +245,7 @@ T.test("срок обновления восстанавливается из ф
   d.userinfo = { upload = 10, download = 20, total = 100, expire = 9999 }
   local st = sub.write_sched(c, d)
   T.eq(st.next_update, 1000 + 12 * 3600)
-  T.eq(sub.read_state(c), { next_update = 1000 + 12 * 3600, last_ok = 1000, servers = 3, expire = 9999,
+  T.eq(sub.read_state(c), { next_update = 1000 + 12 * 3600, last_ok = 1000, interval = 12, servers = 3, expire = 9999,
     total = 100, used = 30 })
 end)
 
@@ -376,6 +376,24 @@ T.test("адреса для маскировки в отчёте", function()
   T.contains(hosts, "sub.example.net")
   T.contains(hosts, "fi.example.com")
   T.contains(hosts, "www.example.org")
+end)
+
+T.test("подписка давно не обновляется: предупреждение", function()
+  local now = 100 * 86400
+  local day = 86400
+  T.eq(sub.stale_warning({ last_ok = now - 5 * day, interval = 12 }, now), nil, "ошибок нет")
+  T.eq(sub.stale_warning({ error = "DNS", interval = 12 }, now), nil, "когда обновлялась — неизвестно")
+  T.eq(sub.stale_warning({ error = "DNS", last_ok = now - 13 * 3600, interval = 12 }, now), nil, "опоздание меньше суток")
+  T.match(sub.stale_warning({ error = "DNS", last_ok = now - 5 * day, interval = 12 }, now), "уже 5 дней")
+  T.match(sub.stale_warning({ error = "DNS", last_ok = now - 5 * day }, now), "Последняя ошибка: DNS")
+  T.eq(sub.stale_warning({ error = "DNS", last_ok = now - 5 * day, interval = 168 }, now), nil,
+    "раз в неделю — срок ещё не подошёл")
+end)
+
+T.test("состояние автопереключения: не запускается curl", function()
+  local c = mkconf()
+  T.write(sub.paths(c).failover, "state=nocurl\nchecked=1000\nfails=0\nproblem=nocurl\nproblem_up=5\n")
+  T.eq(sub.failover_status(c, 1010).state, "nocurl")
 end)
 
 T.done()

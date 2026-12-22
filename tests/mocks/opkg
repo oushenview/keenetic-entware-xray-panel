@@ -6,6 +6,7 @@
 #   clobber_init, clobber_config — пакет «затирает» S24xray / config.json;
 #   opkg_slow — задержка (с) в opkg update;
 #   install_fail — opkg install не может скачать пакет;
+#   libcurl_stuck — opkg upgrade libcurl не помогает (curl_old_lib остаётся);
 #   remove_fail — opkg remove не может удалить пакет (занят).
 # Пакет «установлен», если он записан в файле status (как у настоящего opkg).
 # opkg remove убирает запись пакета из status; xray-core — и бинарник,
@@ -102,6 +103,7 @@ case $cmd in
         broken=$(cat "$CTL/new_broken" 2>/dev/null || echo none)
         sed -e "s/^MOCK_VERSION=.*/MOCK_VERSION=${new%-*}/" -e "s/^MOCK_BROKEN=.*/MOCK_BROKEN=$broken/" \
             "$CTL/xray.pkg" >"$XRAY_BIN" && chmod 755 "$XRAY_BIN"
+        [ "$broken" = empty ] && : >"$XRAY_BIN"
         echo "$new" >"$CTL/installed_version"
         printf 'Package: xray-core\nVersion: %s\nStatus: install user installed\nArchitecture: mipsel-3.4\n\n' "$new" >>"$STATUS"
         echo "Installing xray-core ($new) to root..."
@@ -130,6 +132,12 @@ case $cmd in
         done
         ;;
     upgrade)
+        # Библиотеки curl обновляет только установщик панели.
+        if [ "$#" -eq 1 ] && { [ "$1" = libcurl ] || [ "$1" = libnghttp2 ]; }; then
+            echo "Upgrading $1 on root from 8.15.0-2 to 8.23.0-1..."
+            [ "$1" = libcurl ] && [ ! -f "$CTL/libcurl_stuck" ] && rm -f "$CTL/curl_old_lib"
+            exit 0
+        fi
         if [ "$#" -ne 1 ] || [ "$1" != xray-core ]; then
             echo "mock opkg: обновлять разрешено только xray-core, получено: $*"
             exit 1
@@ -147,6 +155,7 @@ case $cmd in
         broken=$(cat "$CTL/new_broken" 2>/dev/null || echo none)
         sed -e "s/^MOCK_VERSION=.*/MOCK_VERSION=$new/" -e "s/^MOCK_BROKEN=.*/MOCK_BROKEN=$broken/" \
             "$XRAY_BIN" >"$XRAY_BIN.opkg" && chmod 755 "$XRAY_BIN.opkg" && mv -f "$XRAY_BIN.opkg" "$XRAY_BIN"
+        [ "$broken" = empty ] && : >"$XRAY_BIN"
         echo "$available" >"$CTL/installed_version"
         sed "s/^Version: .*/Version: $available/" "$STATUS" >"$STATUS.opkg" && mv -f "$STATUS.opkg" "$STATUS"
         if [ -f "$CTL/clobber_init" ]; then

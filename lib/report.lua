@@ -12,6 +12,7 @@ local ndm = require("ndm")
 local xray = require("xray")
 local jobs = require("jobs")
 local sub = require("sub")
+local sysinfo = require("sysinfo")
 local L = require("i18n").L
 
 local M = {}
@@ -54,7 +55,23 @@ local function wd_states()
     suspect = L("Xray не отвечает — проверю ещё раз", "Xray is not responding, will check again"),
     gave_up = L("перестал перезапускать (слишком часто падает)", "stopped restarting (crashes too often)"),
     restarted = L("только что перезапустил Xray", "has just restarted Xray"),
+    blocked = L("перезапуск ждёт окончания другой операции", "the restart is waiting for another operation to finish"),
   }
+end
+
+--- Версии curl и libcurl. При загрузке роутера KeeneticOS запускает сервисы
+--- с LD_BIND_NOW=1, и curl новее своей libcurl у них не запускается — поэтому
+--- проверка именно с этой переменной.
+local function curl_text(conf)
+  if not util.exists(conf.CURL_BIN) then return L("не установлен", "not installed") end
+  local out, ok, code = util.capture({ conf.CURL_BIN, "--version" })
+  if not ok then return util.curl_error(code, conf.CURL_BIN) end
+  local text = (out:match("^curl (%S+)") or "?") .. ", libcurl " .. (out:match("libcurl/(%S+)") or "?")
+  local _, strict = util.capture({ "env", "LD_BIND_NOW=1", conf.CURL_BIN, "--version" })
+  if not strict then
+    text = text .. L(" — библиотека не подходит к curl, обновите её: opkg update && opkg upgrade libcurl", ": the library does not match curl, upgrade it: opkg update && opkg upgrade libcurl")
+  end
+  return text
 end
 
 --- Собрать отчёт. st — данные /status (app.lua), conf — настройки панели.
@@ -77,6 +94,13 @@ function M.build(conf, st, now)
   local kernel = util.trim(util.read_file(conf.PROC_DIR .. "/sys/kernel/osrelease", 128) or "")
   put((L("Процессор: %s, ядро Linux %s, Entware: %s", "CPU: %s, Linux kernel %s, Entware: %s")):format(machine ~= "" and machine or "?",
     kernel ~= "" and kernel or "?", entware_arch(conf) or "?"))
+  put(L("Работает без перезагрузки: ", "Up without a reboot: ") .. duration(sysinfo.uptime_seconds(conf.PROC_DIR)))
+  local sg = st.storage
+  if type(sg) == "table" then
+    put((L("Накопитель с Entware: %s, %s, ошибок файловой системы: %s", "Entware drive: %s, %s, file system errors: %s")):format(sg.fs or "?",
+      sg.readonly and L("только чтение", "read-only") or L("чтение и запись", "read-write"), tostring(sg.errors or "?")))
+  end
+  put("curl: " .. curl_text(conf))
   local m = st.memory
   if type(m) == "table" and m.ram_total_kb then
     put((L("Память: всего %s, доступно %s; подкачка: занято %s из %s", "Memory: total %s, available %s; swap: %s used of %s")):format(mb(m.ram_total_kb),

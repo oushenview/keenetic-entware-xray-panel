@@ -11,7 +11,21 @@
 # @SB@/ctl/curl.argv). Ответ — @SB@/ctl/sub_headers и @SB@/ctl/sub_body,
 # код HTTP — @SB@/ctl/sub_http (200), код выхода — @SB@/ctl/sub_socks_rc
 # (через туннель) или @SB@/ctl/sub_direct_rc (напрямую), по умолчанию 0.
+#
+# Не запускается (код 127, как при несовпадении библиотек): @SB@/ctl/curl_broken —
+# никогда; @SB@/ctl/curl_old_lib — только с LD_BIND_NOW=1, как curl новее своей
+# libcurl на настоящем роутере при загрузке.
 CTL=@SB@/ctl
+if [ -f "$CTL/curl_broken" ] || { [ -f "$CTL/curl_old_lib" ] && [ -n "${LD_BIND_NOW:-}" ]; }; then
+    echo "curl: symbol lookup error: curl: undefined symbol: curl_multi_notify_enable" >&2
+    exit 127
+fi
+if [ "${1:-}" = --version ]; then
+    _lib=8.23.0
+    [ -f "$CTL/curl_old_lib" ] && _lib=8.15.0
+    echo "curl 8.23.0 (mipsel-openwrt-linux-gnu) libcurl/$_lib OpenSSL/3.5.5 zlib/1.3.1 nghttp2/1.66.0"
+    exit 0
+fi
 mode=direct
 out=""
 fmt=""

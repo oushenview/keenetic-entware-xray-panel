@@ -42,7 +42,7 @@ manages only Xray: its config, its core and how it starts.
 | `/opt/etc/xray-panel/lighttpd.conf` | the panel web server config (the installer builds it) |
 | `/opt/etc/xray-panel/subscription.json` | the subscription: the link and the server list (`600` permissions); next to it, `subscription.prefs` (auto-update, failover, “auto-pick”) and `subscription.active` (which subscription server is connected) |
 | `/opt/etc/init.d/S85xray-panel` | starts the panel |
-| `/opt/etc/xray/config.json` | the working Xray config (`600` permissions); next to it, the `config.json.bak` copy |
+| `/opt/etc/xray/config.json` | the working Xray config (`600` permissions); next to it, the `config.json.bak` copy and, if the watchdog has restored that copy, the damaged file itself, `config.json.failed` |
 | `/opt/etc/init.d/S24xray` | starts Xray |
 | `/opt/sbin/xray`, `/opt/sbin/xray.bak` | the Xray core and its backup |
 | `/opt/root/S24xray.backup` | a copy of the Xray startup script made by the installer |
@@ -55,6 +55,12 @@ and does not wear it out. Only what you change yourself goes to the USB drive: t
 config, the panel settings, the core during an upgrade. The exception is the
 subscription: the updated server list (a few kilobytes) is written once every few
 hours, and during failover, a new Xray config.
+
+The router may lose power at any moment, so the config, the subscription, the startup
+script and the backups are first written to a temporary file next to the old one, and
+only a finished file replaces it, as a whole. There is no such thing as a half-written
+config. If a file is damaged in some other way and Xray does not start, the
+[watchdog](manual.md#watchdog) restores the backup.
 
 ## Security
 

@@ -39,7 +39,7 @@ Paths are `/cgi-bin/api.lua/…`, responses are JSON:
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/status` | the state of Xray, Proxy0, the server, memory, the watchdog, the current operation; `lang` is the panel language |
+| GET | `/status` | the state of Xray, Proxy0, the server, memory, the Entware drive (`storage`), the watchdog, the current operation; `lang` is the panel language |
 | GET | `/logs?lines=N` | the Xray log (masked) |
 | GET | `/config` | the current `config.json` |
 | GET | `/core` | the core version, the backup, the result of the update check |
@@ -51,7 +51,7 @@ Paths are `/cgi-bin/api.lua/…`, responses are JSON:
 | POST | `/config/apply` | apply a config (a background operation with automatic rollback) |
 | POST | `/config/rollback` | restore the previous config |
 | POST | `/xray/restart` | restart Xray |
-| POST | `/tunnel-check` | check the tunnel |
+| POST | `/tunnel-check` | check the tunnel (`503`, `no_curl`: `curl` does not start) |
 | POST | `/logs/clear` | clear the Xray log |
 | POST | `/core/check`, `/core/upgrade`, `/core/rollback`, `/core/backup/delete` | the core |
 | POST | `/core/install` | install `xray-core` and/or `S24xray`, only what is missing |
@@ -104,16 +104,21 @@ What is checked:
 - Lua unit tests (`tests/lua`): JSON, link parsing, config building and checking,
   secret masking, memory profiles, the subscription (parsing, server fingerprints,
   candidate selection), the language, and more;
-- API integration tests (`tests/integration/test_api.sh`), twice: background scripts
-  under `dash` and under BusyBox (as on the router); including the watchdog,
-  the subscription, failover, the report and the language;
+- integration tests, twice: background scripts under `dash` and under BusyBox (as on
+  the router). `tests/integration/test_api.sh` covers requests, the config, the core and
+  the language; `tests/integration/test_watch.sh` covers the watchdog, the subscription,
+  failover and the report, including starting after a power outage and damaged files;
 - e2e (`tests/e2e/test_lighttpd.sh`): a real lighttpd with our config, Digest sign-in,
   security headers, installation (including `--lang en`), removal (including `--all`)
   and a clean reinstall;
 - a check with a real Xray (`tests/integration/test_real_xray.sh`): all kinds of links
   pass `xray run -test`, a running Xray is visible to the panel, config apply and
-  restore, subscription server configs and failover, the startup script from the
-  template starts Xray with memory limits.
+  restore, subscription server configs and failover, restoring a damaged config and
+  core, the startup script from the template starts Xray with memory limits.
+
+`run_all.sh` runs the long checks at the same time: each has its own sandbox. The real
+Xray runs separately from the mock suites: it works with the real `/proc` and could take
+someone else’s mock for its own process.
 
 **What mocks are.** A developer’s computer has no router, so for integration tests the
 router programs are replaced with “mocks” (`tests/mocks`): fake `xray`, `S24xray`,

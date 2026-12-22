@@ -34,7 +34,9 @@ function M.capture(argv, opts)
   local f = io.popen(cmd, "r")
   if not f then return "", false, -1 end
   local out = f:read("a") or ""
-  local ok, _, code = f:close()
+  local ok, how, code = f:close()
+  -- Завершена сигналом (например, упала): код — как у sh, 128 + номер.
+  if how == "signal" then code = 128 + (code or 0) end
   return out, ok == true, code
 end
 
@@ -129,9 +131,24 @@ function M.tail_lines(path, n, max_bytes)
   return out, size
 end
 
---- Понятное описание кода ошибки curl.
-function M.curl_error(rc)
+--- Не работает сам curl: не установлен, не запускается (126, 127) или падает
+--- (128 + сигнал; 138 — SIGBUS на MIPS). О сети такой код ничего не говорит.
+--- Как xp_curl в common.sh.
+function M.curl_broken(rc)
+  return rc == 126 or rc == 127 or rc == 132 or rc == 134 or rc == 135 or rc == 138 or rc == 139
+end
+
+--- Понятное описание кода ошибки curl. bin — путь к curl (CURL_BIN): если файл
+--- есть, а curl не запускается, дело не в установке.
+function M.curl_error(rc, bin)
   if rc == nil then return L("проверка не выполнялась", "not checked") end
+  if M.curl_broken(rc) then
+    if bin and M.exists(bin) then
+      return L("curl не запускается — скорее всего, его библиотека libcurl старее самого curl; обновите её по SSH: opkg update && opkg upgrade libcurl",
+        "curl does not start: most likely its libcurl library is older than curl itself; upgrade it over SSH: opkg update && opkg upgrade libcurl")
+    end
+    return L("curl не установлен (opkg install curl)", "curl is not installed (opkg install curl)")
+  end
   local known = ({
     [1] = L("сайт перенаправил на адрес без https", "the site redirected to an address without https"),
     [5] = L("не удалось найти прокси", "could not resolve the proxy"),
@@ -146,7 +163,6 @@ function M.curl_error(rc)
     [60] = L("сертификат сайта не прошёл проверку", "the site certificate failed verification"),
     [63] = L("ответ слишком большой", "the response is too large"),
     [97] = L("ошибка SOCKS5 — Xray не отвечает или сервер недоступен", "SOCKS5 error: Xray is not responding or the server is unreachable"),
-    [127] = L("curl не установлен (opkg install curl)", "curl is not installed (opkg install curl)"),
   })[rc]
   return known or (L("ошибка curl, код ", "curl error, code ") .. tostring(rc))
 end

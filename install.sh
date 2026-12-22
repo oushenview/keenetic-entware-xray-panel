@@ -290,6 +290,31 @@ missing_packages() {
     done
 }
 
+# Запустится ли curl при загрузке роутера: KeeneticOS запускает сервисы Entware
+# с LD_BIND_NOW=1, и curl новее своей libcurl (opkg ставит их порознь и версии
+# не сверяет) тогда не запускается, хотя по SSH работает.
+curl_starts() {
+    LD_BIND_NOW=1 "$OPT/bin/curl" --version >/dev/null 2>&1
+}
+
+# Библиотеки curl отстали от него — обновить их, и только их: сначала libcurl,
+# потом, если не помогло, libnghttp2. Сами воркеры панели LD_BIND_NOW снимают,
+# но curl могут запускать и другие сервисы. Неудача — не повод прерывать установку.
+fix_curl_libs() {
+    [ -x "$OPT/bin/curl" ] || return 0
+    curl_starts && return 0
+    if [ "$SKIP_PACKAGES" = 0 ]; then
+        say "== Библиотека libcurl не подходит к установленному curl — обновляю её" "== The libcurl library does not match the installed curl, upgrading it"
+        if [ "$OPKG_UPDATED" = 1 ] || opkg update; then
+            for _p in libcurl libnghttp2; do
+                opkg upgrade "$_p"
+                curl_starts && return 0
+            done
+        fi
+    fi
+    say "ВНИМАНИЕ: curl не запускается с установленными библиотеками. Обновите их: opkg update && opkg upgrade libcurl" "WARNING: curl does not start with the installed libraries. Upgrade them: opkg update && opkg upgrade libcurl"
+}
+
 sed_escape() {
     printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'
 }
@@ -378,6 +403,7 @@ fi
 S80_EXISTED=0
 [ -e "$S80" ] && S80_EXISTED=1
 PKGS_NEW=${PKGS_RECORDED:-}
+OPKG_UPDATED=0
 if [ "$SKIP_PACKAGES" = 0 ]; then
     # Только недостающие: opkg install для уже стоящего пакета может его
     # обновить (а пакеты обновляют по одному и осознанно), и обновлению
@@ -387,12 +413,14 @@ if [ "$SKIP_PACKAGES" = 0 ]; then
         PKGS_NEW="$PKGS_NEW $PKGS_MISSING"
         say "== Устанавливаю пакеты: $PKGS_MISSING" "== Installing packages: $PKGS_MISSING"
         opkg update || die "opkg update не удался — проверьте интернет на роутере" "opkg update failed: check the internet connection on the router"
+        OPKG_UPDATED=1
         # shellcheck disable=SC2086
         opkg install $PKGS_MISSING || die "не удалось установить пакеты" "could not install the packages"
     else
         say "== Нужные пакеты уже установлены" "== The required packages are already installed"
     fi
 fi
+fix_curl_libs
 
 [ -x "$LUA_BIN" ] || die "не найден $LUA_BIN (пакет lua5.4)" "$LUA_BIN not found (package lua5.4)"
 "$LUA_BIN" -v 2>&1 | grep -q 'Lua 5\.4' || die "$LUA_BIN — не Lua 5.4" "$LUA_BIN is not Lua 5.4"
@@ -607,6 +635,9 @@ if [ ! -f "$XRAY_BIN_C" ] || [ ! -f "$XRAY_INIT_C" ]; then
     fi
 fi
 
+# Новые файлы — сразу на накопитель: роутер могут выключить в любой момент.
+sync
+
 _user=$(head -n 1 "$HTDIGEST" | cut -d: -f1)
 [ -z "$CORE_NOTE" ] || printf '\n%s: %s\n' "$(xp_t ВНИМАНИЕ WARNING)" "$CORE_NOTE"
 if [ "$XP_LANG" = en ]; then
@@ -624,7 +655,8 @@ The panel language can be switched in the panel itself (the RU/EN button).
  memory limits (GOMEMLIMIT/GOGC), and a router with little memory
  may hang.
  Upgrade the Xray core with the button in the panel (or: opkg upgrade
- xray-core), and other packages one by one, by name.
+ xray-core), and other packages one by one, by name
+ (curl together with its library: opkg upgrade curl libcurl).
 EOF
 else
     cat <<EOF
@@ -640,7 +672,8 @@ else
  памяти (GOMEMLIMIT/GOGC) — роутеру с небольшой памятью это грозит
  зависаниями.
  Ядро Xray обновляйте кнопкой в панели (или: opkg upgrade xray-core),
- остальные пакеты — по одному, по имени.
+ остальные пакеты — по одному, по имени
+ (curl — вместе с его библиотекой: opkg upgrade curl libcurl).
 EOF
 fi
 [ -f "$ROOT/opt/root/S24xray.backup" ] && say " Копия скрипта запуска: /opt/root/S24xray.backup" " Backup of the startup script: /opt/root/S24xray.backup"

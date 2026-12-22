@@ -9,11 +9,17 @@
 # отклоняет конфиг. Файл @SB@/ctl/test_fail — run -test отклоняет любой конфиг.
 # Как настоящий Xray, файл не .json/.jsonc (например config.json.bak) не
 # принимается вовсе. Каждый файл run -test записывается в @SB@/ctl/xray-test.calls
-# вместе с правами доступа.
+# вместе с правами доступа. Файл @SB@/ctl/oom — роутеру не хватает памяти:
+# любой запуск падает, как программа на Go (код 2).
 MOCK_VERSION=26.10.29
 MOCK_BROKEN=none
 SB=@SB@
 REPO=@REPO@
+
+if [ -f "$SB/ctl/oom" ]; then
+    echo "fatal error: runtime: out of memory" >&2
+    exit 2
+fi
 
 fail_test() {
     echo "Xray $MOCK_VERSION (Xray, Penetrates Everything.)"
@@ -94,6 +100,11 @@ fi
 for f in $FILES; do
     if grep -q MOCK_CRASH "$f"; then
         echo "Failed to start: mock crash marker in $f" >&2
+        exit 23
+    fi
+    # Испорченный файл (не JSON) настоящий Xray тоже не принимает.
+    if ! lua5.4 "$REPO/tests/tools/jcheck.lua" "$f" >/dev/null 2>&1; then
+        echo "Failed to start: main: failed to load config files: [$f] > infra/conf/serial: failed to decode config" >&2
         exit 23
     fi
 done

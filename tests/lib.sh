@@ -71,6 +71,15 @@ finish() {
     [ "$T_FAIL" -eq 0 ]
 }
 
+# Секретов нет ни в журнале задач, ни в stderr CGI (в конце каждого набора).
+check_no_secrets() {
+    section "Секреты не утекают"
+    check "в журнале задач нет UUID" sh -c "! grep -q '$UUID_TEST' '$SB/tmp/xray-panel-job.log'"
+    check "в журнале задач нет ключа" sh -c "! grep -q '$PBK_TEST' '$SB/tmp/xray-panel-job.log'"
+    check "в stderr CGI нет UUID" sh -c "! grep -q '$UUID_TEST' '$SB/cgi-stderr.log' 2>/dev/null"
+    assert_eq "$(cat "$SB/cgi-stderr.log" 2>/dev/null)" "" "CGI не писал ошибок в stderr"
+}
+
 # --- Песочница ---------------------------------------------------------------
 
 install_mock() {
@@ -97,11 +106,11 @@ setup_sandbox() {
                 esac
             done
             SH_UNDER_TEST=$SB/bbin/sh
-            TEST_PATH=$SB/bbin:$PATH
+            TEST_PATH=$SB/bin:$SB/bbin:$PATH
             ;;
         dash)
             SH_UNDER_TEST=$(command -v dash)
-            TEST_PATH=$PATH
+            TEST_PATH=$SB/bin:$PATH
             ;;
         *)
             say "неизвестный вариант: $VARIANT"
@@ -111,6 +120,10 @@ setup_sandbox() {
 
     printf 'MemTotal:         124000 kB\nMemFree:           9000 kB\nMemAvailable:      36500 kB\nSwapTotal:       1048572 kB\nSwapFree:        1040000 kB\n' >"$SB/proc/meminfo"
     printf '86400.00 160000.00\n' >"$SB/proc/uptime"
+    # Накопитель с Entware: ext4 без ошибок (/sys лежит рядом с /proc).
+    mkdir -p "$SB/sys/fs/ext4/sda2"
+    echo 0 >"$SB/sys/fs/ext4/sda2/errors_count"
+    printf 'tmpfs /tmp tmpfs rw,nosuid,nodev,relatime 0 0\n/dev/sda2 %s ext4 rw,noatime,data=ordered 0 0\n' "$SB/opt" >"$SB/proc/mounts"
     printf '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n' >"$SB/proc/net/tcp"
     printf '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n' >"$SB/proc/net/udp"
 
@@ -120,6 +133,7 @@ setup_sandbox() {
     install_mock opkg "$SB/opt/bin/opkg"
     install_mock ndmc "$SB/bin/ndmc"
     install_mock curl "$SB/opt/bin/curl"
+    install_mock fsync "$SB/bin/fsync"
 
     "$LUA" "$TESTS_DIR/tools/mkconfig.lua" "$LINK_OLD" >"$SB/opt/etc/xray/config.json" || exit 1
     chmod 600 "$SB/opt/etc/xray/config.json"

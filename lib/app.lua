@@ -23,7 +23,7 @@ local L = i18n.L
 
 local M = {}
 
-M.VERSION = "1.4.0"
+M.VERSION = "1.4.1"
 
 local function busy_msg()
   return L("Сейчас выполняется другая операция. Дождитесь её завершения.", "Another operation is in progress. Wait for it to finish.")
@@ -146,9 +146,30 @@ local function h_status(ctx)
       .. L("перезапускает. Причину ищите в журнале Xray ниже; когда исправите — нажмите ", "restart it again. Look for the cause in the Xray log below; once it is fixed, press ")
       .. L("«Перезапустить Xray», и сторож снова начнёт следить.", "“Restart Xray” and the watchdog will resume."))
   end
+  local repair = xray.recent_repair(c)
+  if repair and repair.config then
+    W(L("Xray не запускался: файл config.json был испорчен — так бывает, когда пропадает питание. Сторож вернул ", "Xray did not start: config.json was damaged, as happens when the power goes out. The watchdog restored ")
+      .. L("предыдущий конфиг: проверьте, тот ли сервер сейчас работает. Испорченный файл сохранён как config.json.failed.", "the previous config: check that this is the server you want. The damaged file is kept as config.json.failed."))
+  end
+  if repair and repair.core then
+    W(L("Ядро Xray не запускалось — возможно, его обновление прервалось. Сторож вернул предыдущую версию. ", "The Xray core did not start; its upgrade may have been interrupted. The watchdog restored the previous version. ")
+      .. L("opkg может показывать новую версию как установленную, хотя работает прежняя.", "opkg may show the new version as installed, although the previous one is running."))
+  end
+  local opt = (c.OPKG_STATUS or ""):match("^(.*)/lib/opkg/status$")
+  local storage = opt and sysinfo.storage(c.PROC_DIR, opt)
+  if storage and storage.readonly then
+    W((L("Накопитель с Entware (%s) доступен только для чтения: панель не сможет сохранить конфиг и настройки. ", "The Entware drive (%s) is read-only: the panel cannot save the config and settings. ")
+      .. L("Перезагрузите роутер; если не поможет — проверьте накопитель на компьютере.", "Reboot the router; if that does not help, check the drive on a computer.")):format(opt))
+  elseif storage and (storage.errors or 0) > 0 then
+    W((L("На накопителе с Entware (%s) есть ошибки файловой системы (%d) — так бывает после отключений питания. ", "The Entware drive (%s) has file system errors (%d), as happens after power outages. ")
+      .. L("Панель пока работает, но сохраните копию config.json и проверьте накопитель на компьютере.", "The panel still works, but save a copy of config.json and check the drive on a computer.")):format(opt, storage.errors))
+  end
   if not xs.binary_exists then
     W(L("Ядро Xray не установлено (нет ", "The Xray core is not installed (") .. c.XRAY_BIN .. L("). Установите его на вкладке «Ядро» ", " is missing). Install it on the “Core” tab ")
       .. L("кнопкой «Установить ядро».", "with the “Install the core” button."))
+  elseif not xs.running and not xs.version and not busy then
+    W((L("Ядро Xray не запускается: файл %s испорчен или не подходит этому роутеру. ", "The Xray core does not start: the file %s is damaged or does not suit this router. ")
+      .. L("Переустановите его по SSH: opkg update && opkg install --force-reinstall xray-core", "Reinstall it over SSH: opkg update && opkg install --force-reinstall xray-core")):format(c.XRAY_BIN))
   end
   if not init.exists then
     W(L("Нет скрипта автозапуска Xray ", "The Xray startup script ") .. c.XRAY_INIT .. L(": без него Xray не запустится после ", " is missing: without it Xray will not start after ")
@@ -183,6 +204,7 @@ local function h_status(ctx)
     config_error = cfg_err,
     memory = memory or json.null,
     mem_profile = profile,
+    storage = storage or json.null,
     backups = { config = cfg_backup, core = core_backup },
     log = { size = util.file_size(c.XRAY_LOG) or 0, max_kb = c:num("XRAY_LOG_MAX_KB") },
     watchdog = watchdog,
@@ -253,7 +275,7 @@ end
 
 local curl_error = util.curl_error
 
-local function probe_result(kv, prefix)
+local function probe_result(kv, prefix, bin)
   local ip_rc = tonumber(kv[prefix .. "_ip_rc"])
   local url_rc = tonumber(kv[prefix .. "_url_rc"])
   local code = tonumber(kv[prefix .. "_http_code"]) or 0
@@ -268,8 +290,8 @@ local function probe_result(kv, prefix)
     time_ms = t and math.floor(t * 1000 + 0.5) or nil,
   }
   r.ok = r.ip_ok or r.url_ok
-  if not r.ip_ok then r.ip_error = (ip_rc == 0) and L("сервис вернул не IP-адрес", "the service did not return an IP address") or curl_error(ip_rc) end
-  if not r.url_ok then r.url_error = curl_error(url_rc) end
+  if not r.ip_ok then r.ip_error = (ip_rc == 0) and L("сервис вернул не IP-адрес", "the service did not return an IP address") or curl_error(ip_rc, bin) end
+  if not r.url_ok then r.url_error = curl_error(url_rc, bin) end
   return r
 end
 
@@ -284,8 +306,12 @@ local function h_tunnel_check(ctx)
     local k, v = line:match("^([%w_]+)=(.*)$")
     if k then kv[k] = v end
   end
-  local iface = probe_result(kv, "iface")
-  local socks = probe_result(kv, "socks")
+  local rc = tonumber(kv.socks_url_rc)
+  if util.curl_broken(rc) then
+    fail(503, "no_curl", L("Проверить туннель не получилось: ", "Could not check the tunnel: ") .. curl_error(rc, c.CURL_BIN))
+  end
+  local iface = probe_result(kv, "iface", c.CURL_BIN)
+  local socks = probe_result(kv, "socks", c.CURL_BIN)
   local xs = xray.status(c)
   local verdict, message
   if iface.ok and socks.ok then

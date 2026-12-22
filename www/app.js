@@ -402,7 +402,11 @@
     return [L('Лимит памяти', 'Memory limit'), text];
   }
 
-  const WD_REASONS = { dead: L('процесс завершился', 'the process exited'), port: L('не слушал порт', 'did not listen on the port') };
+  const WD_REASONS = {
+    dead: L('процесс завершился', 'the process exited'),
+    port: L('не слушал порт', 'did not listen on the port'),
+    boot: L('не запустился при включении роутера', 'did not start when the router booted'),
+  };
 
   function watchdogRow(w) {
     if (!w) return null;
@@ -943,6 +947,7 @@
     ok: L('сервер отвечает', 'the server responds'),
     suspect: L('сервер не ответил на проверку — перепроверяю', 'the server did not answer the check, rechecking'),
     offline: L('у роутера нет интернета — серверы не переключаются', 'the router has no internet, servers are not switched'),
+    nocurl: L('не запускается curl — проверить серверы нельзя', 'curl does not start, servers cannot be checked'),
     switching: L('ищет работающий сервер…', 'looking for a working server…'),
     gave_up: L('перестало переключать: за час уже было 3 переключения', 'stopped switching: there were already 3 switches within an hour'),
     busy: L('ждёт окончания операции панели', 'waiting for a panel operation to finish'),
@@ -1048,7 +1053,7 @@
     } else {
       let st = FO_STATES[fo.state] || L('ждёт первой проверки', 'waiting for the first check');
       if (fo.state === 'ok' && fo.checked) st += L(` (проверено ${fmtTime(fo.checked)})`, ` (checked ${fmtTime(fo.checked)})`);
-      const cls = fo.state === 'ok' ? 'ok' : (['gave_up', 'offline', 'na'].includes(fo.state) ? 'warn-text' : null);
+      const cls = fo.state === 'ok' ? 'ok' : (['gave_up', 'offline', 'nocurl', 'na'].includes(fo.state) ? 'warn-text' : null);
       rows.push([L('Сейчас', 'Now'), st, cls]);
     }
     if (fo.last_switch) rows.push([L('Переключение', 'Last switch'), L(`${fmtTime(fo.last_switch)}; за час — ${fo.switches_hour || 0}`, `${fmtTime(fo.last_switch)}; within an hour: ${fo.switches_hour || 0}`)]);

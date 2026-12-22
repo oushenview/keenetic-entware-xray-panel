@@ -31,6 +31,25 @@ function M.memory(proc_dir)
   }
 end
 
+--- Состояние накопителя, подключённого в mountpoint (/opt): файловая система,
+--- «только чтение» и число ошибок ext4, которые записало ядро. Отключения
+--- питания могут повредить файловую систему, а другого признака этого нет.
+--- /sys лежит рядом с /proc.
+function M.storage(proc_dir, mountpoint)
+  local dev, fs, opts
+  for line in (util.read_file(proc_dir .. "/mounts", 65536) or ""):gmatch("[^\n]+") do
+    local d, m, f, o = line:match("^(%S+) (%S+) (%S+) (%S+)")
+    if m == mountpoint then dev, fs, opts = d, f, o end
+  end
+  if not dev then return nil end
+  local res = { fs = fs, readonly = ("," .. opts .. ","):find(",ro,", 1, true) ~= nil }
+  local part = dev:match("^/dev/([%w_-]+)$")
+  if part and fs:match("^ext%d$") then
+    res.errors = tonumber((util.read_file(proc_dir .. "/../sys/fs/ext4/" .. part .. "/errors_count", 32) or ""):match("%d+"))
+  end
+  return res
+end
+
 --- Лимиты памяти Go для Xray по объёму памяти роутера (MemTotal, КБ) —
 --- так же, как xp_mem_profile в bin/common.sh. MemTotal меньше номинала:
 --- у роутера на 128 МБ — около 120 МБ.

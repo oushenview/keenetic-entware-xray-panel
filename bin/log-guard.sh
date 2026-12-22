@@ -15,6 +15,14 @@
 # ядра), сторож Xray не трогает. Состояние — в /tmp/xray-panel-watchdog.state,
 # события — в /tmp/xray-panel-watchdog.log (оперативная память).
 #
+# Xray не запустился при включении роутера (отключение питания могло испортить
+# файл): S24xray тогда сам убирает PID-файл, и это похоже на команду stop.
+# Поэтому, если роутер включён недавно, а Xray с тех пор не работал ни разу,
+# сторож его запускает, и задача watchdog при необходимости возвращает ядро
+# или config.json из резервной копии. Так же PID-файл пропадает после неудачного
+# перезапуска самим сторожем — о нём задача оставляет отметку
+# /tmp/xray-panel-watchdog.failed, и сторож пробует снова (в пределах 3 раз в час).
+#
 # Подписка (если подключена, см. lib/sub.lua). Автообновление: когда
 # подходит срок (интервал задаёт провайдер), сторож запускает задачу
 # job.sh sub-update. Автопереключение (FAILOVER_INTERVAL > 0): раз в
@@ -24,7 +32,9 @@
 # списка). Не больше 3 переключений за час. Если переключать всё равно нельзя
 # (текущий сервер не из подписки, конфиг с ручными правками, других серверов
 # для автовыбора нет), туннель не проверяется вовсе — это пересчитывается,
-# только когда меняются конфиг или файлы подписки. Состояние — в
+# только когда меняются конфиг или файлы подписки. Нет интернета у самого
+# роутера или не запускается curl — серверы не переключаются: событие об этом
+# пишется один раз и ещё одно — когда всё наладилось. Состояние — в
 # /tmp/xray-panel-failover.state, события — в журнале сторожа.
 #
 # Проверка — раз в меньший из интервалов LOG_GUARD_INTERVAL, WATCHDOG_INTERVAL
@@ -50,6 +60,9 @@ xp_init
 # Сколько перезапусков за час, и сколько неудачных проверок подряд до перезапуска.
 WD_MAX_RESTARTS=3
 WD_FAILS_NEEDED=2
+# Сколько секунд после включения роутера неработающий Xray без PID-файла —
+# это неудачный автозапуск, а не команда stop.
+WD_BOOT_WINDOW=900
 # То же для переключения серверов подписки.
 FO_MAX_SWITCHES=3
 FO_FAILS_NEEDED=2
@@ -91,6 +104,8 @@ lg_interval() {
 # --- Сторож Xray ------------------------------------------------------------
 
 wd_load() {
+    WD_STATE=""
+    WD_SEEN=0
     WD_FAILS=0
     WD_RESTARTS=""
     WD_GAVE_UP=0
@@ -99,20 +114,32 @@ wd_load() {
     [ -r "$WATCHDOG_STATE" ] || return 0
     while IFS='=' read -r _k _v; do
         case $_k in
+            state) case $_v in *[!a-z_]*) ;; *) WD_STATE=$_v ;; esac ;;
+            seen) [ "$_v" = 1 ] && WD_SEEN=1 ;;
             fails) case $_v in '' | *[!0-9]*) ;; *) WD_FAILS=$_v ;; esac ;;
             restarts) WD_RESTARTS=$(printf '%s' "$_v" | tr -cd '0-9 ') ;;
             gave_up) [ "$_v" = 1 ] && WD_GAVE_UP=1 ;;
             last_restart) case $_v in '' | *[!0-9]*) ;; *) WD_LAST_RESTART=$_v ;; esac ;;
-            last_reason) case $_v in dead | port) WD_LAST_REASON=$_v ;; esac ;;
+            last_reason) case $_v in dead | port | boot) WD_LAST_REASON=$_v ;; esac ;;
         esac
     done <"$WATCHDOG_STATE"
 }
 
 wd_save() {
+    WD_STATE=$1
     _ws_tmp=$WATCHDOG_STATE.tmp.$$
-    printf 'state=%s\nchecked=%s\nfails=%s\nrestarts=%s\ngave_up=%s\nlast_restart=%s\nlast_reason=%s\n' \
-        "$1" "$(xp_now)" "$WD_FAILS" "$WD_RESTARTS" "$WD_GAVE_UP" "$WD_LAST_RESTART" "$WD_LAST_REASON" \
+    printf 'state=%s\nchecked=%s\nfails=%s\nrestarts=%s\ngave_up=%s\nlast_restart=%s\nlast_reason=%s\nseen=%s\n' \
+        "$1" "$(xp_now)" "$WD_FAILS" "$WD_RESTARTS" "$WD_GAVE_UP" "$WD_LAST_RESTART" "$WD_LAST_REASON" "$WD_SEEN" \
         >"$_ws_tmp" && mv -f "$_ws_tmp" "$WATCHDOG_STATE"
+}
+
+# Автозапуск Xray не удался: роутер включён недавно, скрипт запуска исполняемый
+# (автозапуск не отключали), а Xray с тех пор не работал ни разу. Состояние
+# сторожа лежит в /tmp, поэтому после перезагрузки WD_SEEN снова 0.
+wd_boot_failed() {
+    [ "$WD_SEEN" = 0 ] && [ -x "$XRAY_INIT" ] || return 1
+    _wb_up=$(xp_uptime)
+    [ "$_wb_up" -gt 0 ] && [ "$_wb_up" -lt "$WD_BOOT_WINDOW" ]
 }
 
 # Оставить в WD_RESTARTS перезапуски за последний час; их число — в WD_RECENT.
@@ -144,7 +171,11 @@ wd_check() {
         wd_save idle
         return 0
     fi
+    xp_tr "перезапускаю Xray" "restarting Xray"
+    _wc_do=$XP_T
     if xp_xray_pid >/dev/null; then
+        WD_SEEN=1
+        [ ! -f "$WATCHDOG_FAILED" ] || rm -f "$WATCHDOG_FAILED"
         if xp_listening; then
             [ "$WD_GAVE_UP" = 1 ] && xp_guard_event "Xray снова работает — сторож продолжает следить" \
                 "Xray is working again, the watchdog keeps watching"
@@ -161,6 +192,19 @@ wd_check() {
         _wc_reason=dead
         xp_tr "процесс Xray завершился" "the Xray process has exited"
         _wc_why=$XP_T
+    elif [ -f "$WATCHDOG_FAILED" ]; then
+        # Прошлый запуск от сторожа не удался: stop никто не давал.
+        _wc_reason=${WD_LAST_REASON:-dead}
+        xp_tr "Xray не запустился и после перезапуска" "Xray did not start even after a restart"
+        _wc_why=$XP_T
+        xp_tr "пробую ещё раз" "trying again"
+        _wc_do=$XP_T
+    elif wd_boot_failed; then
+        _wc_reason=boot
+        xp_tr "Xray не запустился при включении роутера" "Xray did not start when the router booted"
+        _wc_why=$XP_T
+        xp_tr "запускаю его" "starting it"
+        _wc_do=$XP_T
     else
         # Остановлен командой stop (она удаляет PID-файл) или не запускался.
         WD_FAILS=0
@@ -189,12 +233,14 @@ wd_check() {
         WD_LAST_RESTART=$_wc_now
         WD_LAST_REASON=$_wc_reason
         WD_FAILS=0
-        xp_guard_event "$_wc_why — перезапускаю Xray" "$_wc_why, restarting Xray"
+        xp_guard_event "$_wc_why — $_wc_do" "$_wc_why, $_wc_do"
         wd_save restarted
     else
-        xp_guard_event "$_wc_why, но сейчас идёт другая операция — повторю при следующей проверке" \
-            "$_wc_why, but another operation is in progress; will retry at the next check"
-        wd_save busy
+        # Один раз: иначе, пока задача не запускается, строка добавлялась бы каждую минуту.
+        [ "$WD_STATE" = blocked ] ||
+            xp_guard_event "$_wc_why, но сейчас идёт другая операция — повторю при следующей проверке" \
+                "$_wc_why, but another operation is in progress; will retry at the next check"
+        wd_save blocked
     fi
 }
 
@@ -237,6 +283,8 @@ fo_load() {
     FO_LAST_SWITCH=0
     FO_SIG=""
     FO_READY=0
+    FO_PROBLEM=""
+    FO_PROBLEM_UP=0
     [ -r "$FAILOVER_STATE" ] || return 0
     while IFS='=' read -r _k _v; do
         case $_k in
@@ -248,6 +296,8 @@ fo_load() {
             last_switch) case $_v in '' | *[!0-9]*) ;; *) FO_LAST_SWITCH=$_v ;; esac ;;
             sig) case $_v in *[!0-9a-f]*) ;; *) FO_SIG=$_v ;; esac ;;
             ready) [ "$_v" = 1 ] && FO_READY=1 ;;
+            problem) case $_v in offline | nocurl) FO_PROBLEM=$_v ;; esac ;;
+            problem_up) case $_v in '' | *[!0-9]*) ;; *) FO_PROBLEM_UP=$_v ;; esac ;;
         esac
     done <"$FAILOVER_STATE"
 }
@@ -255,9 +305,9 @@ fo_load() {
 fo_save() {
     FO_STATE=$1
     _fs_tmp=$FAILOVER_STATE.tmp.$$
-    printf 'state=%s\nchecked=%s\nfails=%s\nswitches=%s\ngave_up=%s\nlast_switch=%s\nsig=%s\nready=%s\n' \
+    printf 'state=%s\nchecked=%s\nfails=%s\nswitches=%s\ngave_up=%s\nlast_switch=%s\nsig=%s\nready=%s\nproblem=%s\nproblem_up=%s\n' \
         "$1" "$FO_CHECKED" "$FO_FAILS" "$FO_SWITCHES" "$FO_GAVE_UP" "$FO_LAST_SWITCH" "$FO_SIG" "$FO_READY" \
-        >"$_fs_tmp" && mv -f "$_fs_tmp" "$FAILOVER_STATE"
+        "$FO_PROBLEM" "$FO_PROBLEM_UP" >"$_fs_tmp" && mv -f "$_fs_tmp" "$FAILOVER_STATE"
 }
 
 # Может ли автопереключение что-то сделать: текущий сервер из подписки, есть
@@ -278,10 +328,40 @@ fo_ready() {
     [ "$FO_READY" = 1 ]
 }
 
-# Событие — только при смене состояния (иначе журнал заполнился бы повторами):
-# fo_event_once СОСТОЯНИЕ "по-русски" "in English".
-fo_event_once() {
-    [ "$FO_STATE" = "$1" ] || xp_guard_event "автопереключение: $2" "failover: ${3:-$2}"
+# Серверы ни при чём, проверить их нельзя: offline — нет интернета у самого
+# роутера, nocurl — не работает curl. Событие — одно на всё время проблемы:
+# сравнивать с прошлым состоянием нельзя, между проверками оно меняется
+# (suspect, busy…), и журнал заполнялся бы повторами.
+# fo_problem offline|nocurl "по-русски" "in English"
+fo_problem() {
+    FO_FAILS=0
+    if [ "$FO_PROBLEM" != "$1" ]; then
+        FO_PROBLEM=$1
+        FO_PROBLEM_UP=$(xp_uptime)
+        xp_guard_event "автопереключение: $2" "failover: $3"
+    fi
+    fo_save "$1"
+}
+
+fo_problem_nocurl() {
+    fo_problem nocurl "не запускается curl — проверять серверы нечем, серверы не переключаю. Проверьте по SSH: $CURL_BIN --version" \
+        "curl does not start, so servers cannot be checked and are not switched. Check over SSH: $CURL_BIN --version"
+}
+
+# Проблема прошла. Сколько она длилась — по времени работы роутера, а не по часам.
+fo_problem_over() {
+    [ -n "$FO_PROBLEM" ] || return 0
+    xp_span $(($(xp_uptime) - FO_PROBLEM_UP))
+    _fp_span=$XP_T
+    if [ "$FO_PROBLEM" = offline ]; then
+        xp_guard_event "автопереключение: интернет у роутера снова есть (не было около $_fp_span) — проверки продолжаются" \
+            "failover: the router has internet again (it was down for about $_fp_span), checks continue"
+    else
+        xp_guard_event "автопереключение: curl снова работает — проверки продолжаются" \
+            "failover: curl works again, checks continue"
+    fi
+    FO_PROBLEM=""
+    FO_PROBLEM_UP=0
 }
 
 # Переключения за последний час — в FO_RECENT.
@@ -306,8 +386,10 @@ fo_check() {
         [ "$FO_STATE" = off ] || fo_save off
         return 0
     fi
-    # После неудачной проверки следующая — на ближайшем круге.
-    if [ "${2:-0}" = 0 ] && [ "$FO_FAILS" = 0 ] && [ $((_fo_now - FO_CHECKED)) -lt "$(fo_interval)" ]; then
+    # После неудачной проверки следующая — на ближайшем круге. Прошлая проверка
+    # «в будущем» — часы перевели назад: ждать этого времени нельзя.
+    _fo_age=$((_fo_now - FO_CHECKED))
+    if [ "${2:-0}" = 0 ] && [ "$FO_FAILS" = 0 ] && [ "$_fo_age" -ge 0 ] && [ "$_fo_age" -lt "$(fo_interval)" ]; then
         return 0
     fi
     fo_recent "$_fo_now"
@@ -329,24 +411,44 @@ fo_check() {
         return 0
     fi
     FO_CHECKED=$_fo_now
-    if xp_probe_socks; then
-        [ "$FO_GAVE_UP" = 1 ] && xp_guard_event "автопереключение: туннель снова работает — проверки продолжаются" \
-            "failover: the tunnel works again, checks continue"
-        FO_FAILS=0
-        FO_GAVE_UP=0
-        fo_save ok
-        return 0
-    fi
+    xp_probe_socks
+    case $? in
+        0)
+            fo_problem_over
+            [ "$FO_GAVE_UP" = 1 ] && xp_guard_event "автопереключение: туннель снова работает — проверки продолжаются" \
+                "failover: the tunnel works again, checks continue"
+            FO_FAILS=0
+            FO_GAVE_UP=0
+            fo_save ok
+            return 0
+            ;;
+        2)
+            fo_problem_nocurl
+            return 0
+            ;;
+    esac
     FO_FAILS=$((FO_FAILS + 1))
-    if [ "$FO_FAILS" -lt "$FO_FAILS_NEEDED" ]; then
+    # Интернета не было и в прошлый раз — сразу узнать, вернулся ли он.
+    if [ "$FO_FAILS" -lt "$FO_FAILS_NEEDED" ] && [ "$FO_PROBLEM" != offline ]; then
         fo_save suspect
         return 0
     fi
-    if ! xp_probe_direct; then
-        fo_event_once offline "сайты не открываются и напрямую — у роутера нет интернета, серверы не переключаю" \
-            "sites do not open directly either: the router has no internet, servers are not switched"
-        FO_FAILS=0
-        fo_save offline
+    xp_probe_direct
+    case $? in
+        0) fo_problem_over ;;
+        2)
+            fo_problem_nocurl
+            return 0
+            ;;
+        *)
+            fo_problem offline "сайты не открываются и напрямую — у роутера нет интернета, серверы не переключаю" \
+                "sites do not open directly either: the router has no internet, servers are not switched"
+            return 0
+            ;;
+    esac
+    # Интернет только что вернулся: дать туннелю подняться и проверить ещё раз.
+    if [ "$FO_FAILS" -lt "$FO_FAILS_NEEDED" ]; then
+        fo_save suspect
         return 0
     fi
     if [ "$FO_GAVE_UP" = 1 ]; then

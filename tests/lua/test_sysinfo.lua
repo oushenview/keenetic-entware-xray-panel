@@ -110,4 +110,23 @@ T.test("нет xray", function()
   T.eq(sysinfo.memory(d), nil)
 end)
 
+T.test("storage: накопитель с Entware — ошибки ext4 и «только чтение»", function()
+  local d = T.tmpdir()
+  local proc = d .. "/proc"
+  T.write(proc .. "/mounts", "/dev/root / squashfs ro,relatime 0 0\n"
+    .. "/dev/sda2 /tmp/mnt/f750df38 ext4 rw,noatime,data=ordered 0 0\n"
+    .. "/dev/sda2 /opt ext4 rw,noatime,data=ordered 0 0\n")
+  T.write(d .. "/sys/fs/ext4/sda2/errors_count", "0\n")
+  T.eq(sysinfo.storage(proc, "/opt"), { fs = "ext4", readonly = false, errors = 0 })
+  T.write(d .. "/sys/fs/ext4/sda2/errors_count", "12\n")
+  T.eq(sysinfo.storage(proc, "/opt").errors, 12)
+  T.write(proc .. "/mounts", "/dev/sda2 /opt ext4 ro,noatime 0 0\n")
+  T.eq(sysinfo.storage(proc, "/opt").readonly, true)
+  -- Внутренняя память роутера: не ext4, числа ошибок нет.
+  T.write(proc .. "/mounts", "ubi0:opt /opt ubifs rw,relatime 0 0\n")
+  T.eq(sysinfo.storage(proc, "/opt"), { fs = "ubifs", readonly = false })
+  T.eq(sysinfo.storage(proc, "/other"), nil)
+  T.eq(sysinfo.storage(d .. "/none", "/opt"), nil)
+end)
+
 T.done()
