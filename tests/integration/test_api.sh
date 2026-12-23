@@ -394,7 +394,17 @@ expect_json data.verdict server "оба пути не работают — се�
 xray_stop
 cgi POST /tunnel-check '{}'
 expect_json data.verdict xray_down "Xray остановлен"
+echo 60 >"$SB/ctl/curl_iface_rc"
+echo 60 >"$SB/ctl/curl_socks_rc"
+cgi POST /tunnel-check '{}'
+expect_json data.verdict ok "сертификат не прошёл проверку — туннель всё равно работает"
+assert_contains "$(jget data.message)" "дата и время" "подсказка о часах роутера"
 rm -f "$SB/ctl/curl_iface_rc" "$SB/ctl/curl_socks_rc"
+server_address "$SB/opt/etc/xray/config.json" >"$SB/ctl/stall_hosts"
+cgi POST /tunnel-check '{}'
+expect_json data.verdict stall "короткие ответы проходят, а данные — нет"
+assert_contains "$(jget data.message)" "Выберите другой сервер" "что делать"
+rm -f "$SB/ctl/stall_hosts"
 cgi GET /status
 expect_json data.xray.running false "статус: Xray остановлен"
 xray_start

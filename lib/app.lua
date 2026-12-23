@@ -17,6 +17,7 @@ local ndm = require("ndm")
 local jobs = require("jobs")
 local redact = require("redact")
 local report = require("report")
+local servers = require("servers")
 local sub = require("sub")
 local update = require("update")
 local i18n = require("i18n")
@@ -24,7 +25,7 @@ local L = i18n.L
 
 local M = {}
 
-M.VERSION = "1.5.0"
+M.VERSION = "1.6.0"
 
 local function busy_msg()
   return L("Сейчас выполняется другая операция. Дождитесь её завершения.", "Another operation is in progress. Wait for it to finish.")
@@ -297,7 +298,10 @@ local function probe_result(kv, prefix, bin)
     http_code = code,
     time_ms = t and math.floor(t * 1000 + 0.5) or nil,
   }
-  r.ok = r.ip_ok or r.url_ok
+  -- 60 — сайт ответил, но его сертификат не прошёл проверку: так бывает, когда после
+  -- отключения питания роутер ещё не сверил дату. Сам туннель при этом работает.
+  r.cert = ip_rc == 60 or url_rc == 60
+  r.ok = r.ip_ok or r.url_ok or r.cert
   if not r.ip_ok then r.ip_error = (ip_rc == 0) and L("сервис вернул не IP-адрес", "the service did not return an IP address") or curl_error(ip_rc, bin) end
   if not r.url_ok then r.url_error = curl_error(url_rc, bin) end
   return r
@@ -322,9 +326,16 @@ local function h_tunnel_check(ctx)
   local socks = probe_result(kv, "socks", c.CURL_BIN)
   local xs = xray.status(c)
   local verdict, message
-  if iface.ok and socks.ok then
+  if iface.ok and socks.ok and kv.data_rc == "1" then
+    verdict = "stall"
+    message = L("Туннель отвечает, но данные через сервер не проходят: соединение замирает после первых килобайт. ", "The tunnel responds, but data does not get through the server: the connection stalls after the first kilobytes. ")
+      .. L("Выберите другой сервер.", "Choose another server.")
+  elseif iface.ok and socks.ok then
     verdict = "ok"
     message = L("Туннель работает", "The tunnel works") .. (iface.ip and (L(": внешний IP ", ": external IP ") .. iface.ip) or "")
+    if iface.cert or socks.cert then
+      message = message .. L(". Но сертификаты сайтов не проходят проверку — посмотрите, верны ли на роутере дата и время.", ". But site certificates fail verification: check that the date and time on the router are correct.")
+    end
   elseif not xs.running then
     verdict = "xray_down"
     message = L("Xray не запущен — перезапустите его или проверьте журнал.", "Xray is not running: restart it or check the log.")
@@ -511,7 +522,7 @@ local function h_packages_upgrade(ctx)
 end
 
 ---------------------------------------------------------------------------
--- Подписка (lib/sub.lua)
+-- Подписка и список серверов (lib/sub.lua, lib/servers.lua)
 ---------------------------------------------------------------------------
 
 local function h_sub(ctx)
@@ -544,15 +555,22 @@ local function h_sub_delete(ctx)
   return start_job(ctx.conf, "sub-delete")
 end
 
---- Переключиться на сервер подписки: тот же путь, что применение по ссылке
---- (задача apply с проверкой и автооткатом). Фрагментация — как сейчас.
-local function h_sub_apply(ctx)
-  local c = ctx.conf
-  local d = need_sub(c)
+--- Сервер списка (своего или из подписки) по ключу из запроса.
+local function need_server(ctx)
+  local d, err = sub.load_list(ctx.conf)
+  if not d then fail(409, "no_servers", err or L("В списке нет серверов", "There are no servers in the list")) end
   local key = ctx.body.key
   if not sub.valid_key(key) then fail(400, "bad_key", L("Не выбран сервер", "No server selected")) end
   local server = sub.find(d, key)
-  if not server then fail(404, "no_server", L("Этого сервера в подписке уже нет — обновите страницу", "This server is no longer in the subscription: reload the page")) end
+  if not server then fail(404, "no_server", L("Этого сервера в списке уже нет — обновите страницу", "This server is no longer in the list: reload the page")) end
+  return server
+end
+
+--- Переключиться на сервер из списка: тот же путь, что применение по ссылке
+--- (задача apply с проверкой и автооткатом). Фрагментация — см. sub.finalmask_for.
+local function h_sub_apply(ctx)
+  local c = ctx.conf
+  local server = need_server(ctx)
   local fragment = ctx.body.fragment
   if fragment ~= nil and type(fragment) ~= "boolean" then
     fail(400, "bad_fragment", L("Поле fragment должно быть true или false", "The fragment field must be true or false"))
@@ -566,29 +584,77 @@ local function h_sub_apply(ctx)
   return 200, data
 end
 
-local function h_sub_prefs(ctx)
-  local c, b = ctx.conf, ctx.body
-  local p = sub.load_prefs(c)
-  for _, k in ipairs({ "auto_update", "auto_switch" }) do
+--- Поля запроса, которые могут быть только true или false (или их нет).
+local function take_flags(b, names)
+  local t = {}
+  for _, k in ipairs(names) do
     if b[k] ~= nil then
       if type(b[k]) ~= "boolean" then fail(400, "bad_prefs", L("Поле ", "Field ") .. k .. L(" должно быть true или false", " must be true or false")) end
-      p[k] = b[k]
+      t[k] = b[k]
     end
   end
-  if b.exclude ~= nil then
-    if not json.is_array(b.exclude) and not (json.is_object(b.exclude) and next(b.exclude) == nil) then
-      fail(400, "bad_prefs", L("Список исключённых серверов передан в неверном формате", "The list of excluded servers has an invalid format"))
-    end
-    local ex = {}
-    for _, k in ipairs(b.exclude) do
-      if not sub.valid_key(k) then fail(400, "bad_prefs", L("Неверный ключ сервера в списке исключённых", "Invalid server key in the list of excluded servers")) end
-      ex[k] = true
-    end
-    p.exclude = ex
-  end
+  return t
+end
+
+local function save_prefs(c, p)
   local ok, err = sub.save_prefs(c, p)
-  if not ok then fail(500, "prefs", L("Не удалось сохранить настройки подписки: ", "Could not save the subscription settings: ") .. tostring(err)) end
-  return 200, { prefs = { auto_update = p.auto_update, auto_switch = p.auto_switch } }
+  if not ok then fail(500, "prefs", L("Не удалось сохранить настройки списка серверов: ", "Could not save the server list settings: ") .. tostring(err)) end
+end
+
+local function h_sub_prefs(ctx)
+  local flags = take_flags(ctx.body, { "auto_update", "auto_switch", "only_star" })
+  local p = sub.load_prefs(ctx.conf)
+  for k, v in pairs(flags) do p[k] = v end
+  save_prefs(ctx.conf, p)
+  return 200, { prefs = sub.prefs_view(p) }
+end
+
+--- Отметки одного сервера: star — в избранном, auto — участвует в автопереключении.
+local function h_sub_server(ctx)
+  local flags = take_flags(ctx.body, { "star", "auto" })
+  local key = need_server(ctx).key
+  local p = sub.load_prefs(ctx.conf)
+  if flags.star ~= nil then p.star[key] = flags.star or nil end
+  if flags.auto ~= nil then p.exclude[key] = (not flags.auto) or nil end
+  save_prefs(ctx.conf, p)
+  return 200, { key = key, star = p.star[key] == true, excluded = p.exclude[key] == true }
+end
+
+--- Добавить свои серверы: links — ссылки vless://, по одной в строке.
+local function h_servers_add(ctx)
+  local c = ctx.conf
+  local r, err = servers.own_add(c, ctx.body.links, sub.clean_text)
+  if not r then fail(400, "bad_links", err) end
+  if #r.added == 0 and r.known == 0 then
+    fail(400, "bad_links", L("Не удалось разобрать ни одной ссылки", "None of the links could be parsed"), r.invalid)
+  end
+  -- Сервер, который уже работает, теперь есть в списке — «Статус» покажет его название.
+  sub.remember_active(c, (sub.load_list(c)))
+  return 200, r
+end
+
+local function h_servers_delete(ctx)
+  local c, key = ctx.conf, ctx.body.key
+  if not servers.is_own(key) or not sub.valid_key(key) then fail(400, "bad_key", L("Не выбран сервер", "No server selected")) end
+  local name, err = servers.own_remove(c, key)
+  if not name then
+    if err then fail(500, "servers", L("Не удалось сохранить серверы: ", "Could not save the servers: ") .. tostring(err)) end
+    fail(404, "no_server", L("Этого сервера в списке уже нет — обновите страницу", "This server is no longer in the list: reload the page"))
+  end
+  local p = sub.load_prefs(c)
+  if p.star[key] or p.exclude[key] then
+    p.star[key], p.exclude[key] = nil, nil
+    save_prefs(c, p)
+  end
+  return 200, { name = name }
+end
+
+--- Найти рабочий сервер сейчас, не дожидаясь сторожа (то же, что автопереключение).
+local function h_sub_search(ctx)
+  local c = ctx.conf
+  local pool, why = sub.failover_pool(c, (sub.load_list(c)), (read_current_config(c)))
+  if not pool then fail(409, "no_failover", L("Искать нельзя: ", "Cannot search: ") .. why) end
+  return start_job(c, "failover")
 end
 
 ---------------------------------------------------------------------------
@@ -640,6 +706,10 @@ M.routes = {
     ["/sub/delete"] = h_sub_delete,
     ["/sub/apply"] = h_sub_apply,
     ["/sub/prefs"] = h_sub_prefs,
+    ["/sub/server"] = h_sub_server,
+    ["/sub/search"] = h_sub_search,
+    ["/servers/add"] = h_servers_add,
+    ["/servers/delete"] = h_servers_delete,
     ["/lang"] = h_lang,
   },
 }

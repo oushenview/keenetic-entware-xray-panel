@@ -96,19 +96,19 @@
   <section id="tab-servers" class="tab" role="tabpanel" aria-labelledby="tabbtn-servers" hidden>
     <div id="sub-alerts" class="stack"></div>
 
-    <article id="sub-add" class="card" hidden>
-      <h2 id="sub-add-title" data-en="Provider subscription">Подписка провайдера</h2>
-      <p id="sub-add-hint" class="hint" data-en="Paste the subscription link from the account page or the bot of your VPN provider (it starts with https). The panel will download the server list, keep it up to date and, if a server stops responding, switch to a working one.">Вставьте ссылку на подписку из личного кабинета или бота вашего VPN-провайдера (она начинается с https). Панель скачает список серверов, будет сама обновлять его и, если сервер перестанет отвечать, переключится на работающий.</p>
-      <label class="sr-only" for="sub-url" data-en="Subscription link">Ссылка на подписку</label>
-      <input id="sub-url" type="url" inputmode="url" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Ссылка на подписку" data-en-placeholder="Subscription link">
-      <div class="actions">
-        <button type="button" id="btn-sub-set" class="btn primary" data-busy-lock data-en="Connect">Подключить</button>
-        <button type="button" id="btn-sub-cancel" class="btn" hidden data-en="Cancel">Отмена</button>
-      </div>
-    </article>
+    <div class="grid">
+      <article id="sub-add" class="card" hidden>
+        <h2 id="sub-add-title" data-en="Provider subscription">Подписка провайдера</h2>
+        <p id="sub-add-hint" class="hint" data-en="Paste the subscription link from the account page or the bot of your VPN provider (it starts with https). The panel will download the server list, keep it up to date and, if a server stops responding, switch to a working one.">Вставьте ссылку на подписку из личного кабинета или бота вашего VPN-провайдера (она начинается с https). Панель скачает список серверов, будет сама обновлять его и, если сервер перестанет отвечать, переключится на работающий.</p>
+        <label class="sr-only" for="sub-url" data-en="Subscription link">Ссылка на подписку</label>
+        <input id="sub-url" type="url" inputmode="url" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Ссылка на подписку" data-en-placeholder="Subscription link">
+        <div class="actions">
+          <button type="button" id="btn-sub-set" class="btn primary" data-busy-lock data-en="Connect">Подключить</button>
+          <button type="button" id="btn-sub-cancel" class="btn" hidden data-en="Cancel">Отмена</button>
+        </div>
+      </article>
 
-    <div id="sub-main" class="grid" hidden>
-      <article class="card">
+      <article id="sub-card" class="card" hidden>
         <h2><span data-en="Subscription">Подписка</span> <span id="sub-badge" class="badge"></span></h2>
         <dl id="sub-kv" class="kv"></dl>
         <div id="sub-usage" class="stack result"></div>
@@ -121,13 +121,17 @@
         </div>
       </article>
 
-      <article class="card">
+      <article id="auto-card" class="card" hidden>
         <h2 data-en="Automatically">Автоматически</h2>
         <div class="stack">
-          <label class="check"><input type="checkbox" id="sub-auto-update"> <span id="sub-auto-update-text" data-en="Update the server list">Обновлять список серверов</span></label>
+          <label id="sub-auto-update-row" class="check"><input type="checkbox" id="sub-auto-update"> <span id="sub-auto-update-text" data-en="Update the server list">Обновлять список серверов</span></label>
           <label class="check"><input type="checkbox" id="sub-auto-switch"> <span data-en="Switch to a working server if the current one stops responding">Переключаться на работающий сервер, если текущий перестал отвечать</span></label>
+          <label class="check"><input type="checkbox" id="sub-only-star"> <span data-en="Choose only from favorites (★)">Выбирать только из избранных (★)</span></label>
         </div>
         <dl id="fo-kv" class="kv"></dl>
+        <div class="actions">
+          <button type="button" id="btn-fo-search" class="btn" data-busy-lock data-en="Find a working server">Найти рабочий сервер</button>
+        </div>
         <p id="fo-hint" class="hint"></p>
         <ul id="fo-events" class="events"></ul>
       </article>
@@ -136,7 +140,25 @@
         <h2><span data-en="Servers">Серверы</span> <span id="sub-count" class="badge"></span></h2>
         <div id="sub-note" class="stack"></div>
         <div id="sub-check" class="result" hidden></div>
+        <details id="own-box" class="own-box">
+          <summary data-en="Add your own servers by `vless://…` links">Добавить свои серверы по ссылкам <code>vless://…</code></summary>
+          <p class="hint" data-en="Servers added here are kept apart from the subscription: updating it does not touch them. If the current server stops responding, the panel chooses from them too, so they are handy as a reserve.">Серверы, добавленные здесь, хранятся отдельно от подписки: её обновление их не трогает. Если текущий сервер перестанет отвечать, панель выбирает и из них — пригодятся про запас.</p>
+          <label class="sr-only" for="own-links" data-en="vless:// links, one per line">Ссылки vless://, по одной в строке</label>
+          <textarea id="own-links" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="vless://… (по одной ссылке в строке)" data-en-placeholder="vless://… (one link per line)"></textarea>
+          <div class="actions">
+            <button type="button" id="btn-own-add" class="btn" data-en="Add">Добавить</button>
+          </div>
+          <div id="own-result" class="stack result"></div>
+        </details>
+        <div id="srv-tools" class="srv-tools" hidden>
+          <input id="srv-search" type="search" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Поиск: название или адрес" data-en-placeholder="Search: name or address" aria-label="Поиск сервера" data-en-aria-label="Search for a server">
+          <select id="srv-filter" aria-label="Какие серверы показать" data-en-aria-label="Which servers to show"></select>
+        </div>
         <ul id="sub-servers" class="servers"></ul>
+        <p id="srv-none" class="hint" hidden data-en="No servers found.">Таких серверов нет.</p>
+        <div class="actions">
+          <button type="button" id="btn-srv-more" class="btn" hidden></button>
+        </div>
       </article>
     </div>
   </section>
@@ -176,6 +198,7 @@
       </article>
 
       <div id="replace-warn" class="notice warn wide" hidden></div>
+      <label class="check wide"><input type="checkbox" id="link-own" checked> <span data-en="Also add the server to the list on the “Servers” tab: failover works only with servers from that list">Добавить сервер и в список на вкладке «Серверы»: автопереключение работает только с серверами из него</span></label>
       <div class="actions wide">
         <button type="button" id="btn-link-test" class="btn" data-en="Check">Проверить</button>
         <button type="button" id="btn-link-apply" class="btn primary" data-busy-lock data-en="Apply">Применить</button>

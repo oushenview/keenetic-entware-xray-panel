@@ -236,8 +236,9 @@ check "XHTTP (DE) — без фрагментации" grep -q "${TAB}DE${TAB}ф
 
 ###########################################################################
 section "Автопереключение с настоящим Xray"
-# Сервер «не отвечает» по списку мока curl (dead_hosts); всё остальное —
-# настоящее: xray run -test для кандидатов, перезапуск, PID и порт в /proc.
+# Сервер «не отвечает» по списку мока curl (dead_hosts); всё остальное — настоящее:
+# временный Xray рядом с рабочим и его порты, xray run -test для кандидатов, перезапуск,
+# PID и порт в /proc. Настоящая связь — в test_failover.sh.
 if grep -qi ':0438 ' /proc/net/tcp /proc/net/udp 2>/dev/null; then
     say "  порт 1080 на этой машине занят — проверка пропущена"
 else
@@ -271,6 +272,8 @@ APPLY_TIMEOUT=20"
     expect_json data.job.kind failover
     assert_eq "$JOB_STATUS" ok "переключился на следующий сервер"
     [ "$JOB_STATUS" = ok ] || say "$(jget data.job.log)"
+    assert_contains "$(jget data.job.log)" "группа 1" "проверил временный Xray"
+    assert_not_contains "$(jget data.job.log)" "Временный Xray не запустился" "настоящий Xray принял его конфиг"
     assert_eq "$(server_address "$CFG")" de.example.com "config.json — сервер DE"
     assert_eq "$(server_address "$CFG.bak")" nl.example.com "config.json.bak — прежний NL"
     cgi GET /status
@@ -280,17 +283,21 @@ APPLY_TIMEOUT=20"
 
     printf 'nl.example.com\nde.example.com\nfi.example.com\nse.example.com\n' >"$SB/ctl/dead_hosts"
     rm -f "$SB/tmp/xray-panel-failover.state"
+    xpid=$(xray_pid)
     guard_sub
     guard_sub
     wait_job 300
     expect_json data.job.kind failover
-    assert_eq "$JOB_STATUS" rolled_back "ни один не заработал — оставлен прежний"
-    [ "$JOB_STATUS" = rolled_back ] || say "$(jget data.job.log)"
-    assert_eq "$(server_address "$CFG")" de.example.com "config.json — снова DE"
+    assert_eq "$JOB_STATUS" failed "ни один не заработал — остаётся прежний"
+    [ "$JOB_STATUS" = failed ] || say "$(jget data.job.log)"
+    assert_eq "$(server_address "$CFG")" de.example.com "config.json — по-прежнему DE"
+    assert_eq "$(xray_pid)" "$xpid" "рабочий Xray не перезапускался"
     cgi GET /status
-    expect_json data.xray.running true "Xray работает после возврата"
+    expect_json data.xray.running true "Xray работает"
     expect_json data.xray.listen_tcp true
+    expect_json data.xray.pid "$xpid" "за рабочий принят он, а не временный"
     check "временные конфиги удалены" no_staged candidate
+    check "временный Xray остановлен" sh -c "! grep -qi '0100007F:54C4 ' /proc/net/tcp"
     rm -f "$SB/ctl/dead_hosts"
     xray_stop
 fi

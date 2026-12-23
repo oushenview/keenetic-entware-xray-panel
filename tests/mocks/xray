@@ -12,7 +12,9 @@
 # Как настоящий Xray, файл не .json/.jsonc (например config.json.bak) не
 # принимается вовсе. Каждый файл run -test записывается в @SB@/ctl/xray-test.calls
 # вместе с правами доступа. Файл @SB@/ctl/oom — роутеру не хватает памяти:
-# любой запуск падает, как программа на Go (код 2).
+# любой запуск падает, как программа на Go (код 2). Временный Xray, которым панель
+# проверяет серверы (-c …/xray-panel-scout.<id>.json), слушает порты из своего конфига;
+# с файлом @SB@/ctl/scout_fail он не запускается.
 MOCK_VERSION=26.10.29
 MOCK_BROKEN=none
 SB=@SB@
@@ -105,6 +107,12 @@ fi
 
 # --- Режим демона -----------------------------------------------------------
 [ "$MOCK_BROKEN" = crashnow ] && { echo "panic: mock crash" >&2; exit 2; }
+SCOUT=0
+case $FILES in */xray-panel-scout.*) SCOUT=1 ;; esac
+if [ "$SCOUT" = 1 ] && [ -f "$SB/ctl/scout_fail" ]; then
+    echo "Failed to start: mock scout failure for user 11111111-2222-4333-8444-555555555555" >&2
+    exit 23
+fi
 for f in $FILES; do
     if grep -q MOCK_CRASH "$f"; then
         echo "Failed to start: mock crash marker in $f" >&2
@@ -132,7 +140,13 @@ printf '%s (xray) S 1 %s %s 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 9 0 %s 0 0\n' \
 
 LISTEN=1
 [ -f "$SB/ctl/nolisten" ] && LISTEN=0
-if [ "$LISTEN" = 1 ]; then
+if [ "$SCOUT" = 1 ]; then
+    echo "$PID" >>"$SB/ctl/scout.pids"
+    # shellcheck disable=SC2086
+    grep -o '"listen":"127.0.0.1","port":[0-9]*' $FILES | sed 's/.*://' | while read -r p; do
+        printf '  91: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %s 1 0000000000000000 100 0 0 10 0\n' "$p" "$PID"
+    done >>"$SB/proc/net/tcp"
+elif [ "$LISTEN" = 1 ]; then
     # Только TCP: постоянного UDP-сокета на порту SOCKS у Xray 26+ нет.
     printf '  90: 0100007F:0438 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %s 1 0000000000000000 100 0 0 10 0\n' "$PID" >>"$SB/proc/net/tcp"
 fi

@@ -92,7 +92,8 @@ scripts/set-password.sh scripts/update.sh install.sh uninstall.sh etc/S85xray-pa
 tools/release.sh
 tests/lib.sh tests/run_all.sh tests/tools/fetch-xray.sh
 tests/integration/test_api.sh tests/integration/test_core.sh tests/integration/test_watch.sh
-tests/integration/test_real_xray.sh tests/e2e/test_lighttpd.sh tests/e2e/test_update.sh
+tests/integration/test_real_xray.sh tests/integration/test_failover.sh
+tests/e2e/test_lighttpd.sh tests/e2e/test_update.sh
 tests/mocks/xray tests/mocks/S24xray tests/mocks/opkg tests/mocks/ndmc tests/mocks/curl
 tests/mocks/fsync"
 
@@ -159,6 +160,19 @@ unit_tests() {
     return "$_rc"
 }
 
+# Поиск сервера с настоящими Xray и curl. В своих пространствах имён (сеть и процессы)
+# набор никому не мешает; где их создать нельзя (не root, например в CI) — он идёт
+# по частям и после остальных: порт 1080 и /proc у всех общие.
+own_ns() {
+    unshare --net --pid --fork --mount-proc true 2>/dev/null
+}
+
+failover_real() {
+    "$1" "Поиск сервера на настоящем Xray (stall), busybox" sh tests/integration/test_failover.sh busybox stall
+    "$1" "Поиск сервера на настоящем Xray (none), busybox" sh tests/integration/test_failover.sh busybox none
+    "$1" "Поиск сервера на настоящем Xray (partial), dash" sh tests/integration/test_failover.sh dash partial
+}
+
 [ "$QUICK" = 1 ] || bg_step "Настоящий Xray" sh tests/integration/test_real_xray.sh
 step "Синтаксис Lua (luac5.4 -p)" lua_syntax
 step "shellcheck -s sh" shell_lint
@@ -176,15 +190,17 @@ if [ "$QUICK" = 0 ]; then
         for _part in upgrade migrate install; do
             bg_step "Интеграция: ядро ($_part), $_sh" sh tests/integration/test_core.sh "$_sh" "$_part"
         done
-        for _part in xray repair sub; do
+        for _part in xray repair sub failover; do
             bg_step "Интеграция: сторож и подписка ($_part), $_sh" sh tests/integration/test_watch.sh "$_sh" "$_part"
         done
     done
+    if own_ns; then failover_real bg_step; fi
     bg_step "E2E: lighttpd + Digest + install.sh" sh tests/e2e/test_lighttpd.sh
     for _part in panel power packages; do
         bg_step "E2E: обновления ($_part)" sh tests/e2e/test_update.sh "$_part"
     done
     bg_wait
+    own_ns || failover_real step
 fi
 
 printf '\n===== Сводка =====\n%s' "$SUMMARY"

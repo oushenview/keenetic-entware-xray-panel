@@ -4,8 +4,13 @@
 # Проверки туннеля (без -K): коды выхода задаются файлами @SB@/ctl/curl_iface_rc,
 # @SB@/ctl/curl_socks_rc и @SB@/ctl/curl_direct_rc (по умолчанию 0). Файл
 # @SB@/ctl/dead_hosts — «мёртвые» серверы, по строке на адрес: проверка через
-# SOCKS не проходит, если сейчас в config.json один из них. Файл
+# SOCKS не проходит, если сейчас в config.json один из них. Так же, по адресу сервера:
+# @SB@/ctl/nofrag_hosts — не работает с фрагментацией, @SB@/ctl/stall_hosts —
+# соединение замирает (проверка на объём, -r, не проходит). Файл
 # @SB@/ctl/dead_core — версия ядра, с которой через SOCKS ничего не открывается.
+#
+# Проверка серверов при автопереключении (-K, много запросов сразу) —
+# tests/tools/mock-scout.lua.
 #
 # Загрузка подписки (с -K файл_настроек): адрес и User-Agent берутся из файла
 # настроек (в аргументы адрес не попадает — это проверяют тесты по
@@ -60,6 +65,7 @@ fmt=""
 url=""
 cfg=""
 hdr=""
+range=""
 printf '%s\n' "$*" >>"$CTL/curl.argv"
 while [ $# -gt 0 ]; do
     case $1 in
@@ -69,12 +75,17 @@ while [ $# -gt 0 ]; do
         -w) fmt=$2; shift ;;
         -K) cfg=$2; shift ;;
         -D) hdr=$2; shift ;;
-        --max-time | --connect-timeout | --max-redirs | --proto | --proto-redir | --max-filesize) shift ;;
+        -r) range=$2; shift ;;
+        --max-time | --connect-timeout | --max-redirs | --proto | --proto-redir | --max-filesize | --parallel-max) shift ;;
         -*) ;;
         *) url=$1 ;;
     esac
     shift
 done
+
+if [ -n "$cfg" ] && grep -q '^write-out = ' "$cfg"; then
+    exec lua5.4 "@REPO@/tests/tools/mock-scout.lua" "@SB@" "$cfg"
+fi
 
 if [ -n "$cfg" ]; then
     url=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$cfg")
@@ -118,12 +129,22 @@ case $url in
         ;;
 esac
 rc=$(cat "$CTL/curl_${mode}_rc" 2>/dev/null || echo 0)
-if [ "$rc" = 0 ] && [ "$mode" = socks ] && [ -f "$CTL/dead_hosts" ]; then
+CFG=@SB@/opt/etc/xray/config.json
+# listed СПИСОК — сервер из config.json есть в файле ctl/СПИСОК.
+listed() {
+    [ -f "$CTL/$1" ] || return 1
     while IFS= read -r h; do
-        if [ -n "$h" ] && grep -q "\"address\": \"$h\"" "@SB@/opt/etc/xray/config.json" 2>/dev/null; then
-            rc=97
-        fi
-    done <"$CTL/dead_hosts"
+        [ -n "$h" ] && grep -q "\"address\": \"$h\"" "$CFG" 2>/dev/null && return 0
+    done <"$CTL/$1"
+    return 1
+}
+if [ "$rc" = 0 ] && [ "$mode" = socks ]; then
+    if listed dead_hosts || { listed nofrag_hosts && grep -q '"fragment"' "$CFG"; }; then
+        rc=97
+    elif [ -n "$range" ] && listed stall_hosts; then
+        printf '206 12000'
+        exit 28
+    fi
 fi
 if [ "$rc" = 0 ] && [ "$mode" = socks ] && [ -f "$CTL/dead_core" ] &&
     grep -qx "MOCK_VERSION=$(cat "$CTL/dead_core")" "@SB@/opt/sbin/xray" 2>/dev/null; then

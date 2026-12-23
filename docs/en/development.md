@@ -7,10 +7,12 @@
 ```text
 bin/        background jobs (POSIX sh): job.sh, job-update.sh (updating the panel and packages),
             pkgs.sh (a copy of the packages and going back to it), tunnel-check.sh, log-guard.sh
-            (watchdog), common.sh; for them: sub.lua (the subscription), update.lua (what to
-            update and from where), migrate-config.lua (converting config.json to the new form)
+            (watchdog), common.sh; for them: sub.lua (the subscription), scout.lua (looking for
+            a working server), update.lua (what to update and from where), migrate-config.lua
+            (converting config.json to the new form)
 lib/        Lua modules: app (API), http, json, vless, config_builder, jobs, xray, report, sub,
-            update, fetch (downloading), i18n (language), ...
+            servers (the server list and your own servers), scout (looking for a working
+            server), update, fetch (downloading), i18n (language), ...
 www/        the interface (index.html, app.css, app.js) and cgi-bin/api.lua
 etc/        templates: lighttpd.conf.in, S85xray-panel.in, S24xray.in, panel.conf.example(.en)
 scripts/    set-password.sh, update.sh (updating over SSH)
@@ -48,13 +50,13 @@ Paths are `/cgi-bin/api.lua/…`, responses are JSON:
 | GET | `/core` | the core version, the backup, the result of the update check |
 | GET | `/job` | the state and log of the current or last operation |
 | GET | `/report` | the diagnostic report (text without secrets) |
-| GET | `/sub` | the subscription: servers, term and traffic, failover; without the subscription link and without server links |
+| GET | `/sub` | the server list (the subscription and your own servers), term and traffic, failover; without the subscription link and without server links |
 | POST | `/link/parse` | parse a `vless://` link |
 | POST | `/config/test` | check a config (`xray run -test`) |
 | POST | `/config/apply` | apply a config (a background operation with automatic rollback) |
 | POST | `/config/rollback` | restore the previous config |
 | POST | `/xray/restart` | restart Xray |
-| POST | `/tunnel-check` | check the tunnel (`503`, `no_curl`: `curl` does not start) |
+| POST | `/tunnel-check` | check the tunnel: `verdict` is `ok`, `stall` (data does not get through), `xray_down`, `proxy0`, `partial` or `server` (`503`, `no_curl`: `curl` does not start) |
 | POST | `/logs/clear` | clear the Xray log |
 | POST | `/core/check`, `/core/upgrade`, `/core/rollback`, `/core/backup/delete` | the core |
 | POST | `/core/install` | install `xray-core` and/or `S24xray`, only what is missing |
@@ -65,12 +67,16 @@ Paths are `/cgi-bin/api.lua/…`, responses are JSON:
 | POST | `/sub/set` | connect a subscription or change the link (`{"url": …}`), the `sub-set` background operation |
 | POST | `/sub/update` | update the server list (`sub-update`) |
 | POST | `/sub/delete` | delete the subscription (`sub-delete`) |
-| POST | `/sub/apply` | connect a subscription server (`{"key": …, "fragment": true/false}`), the `apply` operation |
-| POST | `/sub/prefs` | `auto_update`, `auto_switch` (true/false), `exclude` (keys of servers without “auto-pick”) |
+| POST | `/sub/apply` | connect a server from the list (`{"key": …, "fragment": true/false}`), the `apply` operation |
+| POST | `/sub/prefs` | `auto_update`, `auto_switch`, `only_star`: choose only from favorites (true/false) |
+| POST | `/sub/server` | marks of a server: `{"key": …, "star": true/false, "auto": true/false}`, favorite and “auto-pick” |
+| POST | `/sub/search` | find a working server now, the `failover` operation |
+| POST | `/servers/add` | add your own servers (`{"links": "vless://…\nvless://…"}`); the response has `added`, `known`, `invalid` |
+| POST | `/servers/delete` | remove your own server (`{"key": "own-…"}`) |
 | POST | `/lang` | change the panel language (`{"lang": "ru"}` or `{"lang": "en"}`) |
 
-The `failover` operation is started only by the watchdog (`bin/log-guard.sh`); it
-cannot be started through the API.
+The `failover` operation (looking for a working server) is started by the watchdog
+(`bin/log-guard.sh`) and by `/sub/search`.
 
 All POST requests require the `X-Requested-With: xray-panel` and
 `Content-Type: application/json` headers.
@@ -138,9 +144,10 @@ What is checked:
   JS syntax; all messages in two languages (`tests/lint_i18n.lua`); documentation links
   and anchors, and an English copy of every document (`tests/lint_docs.lua`);
 - Lua unit tests (`tests/lua`): JSON, link parsing, config building and checking,
-  secret masking, memory profiles, the subscription (parsing, server fingerprints,
-  candidate selection), updates (the release description, downloading, choosing packages),
-  the language, and more;
+  secret masking, memory profiles, the subscription (parsing, server fingerprints), your
+  own servers and section headings, looking for a working server (the order, the quick
+  check, the temporary Xray), updates (the release description, downloading, choosing
+  packages), the language, and more;
 - integration tests, twice: background scripts under `dash` and under BusyBox (as on
   the router). `tests/integration/test_api.sh` covers requests, the config and the
   language; `tests/integration/test_core.sh` covers installing and upgrading the core and
@@ -157,11 +164,17 @@ What is checked:
 - a check with a real Xray (`tests/integration/test_real_xray.sh`): all kinds of links
   pass `xray run -test`, a running Xray is visible to the panel, config apply and
   restore, subscription server configs and failover, restoring a damaged config and
-  core, the startup script from the template starts Xray with memory limits.
+  core, the startup script from the template starts Xray with memory limits;
+- looking for a working server with a real Xray and `curl`
+  (`tests/integration/test_failover.sh`): 12 servers on the same computer, controlled by
+  the test: they are silent, closed, accept a connection and stall after the first
+  kilobytes, work only without fragmentation.
 
 `run_all.sh` runs the long checks at the same time: each has its own sandbox. The real
 Xray runs separately from the mock suites: it works with the real `/proc` and could take
-someone else’s mock for its own process.
+someone else’s mock for its own process. That is why `test_failover.sh` runs in its own
+process and network namespace (`unshare`), and where that is not possible, after the
+others, one part at a time.
 
 **What mocks are.** A developer’s computer has no router, so for integration tests the
 router programs are replaced with “mocks” (`tests/mocks`): fake `xray`, `S24xray`,
@@ -176,7 +189,7 @@ GitHub Actions.
 
 ## Plans
 
-- “Check all servers” of the subscription: availability and latency of each without
-  switching.
+- “Check all servers”: availability and latency of each without switching.
+- Going back to the server chosen by the user when it works again.
 - Checking a server before applying a link.
 - A backup of the panel settings and the Xray config in one file.

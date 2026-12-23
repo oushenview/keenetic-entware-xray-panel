@@ -25,17 +25,20 @@
 #
 # Подписка (если подключена, см. lib/sub.lua). Автообновление: когда
 # подходит срок (интервал задаёт провайдер), сторож запускает задачу
-# job.sh sub-update. Автопереключение (FAILOVER_INTERVAL > 0): раз в
-# FAILOVER_INTERVAL секунд сторож проверяет, что через Xray открываются сайты.
-# Две неудачные проверки подряд, а напрямую интернет у роутера есть —
-# задача job.sh failover ищет в подписке работающий сервер (по порядку
-# списка). Не больше 3 переключений за час. Если переключать всё равно нельзя
-# (текущий сервер не из подписки, конфиг с ручными правками, других серверов
-# для автовыбора нет), туннель не проверяется вовсе — это пересчитывается,
-# только когда меняются конфиг или файлы подписки. Нет интернета у самого
-# роутера или не запускается curl — серверы не переключаются: событие об этом
-# пишется один раз и ещё одно — когда всё наладилось. Состояние — в
-# /tmp/xray-panel-failover.state, события — в журнале сторожа.
+# job.sh sub-update. Автопереключение (FAILOVER_INTERVAL > 0; серверы — из подписки и
+# свои): раз в FAILOVER_INTERVAL секунд сторож проверяет, что через Xray открываются
+# сайты, и раз в час — что проходят не только короткие ответы, но и данные
+# (xp_probe_data). Две неудачные проверки подряд, а интернет у роутера есть — задача
+# job.sh failover ищет работающий сервер (lib/scout.lua). Не нашла — поиск повторяется с
+# растущими паузами (fo_pause), но не прекращается: роутер может стоять там, где
+# исправить это некому. Как только туннель заработал, счёт начинается заново. Если
+# переключать всё равно нельзя (текущего сервера нет в списке, конфиг с ручными
+# правками, других серверов для автовыбора нет), туннель не проверяется вовсе — это
+# пересчитывается, только когда меняются конфиг или файлы со списком. Нет интернета
+# у самого роутера (не открываются сайты и не отвечает ни один сервер списка) или не
+# запускается curl — серверы не переключаются: событие об этом пишется один раз и
+# ещё одно — когда всё наладилось. Состояние — в /tmp/xray-panel-failover.state,
+# события — в журнале сторожа.
 #
 # Обновления панели (UPDATE_CHECK_HOURS > 0). Раз в столько часов сторож узнаёт, не
 # вышла ли новая версия (bin/update.lua check): скачивается только её описание,
@@ -70,9 +73,10 @@ WD_FAILS_NEEDED=2
 # Сколько секунд после включения роутера неработающий Xray без PID-файла —
 # это неудачный автозапуск, а не команда stop.
 WD_BOOT_WINDOW=900
-# То же для переключения серверов подписки.
-FO_MAX_SWITCHES=3
+# Сколько неудачных проверок туннеля подряд до поиска другого сервера и раз в сколько
+# секунд проверять, что проходят данные (каждая такая проверка — около 70 КБ).
 FO_FAILS_NEEDED=2
+FO_DATA_EVERY=3600
 # Не обновилась подписка (или задача не запустилась) — повтор через 15 минут.
 SU_RETRY=900
 # Новая версия панели: первая проверка после включения роутера и повтор после неудачи.
@@ -288,9 +292,13 @@ fo_load() {
     FO_STATE=""
     FO_FAILS=0
     FO_CHECKED=0
-    FO_SWITCHES=""
-    FO_GAVE_UP=0
-    FO_LAST_SWITCH=0
+    # Поисков подряд, после которых туннель так и не заработал; когда можно искать
+    # снова (по xp_uptime); время последнего поиска.
+    FO_SEARCHES=0
+    FO_NEXT_UP=0
+    FO_LAST_SEARCH=0
+    # Когда проверять, проходят ли данные (по xp_uptime).
+    FO_DATA_UP=0
     FO_SIG=""
     FO_READY=0
     FO_PROBLEM=""
@@ -301,9 +309,10 @@ fo_load() {
             state) case $_v in *[!a-z_]*) ;; *) FO_STATE=$_v ;; esac ;;
             fails) case $_v in '' | *[!0-9]*) ;; *) FO_FAILS=$_v ;; esac ;;
             checked) case $_v in '' | *[!0-9]*) ;; *) FO_CHECKED=$_v ;; esac ;;
-            switches) FO_SWITCHES=$(printf '%s' "$_v" | tr -cd '0-9 ') ;;
-            gave_up) [ "$_v" = 1 ] && FO_GAVE_UP=1 ;;
-            last_switch) case $_v in '' | *[!0-9]*) ;; *) FO_LAST_SWITCH=$_v ;; esac ;;
+            searches) case $_v in '' | *[!0-9]*) ;; *) FO_SEARCHES=$_v ;; esac ;;
+            next_up) case $_v in '' | *[!0-9]*) ;; *) FO_NEXT_UP=$_v ;; esac ;;
+            last_search) case $_v in '' | *[!0-9]*) ;; *) FO_LAST_SEARCH=$_v ;; esac ;;
+            data_up) case $_v in '' | *[!0-9]*) ;; *) FO_DATA_UP=$_v ;; esac ;;
             sig) case $_v in *[!0-9a-f]*) ;; *) FO_SIG=$_v ;; esac ;;
             ready) [ "$_v" = 1 ] && FO_READY=1 ;;
             problem) case $_v in offline | nocurl) FO_PROBLEM=$_v ;; esac ;;
@@ -315,17 +324,17 @@ fo_load() {
 fo_save() {
     FO_STATE=$1
     _fs_tmp=$FAILOVER_STATE.tmp.$$
-    printf 'state=%s\nchecked=%s\nfails=%s\nswitches=%s\ngave_up=%s\nlast_switch=%s\nsig=%s\nready=%s\nproblem=%s\nproblem_up=%s\n' \
-        "$1" "$FO_CHECKED" "$FO_FAILS" "$FO_SWITCHES" "$FO_GAVE_UP" "$FO_LAST_SWITCH" "$FO_SIG" "$FO_READY" \
+    printf 'state=%s\nchecked=%s\nfails=%s\nsearches=%s\nnext_up=%s\nlast_search=%s\ndata_up=%s\nsig=%s\nready=%s\nproblem=%s\nproblem_up=%s\n' \
+        "$1" "$FO_CHECKED" "$FO_FAILS" "$FO_SEARCHES" "$FO_NEXT_UP" "$FO_LAST_SEARCH" "$FO_DATA_UP" "$FO_SIG" "$FO_READY" \
         "$FO_PROBLEM" "$FO_PROBLEM_UP" >"$_fs_tmp" && mv -f "$_fs_tmp" "$FAILOVER_STATE"
 }
 
-# Может ли автопереключение что-то сделать: текущий сервер из подписки, есть
+# Может ли автопереключение что-то сделать: текущий сервер есть в списке, есть
 # другие серверы для автовыбора, в конфиге нет ручных настроек? Если нет,
 # туннель не проверяется — проверки только тратили бы трафик. Lua запускается,
-# только когда изменился конфиг Xray или файлы подписки (сверка по md5).
+# только когда изменился конфиг Xray или файлы со списком (сверка по md5).
 fo_ready() {
-    _fr_sig=$(md5sum "$XRAY_CONFIG" "$SUB_FILE" "$SUB_PREFS" "$SUB_ACTIVE" 2>/dev/null | md5sum 2>/dev/null)
+    _fr_sig=$(md5sum "$XRAY_CONFIG" "$SUB_FILE" "$OWN_FILE" "$SUB_PREFS" "$SUB_ACTIVE" 2>/dev/null | md5sum 2>/dev/null)
     _fr_sig=${_fr_sig%% *}
     if [ -z "$_fr_sig" ] || [ "$_fr_sig" != "$FO_SIG" ]; then
         if "$LUA_BIN" "$XP_SELF_DIR/sub.lua" can-failover </dev/null >/dev/null 2>&1 9>&-; then
@@ -334,6 +343,8 @@ fo_ready() {
             FO_READY=0
         fi
         FO_SIG=$_fr_sig
+        # Возможно, сервер уже другой.
+        FO_DATA_UP=0
     fi
     [ "$FO_READY" = 1 ]
 }
@@ -374,17 +385,30 @@ fo_problem_over() {
     FO_PROBLEM_UP=0
 }
 
-# Переключения за последний час — в FO_RECENT.
-fo_recent() {
-    _fr_keep=""
-    FO_RECENT=0
-    for _fr_t in $FO_SWITCHES; do
-        if [ $(($1 - _fr_t)) -lt 3600 ]; then
-            _fr_keep="$_fr_keep${_fr_keep:+ }$_fr_t"
-            FO_RECENT=$((FO_RECENT + 1))
-        fi
-    done
-    FO_SWITCHES=$_fr_keep
+# Пауза после поиска номер $1, секунд. Поиск и сам занимает до пары минут, и перед
+# следующим туннель проверяется дважды, поэтому после первого паузы нет.
+fo_pause() {
+    case $1 in
+        1) echo 0 ;;
+        2) echo 300 ;;
+        3) echo 600 ;;
+        4) echo 1200 ;;
+        *) echo 1800 ;;
+    esac
+}
+
+# Туннель работает: следующий поиск, если понадобится, начнётся без паузы.
+fo_reset() {
+    # Этот файл остаётся, только если последний поиск не удался (об удачном сообщила сама
+    # задача).
+    if [ -f "$SCOUT_TRIED" ]; then
+        rm -f "$SCOUT_TRIED"
+        xp_guard_event "автопереключение: туннель снова работает — проверки продолжаются" \
+            "failover: the tunnel works again, checks continue"
+    fi
+    FO_FAILS=0
+    FO_SEARCHES=0
+    FO_NEXT_UP=0
 }
 
 # Проверить туннель и при необходимости запустить поиск рабочего сервера.
@@ -402,12 +426,12 @@ fo_check() {
     if [ "${2:-0}" = 0 ] && [ "$FO_FAILS" = 0 ] && [ "$_fo_age" -ge 0 ] && [ "$_fo_age" -lt "$(fo_interval)" ]; then
         return 0
     fi
-    fo_recent "$_fo_now"
     # Идёт операция панели — она сама управляет Xray (только общий режим flock).
     if ! "$FLOCK_BIN" -n -s "$LOCK_FILE" true 2>/dev/null 9>&-; then
         fo_save busy
         return 0
     fi
+    xp_scout_reap
     # Xray не работает — это дело сторожа Xray, сервер тут ни при чём.
     if ! xp_xray_pid >/dev/null || ! xp_listening; then
         FO_FAILS=0
@@ -421,14 +445,22 @@ fo_check() {
         return 0
     fi
     FO_CHECKED=$_fo_now
+    _fo_up=$(xp_uptime)
+    _fo_stalls=0
     xp_probe_socks
-    case $? in
+    _fo_rc=$?
+    if [ "$_fo_rc" = 0 ] && [ "$_fo_up" -ge "$FO_DATA_UP" ]; then
+        if xp_probe_data; then
+            FO_DATA_UP=$((_fo_up + FO_DATA_EVERY))
+        else
+            _fo_stalls=1
+            _fo_rc=1
+        fi
+    fi
+    case $_fo_rc in
         0)
             fo_problem_over
-            [ "$FO_GAVE_UP" = 1 ] && xp_guard_event "автопереключение: туннель снова работает — проверки продолжаются" \
-                "failover: the tunnel works again, checks continue"
-            FO_FAILS=0
-            FO_GAVE_UP=0
+            fo_reset
             fo_save ok
             return 0
             ;;
@@ -438,6 +470,11 @@ fo_check() {
             ;;
     esac
     FO_FAILS=$((FO_FAILS + 1))
+    # Недавний поиск ничего не нашёл — следующий ещё не скоро.
+    if [ "$_fo_up" -lt "$FO_NEXT_UP" ]; then
+        fo_save waiting
+        return 0
+    fi
     # Интернета не было и в прошлый раз — сразу узнать, вернулся ли он.
     if [ "$FO_FAILS" -lt "$FO_FAILS_NEEDED" ] && [ "$FO_PROBLEM" != offline ]; then
         fo_save suspect
@@ -451,9 +488,14 @@ fo_check() {
             return 0
             ;;
         *)
-            fo_problem offline "сайты не открываются и напрямую — у роутера нет интернета, серверы не переключаю" \
-                "sites do not open directly either: the router has no internet, servers are not switched"
-            return 0
+            # Проверочные сайты напрямую не открываются, но в сети оператора могут работать
+            # только отдельные адреса. Отвечает хоть один сервер списка — искать есть где.
+            if ! "$LUA_BIN" "$XP_SELF_DIR/scout.lua" any </dev/null >/dev/null 2>&1 9>&-; then
+                fo_problem offline "сайты не открываются и напрямую — у роутера нет интернета, серверы не переключаю" \
+                    "sites do not open directly either: the router has no internet, servers are not switched"
+                return 0
+            fi
+            fo_problem_over
             ;;
     esac
     # Интернет только что вернулся: дать туннелю подняться и проверить ещё раз.
@@ -461,36 +503,35 @@ fo_check() {
         fo_save suspect
         return 0
     fi
-    if [ "$FO_GAVE_UP" = 1 ]; then
-        fo_save gave_up
-        return 0
-    fi
-    if [ "$FO_RECENT" -ge "$FO_MAX_SWITCHES" ]; then
-        FO_GAVE_UP=1
-        xp_guard_event "автопереключение: сервер не отвечает, но за последний час серверы переключались уже $FO_RECENT раза — больше не переключаю, проверьте подписку" \
-            "failover: the server is not responding, but servers have already been switched $FO_RECENT times in the last hour; no more switching, check the subscription"
-        fo_save gave_up
-        return 0
-    fi
+    # Состояние — до запуска задачи: по числу поисков она решает, писать ли событие.
+    FO_SEARCHES=$((FO_SEARCHES + 1))
+    fo_save switching
     # job.sh сам берёт блокировку; занято — повторить при следующей проверке.
     if "$SH_BIN" "$XP_SELF_DIR/job.sh" failover "fo-$_fo_now" </dev/null >/dev/null 2>&1 9>&-; then
-        FO_SWITCHES="$FO_SWITCHES${FO_SWITCHES:+ }$_fo_now"
-        FO_LAST_SWITCH=$_fo_now
+        FO_LAST_SEARCH=$_fo_now
+        FO_NEXT_UP=$((_fo_up + $(fo_pause "$FO_SEARCHES")))
         FO_FAILS=0
-        xp_guard_event "автопереключение: сервер не отвечает — ищу работающий в подписке" \
-            "failover: the server is not responding, looking for a working one in the subscription"
+        # Одно событие на всё время, пока связи нет.
+        if [ "$FO_SEARCHES" = 1 ] && [ "$_fo_stalls" = 1 ]; then
+            xp_guard_event "автопереключение: сервер отвечает, но соединение через него замирает — ищу другой" \
+                "failover: the server responds, but connections through it stall; looking for another one"
+        elif [ "$FO_SEARCHES" = 1 ]; then
+            xp_guard_event "автопереключение: сервер не отвечает — ищу работающий" \
+                "failover: the server is not responding, looking for a working one"
+        fi
         fo_save switching
     else
+        FO_SEARCHES=$((FO_SEARCHES - 1))
         fo_save busy
     fi
 }
 
-# Один круг для подписки. $1 = 1 — проверить туннель сразу.
+# Один круг для списка серверов. $1 = 1 — проверить туннель сразу.
 sub_tick() {
-    [ -f "$SUB_FILE" ] || return 0
+    [ -f "$SUB_FILE" ] || [ -f "$OWN_FILE" ] || return 0
     _st_now=$(xp_now)
     sub_prefs
-    su_check "$_st_now"
+    [ ! -f "$SUB_FILE" ] || su_check "$_st_now"
     fo_check "$_st_now" "${1:-0}"
 }
 

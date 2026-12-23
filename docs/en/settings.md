@@ -30,7 +30,8 @@ The most commonly needed ones:
 | `PROXY_IFACE` | `Proxy0` | the name of the proxy connection in KeeneticOS |
 | `CHECK_IP_URL`, `CHECK_URL` | `https://api.ipify.org`, `https://www.gstatic.com/generate_204` | what “Check the tunnel” (and the failover check) requests |
 | `FAILOVER_INTERVAL` | `120` | how often (in seconds) to check the tunnel for [failover](manual.md#failover), at most once per 30 seconds; `0` means no checks and no switching. Each check is about 6 KB of traffic through the server |
-| `DIRECT_CHECK_URL` | `https://ya.ru` | the site failover opens directly, bypassing Xray, to find out whether the router has internet access; if it does not respond, `CHECK_URL` is tried too |
+| `DIRECT_CHECK_URL` | `https://ya.ru` | the site failover opens directly, bypassing Xray, to find out whether the router has internet access; if it does not respond, `CHECK_URL` is tried, and then the servers from the list themselves |
+| `DATA_CHECK_URL` | a jQuery file on `ajax.googleapis.com` | a file of at least 64 KB that shows whether data passes through a server, not only short responses. The panel downloads its first 64 KB when looking for a working server, by the “Check the tunnel” button and once an hour; `0` means no such check |
 | `SUB_USER_AGENT` | `xray-panel` | which app the panel introduces itself as when downloading the [subscription](manual.md#subscription). If the provider returns a web page or JSON instead of a server list, try `v2rayN` |
 | `UPDATE_CHECK_HOURS` | `24` | how often (in hours) the [watchdog](manual.md#watchdog) finds out whether a new panel version is out (only its description is downloaded, a couple of kilobytes); `0` means never. It installs nothing by itself |
 | `UPDATE_URL` | the latest release on GitHub | where the panel downloads new versions from: a directory with the files `update.txt` and `xray-panel-X.Y.Z.tar.gz`. Useful if you keep your own copy of the releases |

@@ -1,11 +1,12 @@
 #!/bin/sh
 # tunnel-check.sh — проверка туннеля по кнопке «Проверить туннель».
 #
-# Две пробы параллельно, у каждой — внешний IP и доступность контрольного URL:
+# Три пробы параллельно. У первых двух — внешний IP и доступность контрольного URL:
 #   iface — curl через интерфейс Proxy0 (t2s0): вся цепочка, как у клиентов;
-#   socks — curl напрямую через SOCKS5 Xray: только Xray и сервер.
+#   socks — curl напрямую через SOCKS5 Xray: только Xray и сервер;
+#   data  — проходит ли через SOCKS5 объём, а не только короткий ответ (xp_probe_data).
 # Сравнение проб показывает, где обрыв. Никакого ICMP ping: SOCKS5 его не
-# проксирует. Вывод — строки key=value, их разбирает api.lua.
+# проксирует. Вывод — строки key=value, их разбирает app.lua.
 
 # «sh job.sh» из каталога скрипта: в $0 нет «/».
 case $0 in
@@ -41,13 +42,20 @@ tc_probe() {
 
 _out_iface=$RUN_DIR/xray-panel-tc-iface.$$
 _out_socks=$RUN_DIR/xray-panel-tc-socks.$$
+_out_data=$RUN_DIR/xray-panel-tc-data.$$
 
 tc_probe iface --interface "$PROXY_TUN_DEV" >"$_out_iface" &
 _pid_iface=$!
 tc_probe socks --socks5-hostname "$SOCKS_HOST:$SOCKS_PORT" >"$_out_socks" &
 _pid_socks=$!
+{
+    xp_probe_data
+    echo "data_rc=$?"
+} >"$_out_data" &
+_pid_data=$!
 wait "$_pid_iface"
 wait "$_pid_socks"
+wait "$_pid_data"
 
-cat "$_out_iface" "$_out_socks"
-rm -f "$_out_iface" "$_out_socks"
+cat "$_out_iface" "$_out_socks" "$_out_data"
+rm -f "$_out_iface" "$_out_socks" "$_out_data"

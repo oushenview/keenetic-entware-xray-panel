@@ -170,25 +170,39 @@ function M.build(conf, st, now)
     put(st.config_error or L("Конфига нет", "No config"))
   end
 
-  section(L("Подписка", "Subscription"))
-  local sd = sub.load(conf)
-  if sd then
-    local ss = sub.summary(conf, nil, now)
-    put((L("Серверов: %d, обновлена: %s%s, автообновление: %s, автопереключение: %s", "Servers: %d, updated: %s%s, auto-update: %s, failover: %s")):format(#sd.servers,
+  section(L("Подписка и список серверов", "Subscription and server list"))
+  local ss = sub.summary(conf, (sub.current_config(conf)), now)
+  if ss.configured then
+    put((L("Подписка обновлена: %s%s, автообновление: %s", "The subscription was updated: %s%s, auto-update: %s")):format(
       when(ss.updated), ss.via == "tunnel" and L(" (через туннель)", " (through the tunnel)") or (ss.via == "direct" and L(" (напрямую)", " (directly)") or ""),
-      yesno(ss.prefs.auto_update), yesno(ss.prefs.auto_switch)))
+      yesno(ss.prefs.auto_update)))
     if ss.last_error then put((L("Последняя попытка обновления (%s): %s", "Last update attempt (%s): %s")):format(when(ss.last_try), ss.last_error)) end
     if ss.skipped then put(L("Пропущено при разборе: ", "Skipped while parsing: ") .. ss.skipped) end
-    local fo = ss.failover
-    if fo.enabled then
-      put((L("Автопереключение: %s; переключений за час: %d; последнее: %s", "Failover: %s; switches in the last hour: %d; last: %s")):format(fo.state or L("нет данных", "no data"),
-        fo.switches_hour or 0, when(fo.last_switch)))
-    else
-      put(L("Автопереключение: выключено в panel.conf (FAILOVER_INTERVAL=0)", "Failover: off in panel.conf (FAILOVER_INTERVAL=0)"))
-    end
     for _, a in ipairs(ss.alerts) do put("- " .. a.text) end
   else
-    put(L("не подключена", "not connected"))
+    put(L("Подписка не подключена", "No subscription is connected"))
+  end
+  if ss.error then put("- " .. ss.error) end
+  if #ss.servers > 0 then
+    local n = { all = 0, own = 0, star = 0, excluded = 0 }
+    for _, s in ipairs(ss.servers) do
+      if not s.heading then
+        n.all = n.all + 1
+        for _, k in ipairs({ "own", "star", "excluded" }) do if s[k] then n[k] = n[k] + 1 end end
+      end
+    end
+    put((L("Серверов: %d (своих: %d, избранных: %d, без автовыбора: %d), текущий в списке: %s", "Servers: %d (own: %d, favorites: %d, not auto-selected: %d), the current one is in the list: %s")):format(
+      n.all, n.own, n.star, n.excluded, yesno(ss.active ~= nil)))
+    local fo = ss.failover
+    if not fo.enabled then
+      put(L("Автопереключение: выключено в panel.conf (FAILOVER_INTERVAL=0)", "Failover: off in panel.conf (FAILOVER_INTERVAL=0)"))
+    elseif not fo.ready then
+      put(L("Автопереключение не действует: ", "Failover is not active: ") .. tostring(fo.reason))
+    else
+      put((L("Автопереключение: %s%s; неудачных поисков подряд: %d; последний поиск: %s", "Failover: %s%s; failed searches in a row: %d; last search: %s")):format(
+        fo.state or L("нет данных", "no data"), ss.prefs.only_star and L(" (только избранные)", " (favorites only)") or "",
+        fo.searches, when(fo.last_search)))
+    end
   end
 
   section("Proxy0")

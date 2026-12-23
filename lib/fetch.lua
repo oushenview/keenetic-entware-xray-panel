@@ -35,6 +35,7 @@ end
 ---   max — предел размера, байт; time — предел времени, секунд; redirs, proto;
 ---   http_error(код) — текст ошибки для ответа не 200;
 ---   final(код) — true, если такой ответ окончательный и напрямую пробовать незачем;
+---   direct = true — только напрямую (туннель заведомо не работает);
 ---   say(строка) — журнал.
 --- Возвращает "tunnel" или "direct"; при неудаче — nil, причина, код HTTP (если ответ был).
 function M.get(conf, o)
@@ -44,7 +45,7 @@ function M.get(conf, o)
     if http ~= 200 then return false, o.http_error(http), http end
     return true
   end
-  local listening = sysinfo.listening(conf.PROC_DIR, conf.SOCKS_HOST, conf:num("SOCKS_PORT"))
+  local listening = not o.direct and sysinfo.listening(conf.PROC_DIR, conf.SOCKS_HOST, conf:num("SOCKS_PORT"))
   if listening then
     local ok, err, http = try(true)
     if ok then return "tunnel" end

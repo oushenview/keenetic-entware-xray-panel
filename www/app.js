@@ -59,7 +59,7 @@
     'sub-set': L('Подключение подписки', 'Connecting the subscription'),
     'sub-update': L('Обновление подписки', 'Updating the subscription'),
     'sub-delete': L('Удаление подписки', 'Deleting the subscription'),
-    failover: L('Автопереключение сервера', 'Server failover'),
+    failover: L('Поиск рабочего сервера', 'Looking for a working server'),
   };
   // Эти операции на несколько секунд останавливают веб-сервер панели.
   const RESTARTS_PANEL = new Set(['panel-upgrade', 'panel-rollback', 'pkgs-upgrade']);
@@ -79,13 +79,17 @@
     init: L('Создание скрипта автозапуска S24xray', 'Creating the S24xray startup script'),
     download: L('Загрузка подписки', 'Downloading the subscription'),
     save: L('Сохранение списка серверов', 'Saving the server list'),
-    select: L('Выбор сервера из подписки', 'Choosing a server from the subscription'),
-    switch: L('Переключение сервера', 'Switching the server'),
     probe: L('Проверка: открываются ли сайты', 'Check: do sites open'),
     panel: L('Новая версия панели', 'A new panel version'),
   };
   // Названия шагов, которые у этой операции значат другое, чем обычно.
   const KIND_STEP_LABELS = {
+    failover: {
+      select: L('Какие серверы отвечают', 'Which servers respond'),
+      check: L('Проверка серверов — туннель пока на прежнем', 'Checking servers while the tunnel stays on the current one'),
+      switch: L('Переключение', 'Switching'),
+      rollback: L('Возврат прежнего сервера', 'Restoring the previous server'),
+    },
     'panel-upgrade': {
       download: L('Скачивание новой версии', 'Downloading the new version'),
       unpack: L('Распаковка архива', 'Unpacking the archive'),
@@ -121,7 +125,6 @@
     if (step === 'check' && kind === 'core-rollback') return L('Проверка резервного ядра', 'Checking the backup core');
     if (step === 'test' && kind === 'rollback-config') return L('Проверка предыдущего конфига', 'Checking the previous config');
     if (step === 'delete' && kind === 'sub-delete') return L('Удаление подписки', 'Deleting the subscription');
-    if (step === 'rollback' && kind === 'failover') return L('Возврат прежнего сервера', 'Restoring the previous server');
     if (kind === 'core-install') {
       if (step === 'prepare') return L('Проверка, что уже установлено', 'Checking what is already installed');
       if (step === 'check') return L('Проверка ядра (xray version)', 'Checking the core (xray version)');
@@ -151,6 +154,9 @@
     fmTouched: false,
     sub: null,
     subEditing: false,
+    srvQuery: '',
+    srvFilter: '',
+    srvLimit: 40,
     afterJob: null,
   };
 
@@ -534,7 +540,7 @@
         : L('выключена', 'off');
       setKV($('s-kv'), [
         [L('Адрес', 'Address'), `${s.address || '?'}:${s.port || '?'}`],
-        [L('Из подписки', 'From the subscription'), s.sub_name],
+        [L('Название', 'Name'), s.sub_name],
         [L('Протокол', 'Protocol'), [s.protocol, s.network, s.security].filter(Boolean).join(' / ')],
         ['SNI', s.sni],
         [L('Отпечаток', 'Fingerprint'), s.fingerprint],
@@ -602,6 +608,7 @@
       $('btn-core-rollback').disabled = true;
       $('btn-core-delete').disabled = true;
     }
+    if (!(S.sub && S.sub.failover && S.sub.failover.searchable)) $('btn-fo-search').disabled = true;
   }
 
   // ---------- Журнал ----------
@@ -687,7 +694,7 @@
 
   async function tunnelCheck() {
     const box = $('tc-result');
-    await withBusy($('btn-tunnel'), L('Проверяю… (до 15 с)', 'Checking… (up to 15 s)'), async () => {
+    await withBusy($('btn-tunnel'), L('Проверяю… (до 20 с)', 'Checking… (up to 20 s)'), async () => {
       try {
         const r = await api('POST', '/tunnel-check', {});
         const kind = r.verdict === 'ok' ? 'ok' : (r.verdict === 'partial' ? 'warn' : 'bad');
@@ -801,10 +808,14 @@
       S.jsonLoaded = false;
       S.jsonDirty = false;
     }
-    // После переключения на сервер подписки — сразу проверить туннель.
+    // После переключения на сервер из списка — сразу проверить туннель; после применения по
+    // ссылке — добавить сервер в список.
     const after = S.afterJob;
     S.afterJob = null;
-    if (after && after.kind === 'sub-check' && j.kind === 'apply' && j.status === 'ok') subTunnelCheck(after.name);
+    if (after && j.kind === 'apply' && j.status === 'ok') {
+      if (after.kind === 'sub-check') subTunnelCheck(after.name);
+      if (after.kind === 'own-add') ownAddApplied(after.link);
+    }
     if (S.tab === 'servers') loadSub();
     refreshStatus();
     if (S.tab === 'updates') loadUpdates();
@@ -996,6 +1007,7 @@
       const d = await api('POST', '/config/apply', body);
       if (d.warnings && d.warnings.length) showCfgResult('warn', L('Применяется с предупреждениями:', 'Applying with warnings:'), d.warnings);
       else clear($('cfg-result'));
+      if (S.mode === 'link' && $('link-own').checked) S.afterJob = { kind: 'own-add', link: body.link };
       watchJob(d.job_id, 'apply');
     } catch (e) {
       handleActionError(e);
@@ -1009,20 +1021,24 @@
     if (ok) startJob('/config/rollback', {}, 'rollback-config');
   }
 
-  // ---------- Серверы (подписка) ----------
+  // ---------- Серверы: подписка, свои серверы, автопереключение ----------
   const FO_STATES = {
     ok: L('сервер отвечает', 'the server responds'),
     suspect: L('сервер не ответил на проверку — перепроверяю', 'the server did not answer the check, rechecking'),
     offline: L('у роутера нет интернета — серверы не переключаются', 'the router has no internet, servers are not switched'),
     nocurl: L('не запускается curl — проверить серверы нельзя', 'curl does not start, servers cannot be checked'),
-    switching: L('ищет работающий сервер…', 'looking for a working server…'),
-    gave_up: L('перестало переключать: за час уже было 3 переключения', 'stopped switching: there were already 3 switches within an hour'),
+    switching: L('ищет рабочий сервер…', 'looking for a working server…'),
+    waiting: L('рабочий сервер пока не нашёлся', 'no working server has been found yet'),
     busy: L('ждёт окончания операции панели', 'waiting for a panel operation to finish'),
     idle: L('ждёт, пока заработает Xray', 'waiting for Xray to start working'),
     na: L('переключить нельзя', 'cannot switch'),
     off: L('выключено', 'off'),
   };
   const NET_NAMES = { tcp: 'TCP', ws: 'WebSocket', grpc: 'gRPC', xhttp: 'XHTTP', httpupgrade: 'HTTPUpgrade' };
+  // Серверов больше SRV_MANY — появляются поиск и выбор страны, а текущий сервер и
+  // избранные показаны сверху. Строк сразу — SRV_PAGE, остальные — кнопкой.
+  const SRV_MANY = 10;
+  const SRV_PAGE = 40;
 
   async function loadSub() {
     try {
@@ -1043,20 +1059,31 @@
 
   function renderSub(d) {
     const alerts = $('sub-alerts');
+    const any = (d.servers || []).length > 0;
     clear(alerts);
-    if (!d.configured) {
-      S.subEditing = false;
-      $('sub-main').hidden = true;
-      $('sub-add').hidden = false;
-      $('btn-sub-cancel').hidden = true;
-      $('sub-add-title').textContent = L('Подписка провайдера', 'Provider subscription');
-      if (d.error) alerts.append(notice('bad', null, null, h('p', null, d.error)));
-      updateLocks();
-      return;
-    }
-    $('sub-main').hidden = false;
-    $('sub-add').hidden = !S.subEditing;
+    if (!d.configured) S.subEditing = false;
+    $('sub-card').hidden = !d.configured;
+    $('auto-card').hidden = !any;
+    $('sub-add').hidden = d.configured && !S.subEditing;
+    $('sub-add').classList.toggle('wide', S.subEditing || !any);
+    $('btn-sub-cancel').hidden = !S.subEditing;
+    if (!d.configured) $('sub-add-title').textContent = L('Подписка провайдера', 'Provider subscription');
+    if (d.error) alerts.append(notice('bad', null, null, h('p', null, d.error)));
+    if (d.configured) renderSubCard(d, alerts);
 
+    $('sub-auto-update-row').hidden = !d.configured;
+    $('sub-auto-update').checked = !!d.prefs.auto_update;
+    $('sub-auto-update-text').textContent =
+      L(`Обновлять список серверов (раз в ${d.interval_hours || 12} ч — как советует провайдер)`, `Update the server list (every ${d.interval_hours || 12} h, as the provider recommends)`);
+    $('sub-auto-switch').checked = !!d.prefs.auto_switch;
+    $('sub-only-star').checked = !!d.prefs.only_star;
+    if (!any && !d.configured) $('own-box').open = true;
+    renderFailover(d);
+    renderServers(d);
+    updateLocks();
+  }
+
+  function renderSubCard(d, alerts) {
     for (const a of d.alerts || []) alerts.append(notice(a.level, null, null, h('p', null, a.text)));
     if (d.last_error) {
       alerts.append(notice('bad', L('Не удалось обновить подписку', 'Could not update the subscription'), null,
@@ -1098,86 +1125,250 @@
         h('a', { href: d.support_url, target: '_blank', rel: 'noopener noreferrer' }, d.support_url));
     }
     sup.hidden = !d.support_url;
-
-    $('sub-auto-update').checked = !!d.prefs.auto_update;
-    $('sub-auto-update-text').textContent =
-      L(`Обновлять список серверов (раз в ${d.interval_hours || 12} ч — как советует провайдер)`, `Update the server list (every ${d.interval_hours || 12} h, as the provider recommends)`);
-    $('sub-auto-switch').checked = !!d.prefs.auto_switch;
-    renderFailover(d);
-    renderServers(d);
-    updateLocks();
   }
 
   function renderFailover(d) {
     const fo = d.failover || {};
     const rows = [];
+    let why = fo.reason;
     if (!fo.enabled) {
       rows.push([L('Сейчас', 'Now'), L('проверка выключена в panel.conf (FAILOVER_INTERVAL=0)', 'checks are off in panel.conf (FAILOVER_INTERVAL=0)'), 'warn-text']);
     } else if (!d.prefs.auto_switch) {
       rows.push([L('Сейчас', 'Now'), L('выключено', 'off')]);
     } else if (!fo.ready) {
-      rows.push([L('Сейчас', 'Now'), L(`не действует: ${fo.reason}`, `not active: ${fo.reason}`), 'warn-text']);
+      rows.push([L('Сейчас', 'Now'), L(`не действует: ${why}`, `not active: ${why}`), 'warn-text']);
+      why = null;
     } else {
       let st = FO_STATES[fo.state] || L('ждёт первой проверки', 'waiting for the first check');
       if (fo.state === 'ok' && fo.checked) st += L(` (проверено ${fmtTime(fo.checked)})`, ` (checked ${fmtTime(fo.checked)})`);
-      const cls = fo.state === 'ok' ? 'ok' : (['gave_up', 'offline', 'nocurl', 'na'].includes(fo.state) ? 'warn-text' : null);
+      if (fo.state === 'waiting') {
+        const min = Math.max(1, Math.round((fo.next_in || 0) / 60));
+        st += L(` — поищу ещё раз примерно через ${min} мин`, `; will search again in about ${min} min`);
+      }
+      const cls = fo.state === 'ok' ? 'ok' : (['waiting', 'offline', 'nocurl', 'na'].includes(fo.state) ? 'warn-text' : null);
       rows.push([L('Сейчас', 'Now'), st, cls]);
     }
-    if (fo.last_switch) rows.push([L('Переключение', 'Last switch'), L(`${fmtTime(fo.last_switch)}; за час — ${fo.switches_hour || 0}`, `${fmtTime(fo.last_switch)}; within an hour: ${fo.switches_hour || 0}`)]);
+    if (!fo.searchable && why) rows.push([L('Поиск', 'Search'), L(`невозможен: ${why}`, `not possible: ${why}`), 'warn-text']);
+    if (fo.last_search) rows.push([L('Последний поиск', 'Last search'), fmtTime(fo.last_search)]);
     setKV($('fo-kv'), rows);
-    $('fo-hint').textContent = fo.enabled
-      ? L(`Раз в ${fmtEvery(fo.interval)} панель проверяет, открываются ли сайты через текущий сервер. `, `Every ${fmtEvery(fo.interval)} the panel checks whether sites open through the current server. `)
-        + L('Если две проверки подряд не прошли, а напрямую интернет у роутера есть, панель пробует серверы ', 'If two checks in a row fail while the router has direct internet access, the panel tries the servers ')
-        + L('по порядку списка и оставляет первый, через который сайты открываются. Не больше 3 переключений в час. ', 'in list order and keeps the first one through which sites open. At most 3 switches per hour. ')
-        + L('Серверы без отметки «автовыбор» панель сама не выбирает.', 'The panel never picks servers without the “auto-pick” mark by itself.')
-      : L('Проверка туннеля выключена настройкой FAILOVER_INTERVAL=0 в panel.conf.', 'Tunnel checks are turned off by FAILOVER_INTERVAL=0 in panel.conf.');
+    const auto = fo.enabled && d.prefs.auto_switch;
+    $('fo-hint').textContent = (auto
+      ? L(`Раз в ${fmtEvery(fo.interval)} панель проверяет, открываются ли сайты через текущий сервер. После двух неудач подряд она ищет рабочий: `, `Every ${fmtEvery(fo.interval)} the panel checks whether sites open through the current server. After two failures in a row it looks for a working one: `)
+      : L('Кнопка запускает поиск рабочего сервера: ', 'The button starts a search for a working server: '))
+      + L('сначала среди избранных и в той же стране, потом среди остальных с отметкой «автовыбор». ', 'first among the favorites and in the same country, then among the rest with the “auto-pick” mark. ')
+      + L('Туннель всё это время остаётся на прежнем сервере и переключается один раз — на уже проверенный.', 'All this time the tunnel stays on the current server and then switches once, to a server that has already been checked.')
+      + (auto ? L(' Не нашёлся — панель обновит подписку и поищет ещё раз позже.', ' If none is found, the panel updates the subscription and searches again later.') : '');
     const ev = $('fo-events');
     clear(ev);
     for (const line of fo.events || []) ev.append(h('li', null, line));
   }
 
-  function renderServers(d) {
+  // --- Список серверов ---
+  // Страна — код из флага в названии: «DE». Название страны — на языке панели.
+  let regions = null;
+  try { regions = new Intl.DisplayNames([LANG], { type: 'region' }); } catch (e) { /* старый браузер */ }
+  function countryName(cc) {
+    try { return (regions && regions.of(cc)) || cc; } catch (e) { return cc; }
+  }
+  const countryFlag = (cc) => String.fromCodePoint(...Array.from(cc, (c) => 0x1F1A5 + c.charCodeAt(0)));
+
+  const searchText = (s) => s.toLowerCase().replace(/ё/g, 'е'); // i18n-ok: ищут и без «ё»
+  const isCurrent = (s) => s.active || !!(S.sub.active_stale && s.key === S.sub.active);
+
+  function serverMatches(s) {
+    const f = S.srvFilter;
+    if (f === 'star' ? !s.star : (f === 'own' ? !s.own : (f && s.cc !== f))) return false;
+    const text = searchText(`${s.name} ${s.address} ${s.cc ? countryName(s.cc) : ''}`);
+    return searchText(S.srvQuery).split(/\s+/).every((w) => text.includes(w));
+  }
+
+  // Строки списка по порядку: { title } — название раздела, { s } — сервер. Заголовки
+  // разделов из подписки показаны, только если под ними что-то есть.
+  function serverRows(d) {
+    const all = d.servers || [];
+    const real = all.filter((s) => !s.heading);
+    const rows = [];
+    const top = new Set();
+    if (real.length > SRV_MANY && !S.srvQuery.trim() && !S.srvFilter) {
+      for (const s of [...real.filter(isCurrent), ...real.filter((x) => x.star)]) top.add(s);
+      if (top.size) rows.push({ title: L('Текущий и избранные', 'Current and favorites') });
+      for (const s of top) rows.push({ s });
+    }
+    const sections = top.size > 0 || real.some((s) => s.own);
+    let titles = [];
+    let inHeadings = false;
+    let own = null;
+    for (const s of all) {
+      if (s.heading) {
+        if (!inHeadings) titles = [];
+        inHeadings = true;
+        titles.push(s.name);
+        continue;
+      }
+      if (sections && own !== !!s.own) {
+        own = !!s.own;
+        const name = d.title ? L(`Подписка «${d.title}»`, `Subscription “${d.title}”`) : L('Подписка', 'Subscription');
+        titles = [own ? L('Свои серверы', 'Your own servers') : name, ...(inHeadings ? titles : [])];
+      }
+      inHeadings = false;
+      if (top.has(s) || !serverMatches(s)) continue;
+      for (const title of titles) rows.push({ title });
+      titles = [];
+      rows.push({ s });
+    }
+    return rows;
+  }
+
+  // Отметки сохраняются по очереди: каждый запрос перечитывает и пишет один и тот же
+  // файл. Список при этом не перерисовывается, чтобы строки не прыгали под пальцем.
+  let marks = Promise.resolve();
+  let marksLeft = 0;
+  function setMark(s, patch, paint) {
+    const old = { star: s.star, excluded: s.excluded };
+    if ('star' in patch) s.star = patch.star;
+    if ('auto' in patch) s.excluded = !patch.auto;
+    paint();
+    marksLeft += 1;
+    marks = marks.then(async () => {
+      try {
+        await api('POST', '/sub/server', { key: s.key, ...patch });
+      } catch (e) {
+        Object.assign(s, old);
+        paint();
+        showError(e);
+      }
+      marksLeft -= 1;
+      if (marksLeft) return;
+      try {
+        const d = await api('GET', '/sub');
+        S.sub.failover = d.failover;
+        renderFailover(S.sub);
+        renderFilter(S.sub);
+        updateLocks();
+      } catch (e) { /* покажет следующая загрузка вкладки */ }
+    });
+  }
+
+  function serverRow(s, d) {
+    const cur = !!s.active;
+    const stale = !cur && isCurrent(s);
+    const star = h('button', { type: 'button', class: 'star' });
+    const cb = h('input', { type: 'checkbox' });
+    const li = h('li', { class: 'server' + (cur ? ' active' : '') });
+    const paint = () => {
+      star.textContent = s.star ? '★' : '☆';
+      star.title = s.star ? L('Убрать из избранного', 'Remove from favorites') : L('В избранное: панель пробует такие серверы первыми', 'Add to favorites: the panel tries such servers first');
+      star.setAttribute('aria-pressed', String(!!s.star));
+      star.setAttribute('aria-label', L(`Избранный: ${s.name}`, `Favorite: ${s.name}`));
+      cb.checked = !s.excluded;
+      li.classList.toggle('excluded', !!s.excluded);
+    };
+    star.addEventListener('click', () => setMark(s, { star: !s.star }, paint));
+    cb.addEventListener('change', () => setMark(s, { auto: cb.checked }, paint));
+    paint();
+
+    const meta = [`${s.address}:${s.port}`, NET_NAMES[s.network] || s.network, s.security,
+      s.flow ? 'Vision' : null].filter(Boolean).join(' · ');
+    const name = h('div', { class: 'server-name' }, s.name,
+      cur ? h('span', { class: 'badge ok' }, L('сейчас', 'current')) : null,
+      stale ? h('span', { class: 'badge warn' }, L('настройки изменились', 'settings changed')) : null);
+    const side = h('div', { class: 'server-side' },
+      h('label', { class: 'check', title: L('Панель может выбрать этот сервер автоматически', 'The panel may pick this server automatically') }, cb, L('автовыбор', 'auto-pick')));
+    let del = null;
+    if (s.own) {
+      del = h('button', { type: 'button', class: 'icon-btn', title: L('Удалить из списка', 'Remove from the list'), 'aria-label': L(`Удалить из списка: ${s.name}`, `Remove from the list: ${s.name}`) }, '✕');
+      del.addEventListener('click', () => ownDelete(s));
+    }
+    const btn = h('button', { type: 'button', class: 'btn', 'data-busy-lock': true },
+      cur ? L('Переподключить', 'Reconnect') : (stale ? L('Обновить', 'Update') : L('Подключить', 'Connect')));
+    btn.addEventListener('click', () => subApply(s, d));
+    side.append(btn);
+    li.append(star, h('div', { class: 'server-main' }, name, h('div', { class: 'server-meta' }, meta)), ...(del ? [del] : []), side);
+    return li;
+  }
+
+  // Что показать: все, избранные, свои или одна страна.
+  function renderFilter(d) {
+    const real = (d.servers || []).filter((s) => !s.heading);
+    const countries = new Map();
+    for (const s of real) if (s.cc) countries.set(s.cc, (countries.get(s.cc) || 0) + 1);
+    const count = (key) => real.filter((s) => s[key]).length;
+    const options = [['', L(`Все серверы (${real.length})`, `All servers (${real.length})`)]];
+    if (count('star')) options.push(['star', L(`★ Избранные (${count('star')})`, `★ Favorites (${count('star')})`)]);
+    if (count('own') && d.configured) options.push(['own', L(`Свои (${count('own')})`, `Your own (${count('own')})`)]);
+    options.push(...[...countries].map(([cc, n]) => [cc, `${countryFlag(cc)} ${countryName(cc)} (${n})`, countryName(cc)])
+      .sort((a, b) => a[2].localeCompare(b[2], LANG)));
+    if (!options.some(([v]) => v === S.srvFilter)) S.srvFilter = '';
+    const sel = $('srv-filter');
+    clear(sel);
+    for (const [value, text] of options) sel.append(h('option', { value }, text));
+    sel.value = S.srvFilter;
+  }
+
+  function renderList() {
+    const d = S.sub;
+    const rows = serverRows(d);
     const list = $('sub-servers');
     clear(list);
-    const servers = d.servers || [];
-    setBadge($('sub-count'), '', String(servers.length));
+    let left = S.srvLimit;
+    let more = 0;
+    for (const row of rows) {
+      if (row.s && left > 0) {
+        left -= 1;
+        list.append(serverRow(row.s, d));
+      } else if (row.s) {
+        more += 1;
+      } else if (left > 0) {
+        list.append(h('li', { class: 'server-title' }, row.title));
+      }
+    }
+    $('srv-none').hidden = rows.length > 0 || !(d.servers || []).length;
+    const btn = $('btn-srv-more');
+    btn.hidden = more === 0;
+    btn.textContent = L(`Показать ещё (осталось ${more})`, `Show more (${more} left)`);
+    updateLocks();
+  }
+
+  function renderServers(d) {
+    const servers = (d.servers || []).filter((s) => !s.heading);
+    setBadge($('sub-count'), '', servers.length ? String(servers.length) : '');
     const note = $('sub-note');
     clear(note);
-    if (!d.active && servers.length) {
+    if (d.no_config && servers.length) {
+      note.append(notice('warn', null, null, h('p', null,
+        L('Сервер ещё не выбран: нажмите «Подключить» у любого из списка.', 'No server is chosen yet: click “Connect” next to any server in the list.'))));
+    } else if (!d.active && servers.length) {
       note.append(notice('warn', null, null, h('p', null,
         L('Сейчас работает сервер не из этого списка, поэтому автопереключение не действует. ', 'The current server is not from this list, so failover is not active. ')
-        + L('Чтобы оно заработало, подключите сервер из списка.', 'To enable it, connect a server from the list.'))));
+        + L('Чтобы оно заработало, подключите сервер из списка или добавьте в него текущий по его ссылке.', 'To enable it, connect a server from the list or add the current one to it by its link.'))));
     } else if (d.active_stale) {
       note.append(notice('warn', null, null, h('p', null,
         L('Провайдер изменил настройки текущего сервера. Сейчас работают прежние; чтобы применить новые, ', 'The provider changed the settings of the current server. The old ones are still in use; to apply the new ones, ')
         + L('нажмите «Обновить» у отмеченного сервера.', 'press “Update” next to the marked server.'))));
     }
-    if (d.custom_parts && d.custom_parts.length) {
+    if (servers.length && d.custom_parts && d.custom_parts.length) {
       note.append(notice('warn', null, null, h('p', null,
         L(`В текущем конфиге есть ручные настройки (${d.custom_parts.join('; ')}). При переключении на сервер `, `The current config has manual settings (${d.custom_parts.join('; ')}). Switching to a server `)
         + L('из списка они пропадут, поэтому автопереключение такой конфиг не трогает.', 'from the list would lose them, so failover leaves such a config alone.'))));
     }
     if (d.skipped) note.append(h('p', { class: 'hint' }, L(`Пропущены: ${d.skipped}.`, `Skipped: ${d.skipped}.`)));
-    for (const s of servers) {
-      const isCur = !!s.active;
-      const stale = !isCur && d.active_stale && s.key === d.active;
-      const meta = [`${s.address}:${s.port}`, NET_NAMES[s.network] || s.network, s.security,
-        s.flow ? 'Vision' : null].filter(Boolean).join(' · ');
-      const name = h('div', { class: 'server-name' }, s.name,
-        isCur ? h('span', { class: 'badge ok' }, L('сейчас', 'current')) : null,
-        stale ? h('span', { class: 'badge warn' }, L('настройки изменились', 'settings changed')) : null);
-      const cb = h('input', { type: 'checkbox', 'data-key': s.key });
-      cb.checked = !s.excluded;
-      cb.addEventListener('change', saveExcluded);
-      const side = h('div', { class: 'server-side' },
-        h('label', { class: 'check', title: L('Панель может выбрать этот сервер автоматически', 'The panel may pick this server automatically') }, cb, L('автовыбор', 'auto-pick')));
-      const btn = h('button', { type: 'button', class: 'btn', 'data-busy-lock': true },
-        isCur ? L('Переподключить', 'Reconnect') : (stale ? L('Обновить', 'Update') : L('Подключить', 'Connect')));
-      btn.addEventListener('click', () => subApply(s));
-      side.append(btn);
-      list.append(h('li', { class: 'server' + (isCur ? ' active' : '') + (s.excluded ? ' excluded' : '') },
-        h('div', { class: 'server-main' }, name, h('div', { class: 'server-meta' }, meta)), side));
+    const many = servers.length > SRV_MANY;
+    $('srv-tools').hidden = !many;
+    if (!many) {
+      S.srvQuery = '';
+      S.srvFilter = '';
+      $('srv-search').value = '';
     }
+    renderFilter(d);
+    renderList();
+  }
+
+  // Поиск или фильтр изменились: список — с начала.
+  function filterServers() {
+    S.srvQuery = $('srv-search').value;
+    S.srvFilter = $('srv-filter').value;
+    S.srvLimit = SRV_PAGE;
+    renderList();
   }
 
   async function subSet() {
@@ -1202,6 +1393,7 @@
   function subEdit(show) {
     S.subEditing = show;
     $('sub-add').hidden = !show;
+    $('sub-add').classList.toggle('wide', show);
     $('btn-sub-cancel').hidden = !show;
     $('sub-add-title').textContent = L('Новая ссылка на подписку', 'New subscription link');
     $('sub-url').value = '';
@@ -1209,15 +1401,76 @@
   }
 
   async function subDelete() {
+    const own = ((S.sub && S.sub.servers) || []).some((s) => s.own);
     const ok = await confirmBox(L('Удалить подписку?', 'Delete the subscription?'),
-      L('Список серверов и настройки автопереключения будут удалены. Текущий сервер продолжит работать.', 'The server list and the failover settings will be deleted. The current server will keep working.'), L('Удалить', 'Delete'), true);
+      (own
+        ? L('Серверы подписки пропадут из списка, свои серверы останутся. ', 'The subscription servers will disappear from the list, your own servers will stay. ')
+        : L('Список серверов и настройки автопереключения будут удалены. ', 'The server list and the failover settings will be deleted. '))
+      + L('Текущий сервер продолжит работать.', 'The current server will keep working.'), L('Удалить', 'Delete'), true);
     if (ok) startJob('/sub/delete', {}, 'sub-delete');
   }
 
-  async function subApply(s) {
-    const d = S.sub || {};
-    let text = L('Xray перезапустится, туннель прервётся на несколько секунд. Если сервер не заработает, ', 'Xray will restart and the tunnel will be interrupted for a few seconds. If the server does not work, ')
-      + L('панель сама вернёт предыдущий конфиг.', 'the panel will restore the previous config by itself.');
+  async function ownAdd() {
+    const ta = $('own-links');
+    const box = $('own-result');
+    clear(box);
+    if (!ta.value.trim()) {
+      toast(L('Вставьте ссылку vless://', 'Paste a vless:// link'), 'bad');
+      return;
+    }
+    await withBusy($('btn-own-add'), L('Добавляю…', 'Adding…'), async () => {
+      try {
+        const d = await api('POST', '/servers/add', { links: ta.value });
+        const done = [];
+        if (d.added.length) done.push(L(`Добавлено: ${d.added.length}`, `Added: ${d.added.length}`));
+        if (d.known) done.push(L(`Уже есть в списке: ${d.known}`, `Already in the list: ${d.known}`));
+        toast(done.join('. '), 'ok');
+        // В ссылках — ключи доступа: в поле они остаются, только если есть что исправить.
+        if (d.invalid.length) box.append(notice('warn', L('Не удалось разобрать:', 'Could not parse:'), d.invalid));
+        else ta.value = '';
+        await loadSub();
+      } catch (e) {
+        if (e.details && e.details.length) box.append(notice('bad', e.message, e.details));
+        else showError(e);
+      }
+    });
+  }
+
+  async function ownDelete(s) {
+    const ok = await confirmBox(L(`Удалить «${s.name}»?`, `Remove “${s.name}”?`),
+      s.active
+        ? L('Сервер пропадёт из списка. Он сейчас подключён и продолжит работать, но автопереключение действовать не будет.', 'The server will disappear from the list. It is connected now and will keep working, but failover will not be active.')
+        : L('Сервер пропадёт из списка. Вернуть его можно по той же ссылке.', 'The server will disappear from the list. You can add it back by the same link.'),
+      L('Удалить', 'Delete'), true);
+    if (!ok) return;
+    try {
+      await api('POST', '/servers/delete', { key: s.key });
+      toast(L('Удалён', 'Removed'), 'ok');
+    } catch (e) {
+      showError(e);
+    }
+    loadSub();
+  }
+
+  // Конфиг применён по ссылке с вкладки «Конфиг»: добавить сервер и в список, если его
+  // там ещё нет, — иначе автопереключение не действует.
+  async function ownAddApplied(link) {
+    try {
+      const d = await api('GET', '/sub');
+      if (d.active && !d.active_stale) return;
+      const r = await api('POST', '/servers/add', { links: link });
+      if (r.added.length) toast(L(`Сервер «${r.added[0]}» добавлен в список на вкладке «Серверы»`, `Server “${r.added[0]}” is added to the list on the “Servers” tab`), 'ok');
+      if (S.tab === 'servers') loadSub();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function subApply(s, d) {
+    let text = d.no_config
+      ? L('Панель создаст конфиг Xray с этим сервером и запустит Xray.', 'The panel will create an Xray config with this server and start Xray.')
+      : L('Xray перезапустится, туннель прервётся на несколько секунд. Если сервер не заработает, ', 'Xray will restart and the tunnel will be interrupted for a few seconds. If the server does not work, ')
+        + L('панель сама вернёт предыдущий конфиг.', 'the panel will restore the previous config by itself.');
     if (d.custom_parts && d.custom_parts.length) text += L(' Ручные настройки текущего конфига пропадут.', ' The manual settings of the current config will be lost.');
     // По умолчанию — как выберет и автопереключение: для XHTTP выключена, для остальных включена.
     const xhttp = s.network === 'xhttp';
@@ -1264,20 +1517,6 @@
     try {
       await api('POST', '/sub/prefs', { [name]: value });
       toast(value ? L('Включено', 'On') : L('Выключено', 'Off'), 'ok');
-    } catch (e) {
-      showError(e);
-    }
-    loadSub();
-  }
-
-  async function saveExcluded() {
-    const exclude = [];
-    for (const cb of $('sub-servers').querySelectorAll('input[data-key]')) {
-      if (!cb.checked) exclude.push(cb.dataset.key);
-    }
-    try {
-      await api('POST', '/sub/prefs', { exclude });
-      toast(L('Сохранено', 'Saved'), 'ok');
     } catch (e) {
       showError(e);
     }
@@ -1585,7 +1824,13 @@
     on('btn-sub-delete', subDelete);
     $('sub-auto-update').addEventListener('change', (ev) => savePref('auto_update', ev.target.checked));
     $('sub-auto-switch').addEventListener('change', (ev) => savePref('auto_switch', ev.target.checked));
+    $('sub-only-star').addEventListener('change', (ev) => savePref('only_star', ev.target.checked));
     $('sub-url').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') subSet(); });
+    on('btn-fo-search', () => startJob('/sub/search', {}, 'failover'));
+    on('btn-own-add', ownAdd);
+    on('btn-srv-more', () => { S.srvLimit += SRV_PAGE; renderList(); });
+    $('srv-search').addEventListener('input', filterServers);
+    $('srv-filter').addEventListener('change', filterServers);
     on('sheet-close', closeSheet);
     for (const id of ['fm-enabled', 'fm-packets', 'fm-length', 'fm-delay']) {
       $(id).addEventListener('input', () => { S.fmTouched = true; });

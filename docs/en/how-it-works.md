@@ -41,7 +41,8 @@ manages only Xray: its config, its core and how it starts.
 | `/opt/etc/xray-panel/htdigest` | the login and the password hash (`600` permissions) |
 | `/opt/etc/xray-panel/lang` | the [panel language](settings.md#language): `ru` or `en` |
 | `/opt/etc/xray-panel/lighttpd.conf` | the panel web server config (the installer builds it) |
-| `/opt/etc/xray-panel/subscription.json` | the subscription: the link and the server list (`600` permissions); next to it, `subscription.prefs` (auto-update, failover, “auto-pick”) and `subscription.active` (which subscription server is connected) |
+| `/opt/etc/xray-panel/subscription.json` | the subscription: the link and the server list (`600` permissions); next to it, `subscription.prefs` (auto-update, failover, favorites, “auto-pick”) and `subscription.active` (which server from the list is connected) |
+| `/opt/etc/xray-panel/servers.json` | [your own servers](manual.md#your-own-servers) added by links (`600` permissions) |
 | `/opt/etc/xray-panel/.update`, `.packages` | marks meaning “the panel files (packages) are being replaced”; they exist only during an update |
 | `/opt/etc/init.d/S85xray-panel` | starts the panel; it also restores the previous version if an update was interrupted |
 | `/opt/tmp/xray-panel-pkgs` | a copy of the previous packages, only while they are being upgraded |
@@ -64,6 +65,37 @@ script and the backups are first written to a temporary file next to the old one
 only a finished file replaces it, as a whole. There is no such thing as a half-written
 config. If a file is damaged in some other way and Xray does not start, the
 [watchdog](manual.md#watchdog) restores the backup.
+
+## Looking for a working server
+
+This is how the panel looks for a server when the current one stops responding (what you
+see on the screen is described in the [“User guide”](manual.md#failover)).
+
+1. **A quick check of addresses.** A large subscription has hundreds of servers, but
+   usually only a few dozen addresses. One `curl` process opens connections to all of them
+   at once and checks whether the TLS handshake completes, with the same site name (SNI)
+   as the server has. On Keenetic Viva this takes from 10 to 30 seconds: the more addresses
+   are silent, the longer. This check only sets the order: addresses that respond come
+   first.
+2. **The real check.** A temporary Xray runs next to the working one. It holds up to
+   8 servers, each with its own local port on `127.0.0.1` (starting from 21700) for the
+   variant with fragmentation and another one for the variant without it. Through each
+   port `curl` downloads 64 KB (`DATA_CHECK_URL`). A server is suitable if at least 40 KB
+   arrive: with some servers the connection stalls after the first 16–20 KB. Such a server
+   is taken only if there is nothing better and the current one does not respond at all.
+3. **The switch.** The working Xray is restarted once, with a server that has already been
+   checked, with a backup of the config and a check that sites open. Until then the tunnel
+   stays on the current server.
+
+One search checks up to 24 servers (3 groups). The first group is always the best ones in the
+order, and the next groups take those that have not been reached yet: this way, several
+searches cover the whole list.
+
+The temporary Xray runs for a short time and shares the program code with the working one,
+so it needs little memory: on Keenetic Viva, available memory drops by about 10 MB during
+a search. If there is very little memory (less than 16 MB available and less than 64 MB
+free in swap) or the temporary Xray did not start, the panel tries one group of servers on
+the working one, one by one.
 
 ## Updating without risk
 
@@ -131,8 +163,11 @@ the form; the previous file stays as `config.json.bak`.
   `FAILOVER_INTERVAL=0`): then the panel itself trims the log when you open it, nobody
   restarts a crashed Xray, and the subscription is not updated automatically. The panel
   then learns about new versions only from the button.
-- With a subscription, the watchdog downloads the server list once every few hours, and
-  for failover it makes a short HTTPS request through the tunnel every 2 minutes: about
-  6 KB, roughly 130 MB a month. Without a subscription, with failover turned off, or
-  when failover cannot work (the current server is not from the subscription), there
-  are no such requests.
+- With a subscription, the watchdog downloads the server list once every few hours. For
+  failover it makes a short HTTPS request through the tunnel every 2 minutes (about 6 KB,
+  roughly 130 MB a month) and downloads 64 KB once an hour (about 50 MB a month). With
+  failover turned off, or when it cannot work (for example, the current server is not in
+  the list), there are no such requests.
+- [Looking for a working server](#looking-for-a-working-server) uses up to a few megabytes
+  and keeps the processor busy for a minute or two. Temporary files are in `/tmp`; only the
+  config of the server that was found is written to the USB drive.

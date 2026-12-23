@@ -462,7 +462,9 @@ job_sub_delete() {
     xp_steps "delete"
     xp_running delete "Удаляю подписку…" \
         "Deleting the subscription…"
-    rm -f "$SUB_FILE" "$SUB_PREFS" "$SUB_ACTIVE" "$SUB_STATE" "$FAILOVER_STATE"
+    rm -f "$SUB_FILE" "$SUB_STATE"
+    # Своим серверам пользователя нужны и выбор, и запись о текущем сервере.
+    [ -f "$OWN_FILE" ] || rm -f "$SUB_PREFS" "$SUB_ACTIVE" "$FAILOVER_STATE"
     if [ -f "$SUB_FILE" ]; then
         xp_finish failed delete "Не удалось удалить файл подписки $SUB_FILE." \
             "Could not delete the subscription file $SUB_FILE."
@@ -472,81 +474,258 @@ job_sub_delete() {
         "The subscription is deleted. The current server keeps working."
 }
 
+# --- Автопереключение: поиск рабочего сервера ----------------------------------
+#
+# Сайты через текущий сервер не открываются (так решил сторож). Серверы проверяются, не
+# трогая рабочий Xray (lib/scout.lua, bin/scout.lua): сначала — какие адреса вообще
+# отвечают, затем группами — через временный Xray. Рабочий переключается один раз, на
+# уже проверенный сервер. Временный не запустился (мало памяти, ядро не приняло конфиг) —
+# серверы одной группы пробует по очереди сам рабочий Xray.
+
+# Групп серверов за один поиск (в группе — до 8) и как часто можно обновлять подписку.
+FO_GROUPS=3
+FO_REFRESH=1800
+
 fo_cleanup() {
-    rm -f "$RUN_DIR/xray-panel-candidate.$JOB_ID-"*.json "$RUN_DIR/xray-panel-failover.$JOB_ID"
+    xp_scout_stop
+    rm -f "$RUN_DIR/xray-panel-candidate.$JOB_ID-"*.json "$RUN_DIR/xray-panel-scout.$JOB_ID".*
 }
 
-# Сервер не отвечает (так решил сторож): перебрать серверы подписки по порядку
-# (кандидатов и их конфиги готовит sub.lua candidates). Каждый — проверка
-# Xray, запуск и проверка, что через сервер открываются сайты. Ни один
-# не заработал — вернуть прежний конфиг.
-job_failover() {
-    xp_steps "select switch probe"
-    xp_running select "Выбираю сервер из подписки…" \
-        "Choosing a server from the subscription…"
-    _fo_list=$RUN_DIR/xray-panel-failover.$JOB_ID
-    if ! "$LUA_BIN" "$XP_SELF_DIR/sub.lua" candidates "$JOB_ID" </dev/null >"$_fo_list" 2>>"$JOB_LOG" 9>&-; then
-        _fo_msg=$(head -n 1 "$_fo_list")
-        fo_cleanup
-        xp_finish failed select "Переключить сервер нельзя: ${_fo_msg:-нет данных о подписке}." \
-            "Cannot switch the server: ${_fo_msg:-no subscription data}."
-        return 1
+# Команда bin/scout.lua: вывод — в файл $FO_OUT.
+fo_lua() {
+    "$LUA_BIN" "$XP_SELF_DIR/scout.lua" "$@" </dev/null >"$FO_OUT" 2>>"$JOB_LOG" 9>&-
+}
+
+# Событие о неудаче — только после первого поиска: дальше они повторяются, пока связи
+# нет, и вытеснили бы из журнала всё остальное.
+fo_event_once() {
+    _fe_n=$(xp_kv_get "$FAILOVER_STATE" searches)
+    case $_fe_n in '' | *[!0-9]*) _fe_n=1 ;; esac
+    [ "$_fe_n" -gt 1 ] || xp_guard_event "$1" "$2"
+}
+
+# Проверить группу через временный Xray (порт — $1). 0 — есть рабочие серверы (список —
+# в $FO_OUT), 1 — нет (в $FO_OUT — строка для журнала), 2 — временный Xray не запустился.
+fo_scout() {
+    if ! xp_scout_memory; then
+        xp_log "Для временного Xray мало свободной памяти" "Not enough free memory for a temporary Xray"
+        return 2
     fi
-    _fo_total=$(grep -c . "$_fo_list")
-    _fo_i=0
-    _fo_backed=0
-    while [ "$_fo_i" -lt "$_fo_total" ]; do
-        _fo_i=$((_fo_i + 1))
-        # Строка: номер<TAB>ключ<TAB>название (без управляющих символов).
-        _fo_line=$(sed -n "${_fo_i}p" "$_fo_list")
-        _fo_n=${_fo_line%%"$XP_TAB"*}
-        _fo_rest=${_fo_line#*"$XP_TAB"}
-        _fo_key=${_fo_rest%%"$XP_TAB"*}
-        _fo_name=${_fo_rest#*"$XP_TAB"}
-        case $_fo_n in '' | *[!0-9]*) continue ;; esac
-        _fo_cand=$RUN_DIR/xray-panel-candidate.$JOB_ID-$_fo_n.json
-        xp_running switch "Пробую сервер «$_fo_name» ($_fo_i из $_fo_total)…" \
-            "Trying server “$_fo_name” ($_fo_i of $_fo_total)…"
-        if ! xp_xray_test "$_fo_cand"; then
-            xp_log "Xray отклонил конфиг сервера «$_fo_name» — пропускаю" \
-                "Xray rejected the config of server “$_fo_name”, skipping it"
+    _fc_log=$RUN_DIR/xray-panel-scout.$JOB_ID.log
+    if ! xp_scout_start "$RUN_DIR/xray-panel-scout.$JOB_ID.json" "$_fc_log" "$1"; then
+        xp_scout_stop
+        xp_log "Временный Xray не запустился:" "The temporary Xray did not start:"
+        tail -n 3 "$_fc_log" 2>/dev/null | xp_redact >>"$JOB_LOG"
+        return 2
+    fi
+    _fc_rc=1
+    fo_lua probe "$JOB_ID" && _fc_rc=0
+    xp_scout_stop
+    return "$_fc_rc"
+}
+
+# Поищет ли панель снова сама: поиск по кнопке работает и с выключенным
+# автопереключением. Продолжения для итога и для события — в FO_AGAIN и FO_LATER.
+fo_again() {
+    FO_AGAIN=""
+    FO_LATER=""
+    [ "$FAILOVER_INTERVAL" -gt 0 ] && [ "$(xp_kv_get "$SUB_PREFS" auto_switch)" != 0 ] || return 0
+    xp_tr " Панель поищет ещё раз сама." " The panel will search again by itself."
+    FO_AGAIN=$XP_T
+    xp_tr ", поищу ещё раз позже" "; will search again later"
+    FO_LATER=$XP_T
+}
+
+# Никто не ответил: возможно, у провайдера уже другие адреса серверов. Туннель не
+# работает, поэтому подписка скачивается напрямую. 0 — в ней появились новые серверы.
+fo_refresh() {
+    [ -f "$SUB_FILE" ] && [ "$(xp_kv_get "$SUB_PREFS" auto_update)" != 0 ] || return 1
+    _fr_last=$(xp_kv_get "$SUB_STATE" last_try)
+    case $_fr_last in '' | *[!0-9]*) _fr_last=0 ;; esac
+    _fr_age=$(($(xp_now) - _fr_last))
+    # Отрицательный возраст — часы переводили назад.
+    if [ "$_fr_age" -ge 0 ] && [ "$_fr_age" -lt "$FO_REFRESH" ]; then return 1; fi
+    xp_running select "Рабочий сервер пока не найден — обновляю подписку…" \
+        "No working server yet, updating the subscription…"
+    _fr_out=$RUN_DIR/xray-panel-sub-out.$JOB_ID
+    "$LUA_BIN" "$XP_SELF_DIR/sub.lua" update "$JOB_ID" stored direct </dev/null >"$_fr_out" 2>&1 9>&-
+    _fr_rc=$?
+    xp_lua_report "$_fr_out"
+    xp_log "$LR_MSG"
+    [ "$_fr_rc" = 0 ] || return 1
+    chmod 600 "$SUB_FILE" 2>/dev/null
+    xp_fsync "$SUB_FILE"
+    _fr_rc=0
+    fo_lua start "$JOB_ID" fresh || _fr_rc=1
+    xp_log "$(cat "$FO_OUT")"
+    return "$_fr_rc"
+}
+
+# Кандидат из строки номер $1 файла $FO_OUT (что в ней — см. bin/scout.lua).
+fo_line() {
+    IFS=$XP_TAB read -r FL_N FL_KEY FL_FRAG FL_CUR FL_GRADE FL_NAME <<EOF
+$(sed -n "${1}p" "$FO_OUT")
+EOF
+}
+
+# Туннель работает: убрать временное, записать событие и итог.
+# fo_done "событие" "event" "итог" "result"
+fo_done() {
+    fo_cleanup
+    xp_guard_event "автопереключение: $1" "failover: $2"
+    xp_finish ok probe "$3" "$4"
+}
+
+# Переключить рабочий Xray на сервер из списка $FO_OUT — на первый, через который
+# открываются сайты. 0 — готово (итог записан). FO_BACKED=1 — конфиг менялся, прежний —
+# в .bak.
+fo_switch() {
+    fo_line 1
+    # Пока шёл поиск, туннель мог заработать сам. А частичный сервер нужен, только если
+    # туннель не отвечает совсем.
+    if { [ "$FL_CUR" = cur ] || [ "$FL_GRADE" = part ]; } && xp_probe_socks; then
+        if [ "$FL_GRADE" = part ]; then
+            xp_log "Текущий сервер отвечает не хуже — остаюсь на нём" \
+                "The current server responds no worse, staying on it"
+            return 1
+        fi
+        if xp_probe_data; then
+            rm -f "$SCOUT_TRIED"
+            fo_done "текущий сервер «$FL_NAME» работает — переключать не понадобилось" \
+                "the current server “$FL_NAME” works, no switch was needed" \
+                "Текущий сервер «$FL_NAME» работает — переключать не понадобилось." \
+                "The current server “$FL_NAME” works, no switch was needed."
+            return 0
+        fi
+    fi
+    _fs_total=$(grep -c . "$FO_OUT")
+    _fs_i=0
+    while [ "$_fs_i" -lt "$_fs_total" ]; do
+        _fs_i=$((_fs_i + 1))
+        fo_line "$_fs_i"
+        case $FL_N in '' | *[!0-9]*) continue ;; esac
+        _fs_cand=$RUN_DIR/xray-panel-candidate.$JOB_ID-$FL_N.json
+        xp_running switch "Переключаюсь на сервер «$FL_NAME»…" \
+            "Switching to server “$FL_NAME”…"
+        if [ "$FL_FRAG" = on ]; then
+            xp_log "Фрагментация ClientHello включена" "ClientHello fragmentation is on"
+        else
+            xp_log "Фрагментация ClientHello выключена" "ClientHello fragmentation is off"
+        fi
+        if ! xp_xray_test "$_fs_cand"; then
+            xp_log "Xray отклонил конфиг сервера «$FL_NAME» — пропускаю" \
+                "Xray rejected the config of server “$FL_NAME”, skipping it"
             continue
         fi
-        if [ "$_fo_backed" = 0 ]; then
-            if [ -f "$XRAY_CONFIG" ] && ! xp_copy_secure "$XRAY_CONFIG" "$XRAY_CONFIG.bak"; then
-                fo_cleanup
-                xp_finish failed switch "Не удалось сохранить резервную копию конфига — ничего не изменено." \
-                    "Could not save the config backup; nothing was changed."
+        # Тот же сервер с той же фрагментацией — достаточно перезапуска.
+        _fs_same=1
+        if [ "$(xp_md5 "$_fs_cand")" != "$(xp_md5 "$XRAY_CONFIG")" ]; then
+            _fs_same=0
+            if [ "$FO_BACKED" = 0 ]; then
+                if ! xp_copy_secure "$XRAY_CONFIG" "$XRAY_CONFIG.bak"; then
+                    xp_log "Не удалось сохранить резервную копию конфига" "Could not save the config backup"
+                    return 1
+                fi
+                FO_BACKED=1
+            fi
+            if ! xp_install_config "$_fs_cand" "$XRAY_CONFIG"; then
+                xp_log "Не удалось записать конфиг сервера «$FL_NAME»" \
+                    "Could not write the config of server “$FL_NAME”"
                 return 1
             fi
-            _fo_backed=1
-        fi
-        if ! xp_install_config "$_fo_cand" "$XRAY_CONFIG"; then
-            xp_log "Не удалось записать конфиг сервера «$_fo_name»" \
-                "Could not write the config of server “$_fo_name”"
-            break
         fi
         xp_service restart
         if xp_wait_healthy "$APPLY_TIMEOUT"; then
-            xp_running probe "Проверяю, что через сервер «$_fo_name» открываются сайты…" \
-                "Checking that sites open through server “$_fo_name”…"
-            if xp_probe_socks; then
-                "$LUA_BIN" "$XP_SELF_DIR/sub.lua" activate "$_fo_key" </dev/null >/dev/null 2>>"$JOB_LOG" 9>&-
-                fo_cleanup
-                xp_guard_event "автопереключение: переключился на сервер «$_fo_name» — сайты открываются" \
-                    "failover: switched to server “$_fo_name”, sites open"
-                xp_finish ok probe "Переключился на сервер «$_fo_name»: через него открываются сайты. Прежний конфиг сохранён как резервная копия." \
-                    "Switched to server “$_fo_name”: sites open through it. The previous config is saved as the backup."
+            xp_running probe "Проверяю, что через сервер «$FL_NAME» открываются сайты…" \
+                "Checking that sites open through server “$FL_NAME”…"
+            # Сервер, который временный Xray не проверял, — ещё и на объём.
+            if xp_probe_socks && { [ "$FL_GRADE" != new ] || xp_probe_data; }; then
+                "$LUA_BIN" "$XP_SELF_DIR/sub.lua" activate "$FL_KEY" </dev/null >/dev/null 2>>"$JOB_LOG" 9>&-
+                if [ "$FL_GRADE" = part ]; then
+                    fo_done "переключился на сервер «$FL_NAME»: он отвечает, но соединение замирает — лучшего пока нет$FO_LATER" \
+                        "switched to server “$FL_NAME”: it responds, but connections stall, and there is no better one yet$FO_LATER" \
+                        "Переключился на сервер «$FL_NAME»: он отвечает, но соединение через него замирает. Лучшего пока нет.$FO_AGAIN" \
+                        "Switched to server “$FL_NAME”: it responds, but connections through it stall. There is no better one yet.$FO_AGAIN"
+                    return 0
+                fi
+                rm -f "$SCOUT_TRIED"
+                if [ "$_fs_same" = 1 ]; then
+                    fo_done "перезапустил Xray — через сервер «$FL_NAME» снова открываются сайты" \
+                        "restarted Xray, sites open through server “$FL_NAME” again" \
+                        "Перезапустил Xray: через текущий сервер «$FL_NAME» снова открываются сайты." \
+                        "Restarted Xray: sites open through the current server “$FL_NAME” again."
+                else
+                    fo_done "переключился на сервер «$FL_NAME» — сайты открываются" \
+                        "switched to server “$FL_NAME”, sites open" \
+                        "Переключился на сервер «$FL_NAME»: через него открываются сайты. Прежний конфиг сохранён как резервная копия." \
+                        "Switched to server “$FL_NAME”: sites open through it. The previous config is saved as the backup."
+                fi
                 return 0
             fi
         fi
-        xp_log "Сервер «$_fo_name» не заработал" \
-            "Server “$_fo_name” did not work"
+        xp_log "Сервер «$FL_NAME» не заработал" \
+            "Server “$FL_NAME” did not work"
     done
+    return 1
+}
+
+job_failover() {
+    xp_steps "select check switch probe"
+    FO_OUT=$RUN_DIR/xray-panel-scout.$JOB_ID.out
+    FO_BACKED=0
+    fo_again
+    xp_scout_reap
+    xp_running select "Проверяю, какие серверы отвечают…" \
+        "Checking which servers respond…"
+    if ! fo_lua start "$JOB_ID"; then
+        _fo_msg=$(head -n 1 "$FO_OUT")
+        fo_cleanup
+        xp_finish failed select "Переключить сервер нельзя: ${_fo_msg:-нет данных о серверах}." \
+            "Cannot switch the server: ${_fo_msg:-no server data}."
+        return 1
+    fi
+    xp_log "$(cat "$FO_OUT")"
+    _fo_group=0
+    _fo_fresh=0
+    while :; do
+        if [ "$_fo_group" -ge "$FO_GROUPS" ] || ! fo_lua group "$JOB_ID"; then
+            if [ "$_fo_fresh" = 0 ]; then
+                _fo_fresh=1
+                if fo_refresh; then
+                    _fo_group=0
+                    continue
+                fi
+            fi
+            break
+        fi
+        _fo_group=$((_fo_group + 1))
+        _fo_port=$(sed -n 1p "$FO_OUT")
+        xp_running check "Проверяю серверы, не трогая рабочий туннель (группа $_fo_group)…" \
+            "Checking servers without touching the working tunnel (group $_fo_group)…"
+        xp_log "$(sed -n 2p "$FO_OUT")"
+        fo_scout "$_fo_port"
+        case $? in
+            0) ;;
+            1)
+                xp_log "$(cat "$FO_OUT")"
+                continue
+                ;;
+            *)
+                # Перезапуски рабочего Xray долгие — одной группы достаточно.
+                _fo_group=$FO_GROUPS
+                xp_log "Пробую серверы по очереди на рабочем Xray" "Trying the servers one by one on the working Xray"
+                fo_lua unchecked "$JOB_ID" || continue
+                ;;
+        esac
+        fo_switch && return 0
+    done
+    if fo_lua partial "$JOB_ID" && fo_switch; then return 0; fi
     fo_cleanup
-    if [ "$_fo_backed" = 0 ]; then
-        xp_finish failed switch "Xray не принял конфиг ни одного сервера подписки — текущий конфиг не тронут." \
-            "Xray did not accept the config of any subscription server; the current config is untouched."
+    if [ "$FO_BACKED" = 0 ]; then
+        fo_event_once "автопереключение: ни один сервер не заработал — сервер прежний$FO_LATER" \
+            "failover: no server worked, the server is the same$FO_LATER"
+        xp_finish failed "$XP_CUR_STEP" "Рабочий сервер пока не нашёлся, текущий конфиг не тронут.$FO_AGAIN" \
+            "No working server has been found yet, the current config is untouched.$FO_AGAIN"
         return 1
     fi
     XP_FAILED_STEP=$XP_CUR_STEP
@@ -556,10 +735,10 @@ job_failover() {
     if [ -f "$XRAY_CONFIG.bak" ] && xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
         xp_service restart
         if xp_wait_healthy "$APPLY_TIMEOUT"; then
-            xp_guard_event "автопереключение: ни один сервер подписки не заработал — оставлен прежний" \
-                "failover: no subscription server worked, the previous one is kept"
-            xp_finish rolled_back rollback "Ни один сервер подписки не заработал, поэтому оставлен прежний. Возможно, дело не в серверах: проверьте подписку у провайдера." \
-                "No subscription server worked, so the previous one is kept. The servers may not be the problem: check the subscription with the provider."
+            fo_event_once "автопереключение: ни один сервер не заработал — оставлен прежний$FO_LATER" \
+                "failover: no server worked, the previous one is kept$FO_LATER"
+            xp_finish rolled_back rollback "Ни один сервер не заработал, поэтому оставлен прежний.$FO_AGAIN" \
+                "No server worked, so the previous one is kept.$FO_AGAIN"
             return 1
         fi
     fi
@@ -1048,9 +1227,10 @@ job_core_install() {
 # Вызывается только через trap — линтер 0.9 считает её недостижимой.
 # shellcheck disable=SC2317
 xp_on_signal() {
+    xp_scout_stop
     rm -f "$CANDIDATE" "$RUN_DIR/xray-panel-check.$$.json" "$RUN_DIR/xray-panel-migrate.$$.json" \
         "$RUN_DIR/xray-panel-candidate.$JOB_ID-"*.json \
-        "$RUN_DIR/xray-panel-failover.$JOB_ID" "$RUN_DIR/xray-panel-sub-"*".$JOB_ID" \
+        "$RUN_DIR/xray-panel-scout.$JOB_ID".* "$RUN_DIR/xray-panel-sub-"*".$JOB_ID" \
         "$RUN_DIR/xray-panel-archive.$JOB_ID" "$RUN_DIR/xray-panel-update-out.$JOB_ID"
     rm -rf "$RUN_DIR/xray-panel-unpack.$JOB_ID"
     JOB_FINISHED=$(xp_now)

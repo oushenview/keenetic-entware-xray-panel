@@ -2,6 +2,36 @@
 
 [Русский](CHANGELOG.md) · **English**
 
+## 1.6.0 — 2026-12-23
+
+- **Failover finds a working server in a large subscription too.** The panel used to try up
+  to 8 servers one by one, restarting Xray for each. Now it first finds out which addresses
+  respond, checks servers in groups next to the running tunnel and switches once, to a server
+  that has already been checked. This usually takes less than a minute. Servers in the same
+  country are tried before the others.
+- **The search does not stop.** The panel used to give up after three attempts within an
+  hour. Now, if there is no working server, it updates the subscription and searches again,
+  with pauses of up to half an hour, until the tunnel works.
+- **The panel notices servers that do not pass data.** Sometimes a server responds, but the
+  connection stalls after the first kilobytes, and sites do not open. This is now checked
+  during a search, by the “Check the tunnel” button and once an hour.
+- **Fragmentation is chosen automatically.** During a search each server is checked both
+  with it and without it.
+- **The “Find a working server” button.** It starts the same search right away, even when
+  failover is turned off.
+- **Favorite servers.** Mark a server with a star: it moves to the top of the list, and the
+  panel tries it before the others. You can let the panel choose only from favorites.
+- **Search and filter in the server list.** By name, address and country. The list now holds
+  up to 1000 servers and is shown in parts, and the section headings that a provider adds to
+  the subscription are no longer treated as servers.
+- **Your own servers next to the subscription.** You can add `vless://` links to the same
+  list: subscription updates do not touch them, and failover chooses from them too. It also
+  works without a subscription. A server applied on the “Config” tab is added to the list
+  automatically.
+- **Wrong time on the router does not get in the way of checks.** After a power outage the
+  clock is behind until the router learns the exact time, and site certificates look invalid
+  to it. The panel no longer takes this for a lost connection.
+
 ## 1.5.0 — 2026-12-22
 
 - **The panel is updated with a button.** The “Core” tab is now called “Updates”: one

@@ -225,14 +225,21 @@ T.test("хранение: подписка, выбор пользователя,
   T.match(err, "повреждён")
 
   local p = sub.load_prefs(c)
-  T.eq(p, { auto_update = true, auto_switch = true, exclude = {} }, "по умолчанию всё включено")
-  assert(sub.save_prefs(c, { auto_update = false, auto_switch = true, exclude = { ["0a0b0c0d"] = true } }))
+  T.eq(p, { auto_update = true, auto_switch = true, only_star = false, star = {}, exclude = {} },
+    "по умолчанию всё включено, отметок нет")
+  p = { auto_update = false, auto_switch = true, only_star = true, star = { ["own-0a0b0c0d"] = true, ["0a0b0c0e"] = true },
+    exclude = { ["0a0b0c0d"] = true } }
+  assert(sub.save_prefs(c, p))
   local text = T.read(dir .. "/subscription.prefs")
   T.match(text, "\nauto_update=0\n")
+  T.match(text, "\nonly_star=1\n")
+  T.match(text, "\nstar=0a0b0c0e own%-0a0b0c0d\n")
   T.match(text, "\nexclude=0a0b0c0d\n")
-  T.eq(sub.load_prefs(c), { auto_update = false, auto_switch = true, exclude = { ["0a0b0c0d"] = true } })
+  T.eq(sub.load_prefs(c), p)
+  -- Файл версии 1.5: без избранного.
   T.write(dir .. "/subscription.prefs", "auto_switch=0\nexclude=../x 1a2b3c4d-2 zz\n")
-  T.eq(sub.load_prefs(c), { auto_update = true, auto_switch = false, exclude = { ["1a2b3c4d-2"] = true } })
+  T.eq(sub.load_prefs(c), { auto_update = true, auto_switch = false, only_star = false, star = {},
+    exclude = { ["1a2b3c4d-2"] = true } })
 
   assert(sub.write_state(c, { next_update = 5000, error = "строка\nвторая", via = "direct" }))
   T.eq(sub.read_state(c), { next_update = 5000, error = "строка вторая", via = "direct" })
@@ -295,37 +302,53 @@ T.test("конфиг сервера: фрагментация по трансп�
   T.ok(err)
 end)
 
-T.test("автопереключение: порядок, исключения и причины отказа", function()
+-- Названия серверов, из которых выбирает автопереключение, или причина отказа.
+local function pool_names(c, cfg, prefs)
+  local p = { star = {}, exclude = {} }
+  for k, v in pairs(prefs or {}) do p[k] = v end
+  local pool, why = sub.failover_pool(c, (sub.load_list(c)), cfg, p)
+  if not pool then return why end
+  local names = {}
+  for i, s in ipairs(pool.servers) do names[i] = s.name end
+  return names, pool
+end
+
+T.test("автопереключение: из кого выбирать и причины отказа", function()
   local c = mkconf()
   local d = sample(c)
   local cur = cfg_for(L2)
-  local plan = assert(sub.failover_plan(c, d, cur))
-  T.eq(#plan, 2)
-  T.eq(plan[1].name, "🇳🇱 Netherlands", "по порядку списка, с начала")
-  T.eq(plan[2].name, "Finland", "текущий пропущен")
-  assert(sub.save_prefs(c, { auto_update = true, auto_switch = true, exclude = { [d.servers[1].key] = true } }))
-  plan = assert(sub.failover_plan(c, d, cur))
-  T.eq(#plan, 1)
-  T.eq(plan[1].name, "Finland", "исключённый не выбирается")
-  assert(sub.save_prefs(c, { auto_update = true, auto_switch = true,
-    exclude = { [d.servers[1].key] = true, [d.servers[3].key] = true } }))
-  local none, why = sub.failover_plan(c, d, cur)
-  T.eq(none, nil)
-  T.match(why, "не на что")
-  assert(sub.save_prefs(c, { auto_update = true, auto_switch = false, exclude = {} }))
-  none, why = sub.failover_plan(c, d, cur)
-  T.match(why, "выключено")
-  assert(sub.save_prefs(c, { auto_update = true, auto_switch = true, exclude = {} }))
-  none, why = sub.failover_plan(c, d, cfg_for(link("other.example.com", 443, "X")))
-  T.match(why, "не из подписки")
+  local names, pool = pool_names(c, cur)
+  T.eq(names, { "Germany", "🇳🇱 Netherlands", "Finland" }, "текущий — первым, остальные по порядку")
+  T.eq(pool.current.name, "Germany")
+  T.eq(pool.cur_fp, d.servers[2].fp)
+  local k1, k2, k3 = d.servers[1].key, d.servers[2].key, d.servers[3].key
+  T.eq(pool_names(c, cur, { exclude = { [k1] = true } }), { "Germany", "Finland" }, "исключённый не выбирается")
+  T.eq(pool_names(c, cur, { exclude = { [k2] = true } }), { "Germany", "🇳🇱 Netherlands", "Finland" },
+    "текущий есть всегда: ему может помочь другая фрагментация")
+  T.match(pool_names(c, cur, { exclude = { [k1] = true, [k3] = true } }), "не на что")
+  T.eq(pool_names(c, cur, { only_star = true, star = { [k3] = true } }), { "Germany", "Finland" }, "только избранные")
+  T.match(pool_names(c, cur, { only_star = true, star = { [k2] = true } }), "в избранном нет других")
+  T.match(pool_names(c, cfg_for(link("other.example.com", 443, "X"))), "нет в списке")
   local custom = cfg_for(L2)
   custom.outbounds[#custom.outbounds + 1] = { tag = "direct", protocol = "freedom" }
-  none, why = sub.failover_plan(c, d, custom)
-  T.match(why, "ручные настройки")
-  none, why = sub.failover_plan(c, d, nil)
-  T.match(why, "нет рабочего конфига")
-  none, why = sub.failover_plan(c, nil, cur)
-  T.match(why, "не настроена")
+  T.match(pool_names(c, custom), "ручные настройки")
+  T.match(pool_names(c, nil), "нет рабочего конфига")
+  T.match(pool_names(mkconf(), cur), "нет серверов")
+end)
+
+T.test("автопереключение: повторы одного сервера и заголовки не нужны", function()
+  local c = mkconf()
+  local same = link("de.example.com", 443, "Germany%20again")
+  local head = link("nl.example.com", 443, "%E2%AC%87%EF%B8%8F%20Others%20%E2%AC%87%EF%B8%8F")
+  local parsed = assert(sub.parse_body(table.concat({ L1, L2, same, head, L3 }, "\n")))
+  local servers = json.array()
+  for i, s in ipairs(parsed.servers) do servers[i] = s end
+  assert(sub.save(c, json.obj("url", "https://sub.example.net/abc", "updated", 1000, "servers", servers)))
+  T.eq(pool_names(c, cfg_for(L1)), { "🇳🇱 Netherlands", "Germany", "Finland" })
+  local s = sub.summary(c, cfg_for(L1), 2000)
+  T.eq(s.servers[4], { heading = true, name = "⬇️ Others ⬇️" }, "заголовок — без ключа и адреса")
+  T.eq(s.servers[1].cc, "NL")
+  T.eq(s.servers[2].cc, nil, "без флага страна неизвестна")
 end)
 
 T.test("провайдер сменил настройки текущего сервера: узнаётся по записи", function()
@@ -338,9 +361,11 @@ T.test("провайдер сменил настройки текущего се
   local key, stale = sub.active_key(c, d, sub.config_fingerprint(old))
   T.eq(key, d.servers[2].key)
   T.eq(stale, true)
-  local plan = assert(sub.failover_plan(c, d, old))
-  T.eq(plan[1].name, "Germany", "обновлённая версия текущего сервера — первой")
-  T.eq(#plan, 3)
+  local names, pool = pool_names(c, old)
+  T.eq(names, { "Germany", "🇳🇱 Netherlands", "Finland" }, "обновлённая версия текущего сервера — первой")
+  T.eq(pool.current.port, 443, "с новым портом")
+  T.eq(pool_names(c, old, { exclude = { [d.servers[1].key] = true, [d.servers[3].key] = true } }), { "Germany" },
+    "переключиться есть на что: на неё же")
   key, stale = sub.active_key(c, d, sub.config_fingerprint(cfg_for(L3)))
   T.eq(key, d.servers[3].key)
   T.eq(stale, false)
@@ -365,9 +390,67 @@ T.test("сводка для интерфейса — без адреса под�
   T.nomatch(text, UUID, "нет UUID")
   T.nomatch(text, PBK, "нет ключа REALITY")
   T.nomatch(text, "vless://", "нет ссылок")
+  T.eq(s.no_config, nil)
+  s = sub.summary(c, nil, 2000)
+  T.eq(s.no_config, true, "сервер ещё не выбран")
+  T.eq(s.active, nil)
+  T.eq(s.failover.searchable, false)
   local empty = sub.summary(mkconf(), nil, 2000)
   T.eq(empty.configured, false)
-  T.eq(empty.prefs, { auto_update = true, auto_switch = true })
+  T.eq(#empty.servers, 0)
+  T.eq(empty.prefs, { auto_update = true, auto_switch = true, only_star = false })
+end)
+
+T.test("сводка: свои серверы, отметки и состояние поиска", function()
+  local c, dir = mkconf()
+  T.eq(sub.status_info(c, nil), nil, "нет ни подписки, ни своих — вкладке «Статус» нечего показать")
+  local own = require("servers")
+  assert(own.own_add(c, L3, sub.clean_text))
+  local key = own.own_load(c)[1].key
+  local s = sub.summary(c, cfg_for(L3), 2000)
+  T.eq(s.configured, false, "подписки нет")
+  T.eq(s.servers[1].own, true)
+  T.eq(s.servers[1].active, true)
+  T.eq(s.failover.searchable, false)
+  T.match(s.failover.reason, "не на что")
+  sample(c)
+  assert(sub.save_prefs(c, { auto_update = true, auto_switch = false, star = { [key] = true }, exclude = {} }))
+  s = sub.summary(c, cfg_for(L2), 2000)
+  T.eq(#s.servers, 4, "свой и три из подписки")
+  T.eq(s.servers[1].star, true)
+  T.eq(s.servers[2].star, nil)
+  T.eq(s.failover.searchable, true, "искать кнопкой можно")
+  T.eq(s.failover.ready, false)
+  T.match(s.failover.reason, "выключено")
+  T.write(dir .. "/proc/uptime", "1000.50 900.00\n")
+  T.write(sub.paths(c).failover, "state=waiting\nchecked=5\nsearches=3\nnext_up=1300\nlast_search=1700000000\n")
+  local fo = sub.failover_status(c)
+  T.eq(fo.state, "waiting")
+  T.eq(fo.searches, 3)
+  T.eq(fo.next_in, 300)
+  T.eq(fo.last_search, 1700000000)
+  T.eq(#sub.status_info(c, cfg_for(L2), 2000).warnings, 0, "автопереключение выключено — не предупреждать")
+  assert(sub.save_prefs(c, { auto_update = true, auto_switch = true, star = {}, exclude = {} }))
+  T.match(sub.status_info(c, cfg_for(L2), 2000).warnings[1], "примерно через 5 мин")
+end)
+
+T.test("провайдер переименовал серверы: отметки переходят на новые названия", function()
+  local function s(key, fp) return { key = key, fp = fp } end
+  local old = { s("aaaaaaaa", "f1"), s("bbbbbbbb", "f2"), s("cccccccc", "f3") }
+  local p = { star = { aaaaaaaa = true, cccccccc = true }, exclude = { bbbbbbbb = true, ["own-0a0b0c0d"] = true } }
+  T.no(sub.remap_prefs(p, old, old), "ничего не изменилось")
+  T.ok(sub.remap_prefs(p, old, { s("dddddddd", "f1"), s("bbbbbbbb", "f9"), s("eeeeeeee", "f8") }))
+  T.eq(p.star, { dddddddd = true, cccccccc = true }, "переименован; пропавший сервер может вернуться")
+  T.eq(p.exclude, { bbbbbbbb = true, ["own-0a0b0c0d"] = true }, "то же название — отметка на месте")
+end)
+
+T.test("большая подписка: лимит серверов", function()
+  local lines = {}
+  for i = 1, sub.MAX_SERVERS + 5 do lines[i] = link("s" .. i .. ".example.com", 443, "S" .. i) end
+  local r = assert(sub.parse_body(table.concat(lines, "\n")))
+  T.eq(#r.servers, sub.MAX_SERVERS)
+  T.eq(r.extra, 5)
+  T.match(sub.skipped_text(r), "не поместились в список %(больше 1000%): 5")
 end)
 
 T.test("адреса для маскировки в отчёте", function()

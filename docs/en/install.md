@@ -84,7 +84,7 @@ cd /opt/tmp && curl -fsSL https://github.com/oushenview/keenetic-entware-xray-pa
 
 ## Updating the panel
 
-With any method the settings, password, language, subscription, Xray and its config stay
+With any method the settings, password, language, server list, Xray and its config stay
 as they were. What has changed is in the [changelog](../../CHANGELOG.en.md).
 
 ### With the button
@@ -169,9 +169,9 @@ Everything related to the panel and Xray is removed:
   removed.
 
 The panel does not change Keenetic settings, so **the Proxy0 connection stays**.
-It does not work without Xray: if it is first in “Connection priorities” or assigned
-to a policy, those devices lose internet access. Disable or delete it in the web
-interface: “Other connections” → “Proxy connections”. The removal reminds you of this.
+It does not work without Xray: devices assigned to a policy with it lose internet
+access. Disable or delete it in the web interface: “Other connections” → “Proxy
+connections”. The removal reminds you of this.
 
 ### Clean reinstall
 

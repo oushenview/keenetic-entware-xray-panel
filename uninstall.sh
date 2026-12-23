@@ -307,6 +307,17 @@ main() {
         sh "$S85" stop >/dev/null 2>&1
         rm -f "$S85"
     fi
+    # Временный Xray, если поиск сервера прервался и не остановил его сам.
+    _p=$(cat "$ROOT/tmp/xray-panel-scout.pid" 2>/dev/null)
+    case $_p in
+        '' | *[!0-9]*) ;;
+        *)
+            # Под этим номером может работать уже другая программа.
+            case $(tr '\000' ' ' 2>/dev/null <"/proc/$_p/cmdline") in
+                *"/xray-panel-scout."*) kill "$_p" 2>/dev/null ;;
+            esac
+            ;;
+    esac
     rm -f "$ROOT"/var/run/xray-panel-httpd.pid "$ROOT"/var/run/xray-panel-logguard.pid \
         "$ROOT"/var/run/xray-panel-update.pid "$ROOT"/var/run/xray-panel.lock
     # Остатки обновлений: распакованный архив, копия пакетов и скачанные пакеты.

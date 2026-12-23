@@ -183,6 +183,7 @@ main {
 .kv:empty { display: none; }
 
 .hint { color: var(--muted); font-size: 13.5px; margin: 8px 0 0; }
+.hint + .sr-only + input, .hint + .sr-only + textarea { margin-top: 12px; }
 
 .badge {
   display: inline-block; font-size: 12.5px; font-weight: 600; line-height: 1;
@@ -232,25 +233,25 @@ main {
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .btn.danger { color: var(--bad); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
-.btn:focus-visible, .icon-btn:focus-visible, .tabs button:focus-visible, .segmented button:focus-visible {
+.btn:focus-visible, .icon-btn:focus-visible, .star:focus-visible, .tabs button:focus-visible, .segmented button:focus-visible {
   outline: 3px solid var(--accent); outline-offset: 2px;
 }
 
-textarea, input:not([type]), input[type="text"], input[type="url"] {
+textarea, select, input:not([type]), input[type="text"], input[type="url"], input[type="search"] {
   width: 100%; border: 1px solid var(--border); border-radius: 10px;
   background: var(--bg); color: var(--text); font: inherit; padding: 10px 12px;
 }
 textarea { resize: vertical; min-height: 96px; }
 textarea.code.report { min-height: 220px; font-size: 12px; }
 textarea.code { min-height: 320px; line-height: 1.4; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
-textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+textarea:focus, select:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
 
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
 .fields label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 .fields input { color: var(--text); font-size: 15px; }
 
 .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.check input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 
 .segmented {
   display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 12px;
@@ -278,7 +279,15 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 .bar.warn > i { background: var(--warn); }
 .bar.bad > i { background: var(--bad); }
 
-/* ---- Серверы подписки ---- */
+/* ---- Серверы ---- */
+
+.own-box summary { margin-bottom: 0; padding: 4px 0; }
+.own-box[open] { margin-bottom: 14px; }
+.own-box textarea { min-height: 76px; }
+.srv-tools { display: grid; gap: 8px; margin: 12px 0; }
+.srv-tools select { min-height: 44px; }
+@media (min-width: 760px) { .srv-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 280px); } }
+.own-box + .srv-tools[hidden] + .servers { margin-top: 10px; }
 
 .servers { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .server {
@@ -286,12 +295,21 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
   padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
 }
 .server.active { border-color: var(--accent); background: var(--accent-soft); }
-.server-main { flex: 1 1 220px; min-width: 0; }
+.server-title { margin: 10px 2px 0; color: var(--muted); font-size: 13.5px; font-weight: 600; }
+.server-title + .server-title { margin-top: -4px; }
+.star {
+  flex: none; width: 40px; height: 40px; margin: 0 -6px 0 -8px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer;
+}
+.star[aria-pressed="true"] { color: var(--warn); }
+.server-main { flex: 1 1 170px; min-width: 0; }
 .server-name { font-weight: 600; overflow-wrap: anywhere; }
 .server-name .badge { margin-left: 6px; vertical-align: 1px; }
 .server-meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-.server-side { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.server-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-left: auto; }
+.server > .icon-btn { flex: none; color: var(--muted); font-size: 15px; }
 .server-side .check { font-size: 13.5px; color: var(--muted); }
+.server-side .btn { padding: 0 12px; }
 .server.excluded .server-name { color: var(--muted); }
 .events { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12.5px; color: var(--muted); }
 .events li + li { margin-top: 4px; }

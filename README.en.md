@@ -9,8 +9,9 @@ almost no memory: when idle, only a small web server and a watchdog are running.
 
 - Paste a `vless://…` link, and the panel builds the config and applies it. If Xray
   does not work with the new config, the panel restores the previous one by itself.
-- VPN provider subscription: server list, one-click switching, term and traffic.
-  If a server stops responding, the panel switches to a working one by itself.
+- A VPN provider subscription and your own servers in one list: search, favorites,
+  one-click switching, term and traffic. If a server stops responding, the panel finds
+  a working one and switches to it by itself.
 - Status of Xray, Proxy0 and the server, a tunnel check, the Xray log.
 - One-click installation and upgrade of the `xray-core` core, also with automatic
   rollback.

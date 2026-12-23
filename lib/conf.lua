@@ -21,7 +21,7 @@ M.KEYS = {
   "CHECK_IP_URL", "CHECK_URL", "CHECK_TIMEOUT",
   "APPLY_TIMEOUT", "UPGRADE_TIMEOUT", "UPGRADE_SOAK", "STABLE_SECONDS",
   "UPGRADE_MIN_FREE_MB", "RUN_DIR", "LOCK_FILE", "PROC_DIR", "PROFILES_DIR",
-  "SUB_FILE", "SUB_USER_AGENT", "LUA_BIN", "FAILOVER_INTERVAL", "DIRECT_CHECK_URL",
+  "SUB_FILE", "SUB_USER_AGENT", "LUA_BIN", "FAILOVER_INTERVAL", "DIRECT_CHECK_URL", "DATA_CHECK_URL",
   "UPDATE_URL", "UPDATE_CHECK_HOURS",
 }
 
@@ -74,6 +74,9 @@ M.DEFAULTS = {
   -- и какой сайт открывать напрямую, чтобы понять, есть ли у роутера интернет.
   FAILOVER_INTERVAL = "120",
   DIRECT_CHECK_URL = "https://ya.ru",
+  -- Файл не меньше 64 КБ: проходят ли через сервер данные, а не только короткие ответы
+  -- (0 — не проверять).
+  DATA_CHECK_URL = "https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js",
   UPDATE_URL = "https://github.com/oushenview/keenetic-entware-xray-panel/releases/latest/download",
   UPDATE_CHECK_HOURS = "24",
 }

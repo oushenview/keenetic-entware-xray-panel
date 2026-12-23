@@ -22,8 +22,9 @@ installed or does not start, there is no startup script or it has no memory limi
 there are extra `*.json` files next to `config.json`, the core is too old for
 fragmentation, Xray keeps crashing, the [watchdog](#watchdog) has restored the config
 or the core from the backup, the [subscription](#subscription) is running out of time
-or traffic or has not been updated for a long time, failover does not work or has
-stopped switching servers, the Entware drive has errors. Each warning says what to do.
+or traffic or has not been updated for a long time, [failover](#failover) does not work
+or has not found a working server yet, the Entware drive has errors. Each warning says
+what to do.
 
 ### Xray
 
@@ -46,10 +47,11 @@ it does not change Keenetic settings.
 
 ### Check the tunnel
 
-The “Check the tunnel” button (up to 15 seconds) requests the external IP address and
+The “Check the tunnel” button (up to 20 seconds) requests the external IP address and
 a test page in two ways: through the Proxy0 interface, the same way devices do, and
-directly through the Xray SOCKS port. By comparing the results, the panel tells you
-where the problem is:
+directly through the Xray SOCKS port. It also downloads 64 KB to make sure that data
+passes through the server too. By comparing the results, the panel tells you where the
+problem is:
 
 | Result | What it means and what to do |
 |---|---|
@@ -58,6 +60,7 @@ where the problem is:
 | “…traffic does not pass through Proxy0” | Xray and the server are fine, the problem is Proxy0: check that the connection is turned on in the Keenetic web interface |
 | “Traffic goes through Proxy0, but the direct SOCKS check failed” | look at the Xray log |
 | “Xray cannot reach the server” | check the link and the server itself, look at the Xray log |
+| “The tunnel responds, but data does not get through the server” | connections through this server stall after the first kilobytes; choose another one: the [“Servers”](#servers) tab, the “Find a working server” button |
 
 `ping` does not work through Proxy0, and that is not a fault: SOCKS5 does not carry
 ICMP. That is why the panel checks the tunnel with ordinary HTTPS requests.
@@ -65,7 +68,7 @@ ICMP. That is why the panel checks the tunnel with ordinary HTTPS requests.
 ### Server
 
 The server from the current config: address and port, protocol, SNI, fingerprint,
-flow, fragmentation, and for a server from the [subscription](#servers), its name.
+flow, fragmentation, and if it is in the [server list](#servers), its name too.
 The UUID is masked (`1111…5555`), and REALITY keys are not shown at all. Below is
 when the previous config was saved; if there is a backup, the “Restore the previous
 config” button is here too.
@@ -87,8 +90,10 @@ it are hidden. “Refresh automatically” refreshes the log while the page is o
 
 ## Servers
 
-A VPN provider subscription: the panel downloads the server list, keeps it up to date
-and, if a server stops responding, switches to a working one.
+The list of servers from the VPN provider [subscription](#subscription) and of those
+[you have added](#your-own-servers). The panel keeps the subscription up to date by
+itself and, if the current server stops responding,
+[switches to a working one](#failover).
 
 ### Subscription
 
@@ -96,8 +101,9 @@ Copy the subscription link from the provider’s account page or bot (the same o
 paste into apps like v2rayN, Happ or Streisand; it starts with `https://`), paste it
 and click “Connect”. The panel understands subscriptions in the common format: a list
 of links, as plain text or in base64. VLESS servers are supported, the same ones as on
-the [“Config”](#by-link) tab. Servers with other protocols (Trojan, Shadowsocks, VMess,
-Hysteria) are skipped, and the panel says how many there were.
+the [“Config”](#by-link) tab, up to 1000 in the list. Servers with other protocols
+(Trojan, Shadowsocks, VMess, Hysteria) are skipped, and the panel says how many there
+were.
 
 The subscription link is like a password: anyone who has it gets your servers. The
 panel keeps it only on the router (in a file with `600` permissions), does not show it
@@ -117,8 +123,20 @@ the error and tries again in 15 minutes; if it keeps failing for more than a day
 a warning also appears on the “Status” tab. Buttons:
 - “Update the list”: download it now;
 - “Change the link”: if the provider gave you a new one;
-- “Delete”: remove the list and the failover settings; the current server keeps
-  working.
+- “Delete”: remove the list; the current server keeps working, and your own servers
+  stay.
+
+### Your own servers
+
+“Add your own servers by links”: paste `vless://…` links, one per line (up to 50
+servers in total). They are kept on the router separately from the subscription:
+updating or deleting it does not touch them. Such servers are useful as reserves, in
+case the subscription ends or its site is not available, and also if you have no
+subscription at all.
+
+A server that you apply by a link on the “Config” tab also gets into this list, unless
+you clear the “Also add the server to the list” checkbox there. To remove a server from
+the list, click “✕”.
 
 ### Server list
 
@@ -128,52 +146,82 @@ marked “current”. “Connect” switches Xray to that server. This is an ord
 previous config and automatic rollback. The tunnel is interrupted for a few seconds,
 and after the switch the panel checks by itself whether sites open.
 
+In a long list the current server and favorites come first, and above it there is
+a search by name, address or country (for example, `germ lte`) and a filter: favorites,
+your own servers, one country. The panel recognizes the country by the flag in the
+server name.
+
+Marks next to a server:
+- **★ (favorite)**: the server is at the top of the list, and during failover the panel
+  tries it before the others;
+- **“auto-pick”**: the panel may pick this server by itself during failover. Clear the
+  mark for servers that do not suit you: for example, those with higher traffic costs or
+  in an inconvenient country.
+
 In the confirmation window you can turn fragmentation on or off. By default it is on,
 and for servers with the XHTTP transport it is off: it sometimes gets in the way of
-that transport. Failover chooses it the same way, separately for each server, so a
-choice made for one server does not carry over to others. The fragmentation
-parameters are taken from the current config. If a server does not work, click
-“Reconnect” next to it and change the checkbox.
+that transport. A choice made for one server does not carry over to others. The
+fragmentation parameters are taken from the current config. If a server does not work,
+click “Reconnect” next to it and change the checkbox.
 
 If the provider has changed the settings of the current server (port, key and so on),
 “settings changed” appears next to it, and its button becomes “Update”. Until you
 click it, the old settings are used.
 
-The “auto-pick” mark means the panel may pick this server by itself during failover.
-Remove it from servers that do not suit you: for example, those with higher traffic
-costs or in an inconvenient country.
-
 ### Failover
 
 The “Automatically” card. Every 2 minutes the panel checks whether sites open through
-the current server, with the same request as “Check the tunnel”. If two checks in a
-row fail:
-1. The panel checks whether the router itself has internet access (directly, bypassing
-   Xray). If it does not, the server is not the problem, and servers are not switched.
-   The watchdog log gets two lines: that there is no internet and, when it is back, how
-   long it was down.
-2. It tries the servers in list order: first the current one with new settings, if the
-   provider has changed them, then the others. Servers without “auto-pick” are skipped.
-3. For each one: a config check, an Xray restart, a check that sites open. The first
-   one through which they open is kept; the previous config is saved as a backup.
-4. If none of them works, the previous config is restored.
+the current server, and once an hour whether data passes through it: sometimes a server
+responds to short requests, but the connection stalls after the first kilobytes. If two
+checks in a row fail, the panel looks for a working server:
+1. It finds out whether the router itself has internet access: it opens a site directly,
+   bypassing Xray, and if that fails, checks whether at least one server from the list
+   responds. If not, the server is not the problem, and nothing is changed. The watchdog
+   log gets two lines: that there is no internet and, when it is back, how long it was
+   down.
+2. It opens connections to the addresses of all servers at once (up to 64) to find out
+   which of them respond.
+3. It checks servers in groups of 8, starting with those that responded. For this,
+   a second, temporary Xray runs for a short time next to the working one, and a small
+   file is downloaded through each server, with fragmentation and without it (for XHTTP,
+   only without it). The tunnel stays on the current server all this time.
+4. It switches Xray to the server it has found and checks once more that sites open. The
+   previous config is saved as a backup.
+5. If there is no working server, it updates the subscription (at most once every half
+   an hour and if auto-update is on) and tries again. If there is still none, the config
+   stays the same, and the search is repeated: the first time almost at once, then with
+   pauses from 5 minutes to half an hour, until the tunnel works.
+
+The order is: the current server (sometimes it is enough to turn fragmentation on or
+off), favorites, servers in the same country, the rest; servers in Russia come last. One
+search checks up to 24 servers, and the next one starts with the same best ones and goes on
+with those that have not been reached yet. With “Choose only from favorites” the panel
+tries only them and the current one.
+
+A search usually takes less than a minute, and if there are no working servers, up to three
+minutes.
+
+The **“Find a working server”** button starts the same search right away, even when
+failover is turned off. If the current server is fine, the panel stays on it.
 
 Failover does not work:
-- if the current server is not from the subscription, for example, it was set up with
-  a link on the “Config” tab: connect a server from the list;
+- if the current server is not in the list: connect a server from the list or add the
+  current one to it by a link;
 - if the current config has manual settings (your own routing rules, extra outbounds):
   they would be lost when switching;
+- if there is nothing to switch to: there are no other servers with the “auto-pick”
+  mark;
 - during panel operations: the check waits.
 
-At most 3 switches per hour: if servers have to be switched again and again, they are
-most likely not the problem. In that case the panel stops switching and shows a
-warning, and when the tunnel works again, the limit is lifted by itself. Recent events
-are shown in the “Automatically” card and in the watchdog log.
+Recent events are shown in the “Automatically” card and in the watchdog log, and if
+there is no working server yet, the “Status” tab says so too.
 
-Each check is one small HTTPS request through the tunnel, about 6 KB: roughly 130 MB
-a month. You can check less often with the `FAILOVER_INTERVAL` setting
-(see [“Settings”](settings.md#panelconf)). If failover is turned off or cannot work
-(for example, the current server is not from the subscription), there are no checks.
+The check every 2 minutes is one small HTTPS request through the tunnel, about 6 KB:
+roughly 130 MB a month. The hourly check adds about 50 MB a month. A search uses up to
+a few megabytes. To check less often or not to check the amount of data, use the
+`FAILOVER_INTERVAL` and `DATA_CHECK_URL` settings
+(see [“Settings”](settings.md#panelconf)). If failover is turned off or cannot work,
+there are no checks.
 
 ## Config
 
@@ -193,7 +241,9 @@ automatic rollback.
    `xhttp` transport (especially through a CDN), fragmentation sometimes gets in the
    way of the connection: the panel gives a hint; if the tunnel does not work, turn it
    off.
-3. “Check”, then “Apply”.
+3. “Check”, then “Apply”. The “Also add the server to the list” checkbox saves the
+   server on the [“Servers”](#your-own-servers) tab as well: without that, failover does
+   not work with it.
 
 The panel understands VLESS links with REALITY or TLS security and the TCP (RAW),
 XHTTP, WebSocket, gRPC and HTTPUpgrade transports. mKCP, QUIC, HTTP/2 and Hysteria
@@ -324,11 +374,12 @@ the top of the tab, see
 ## Background operations
 
 Applying and restoring a config, restarting Xray, installing, upgrading and restoring
-the core, updating the panel and its packages, downloading the subscription and failover
-run in the background, one at a time. The operation window shows the steps and a detailed log. You can close the
-page or turn off the phone screen: the operation finishes or rolls back, and the next
-time you open the panel, it shows the result. While an operation runs, the buttons
-that change something on the router are unavailable.
+the core, updating the panel and its packages, downloading the subscription and looking
+for a working server run in the background, one at a time. The operation window shows
+the steps and a detailed log. You can close the page or turn off the phone screen: the
+operation finishes or rolls back, and the next time you open the panel, it shows the
+result. While an operation runs, the buttons that change something on the router are
+unavailable.
 
 ## Watchdog
 
@@ -376,7 +427,8 @@ needed to understand a problem into one text:
 - memory, the memory class and the Xray limits;
 - the versions of the panel and its packages, the last update check;
 - the Xray version and state, the server from the config, the Proxy0 state;
-- the subscription: how many servers, when it was updated, the failover state;
+- servers: how many there are in the list and how many of them are your own, when the
+  subscription was updated, the failover state;
 - panel warnings and the last operation;
 - the ends of the logs: the watchdog, Xray, the panel web server.
 

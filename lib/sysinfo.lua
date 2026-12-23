@@ -144,7 +144,8 @@ function M.cmdline(proc_dir, pid)
   return args
 end
 
---- Это работающий демон xray (а не `xray run -test` / `xray version`)?
+--- Это рабочий демон xray (а не `xray run -test`, `xray version` или временный Xray,
+--- которым панель проверяет серверы)?
 function M.is_xray_daemon(proc_dir, pid)
   local comm = util.read_file(proc_dir .. "/" .. pid .. "/comm")
   if not comm or comm:gsub("%s+$", "") ~= "xray" then return false end
@@ -152,7 +153,9 @@ function M.is_xray_daemon(proc_dir, pid)
   if not args then return false end
   for i = 2, #args do
     local a = args[i]
-    if a == "-test" or a == "--test" or a == "version" or a == "-version" then return false end
+    if a == "-test" or a == "--test" or a == "version" or a == "-version" or a:find("/xray-panel-scout.", 1, true) then
+      return false
+    end
   end
   return true
 end

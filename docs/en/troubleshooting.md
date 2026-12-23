@@ -39,9 +39,11 @@ report” → “Copy” or “Download the file”. It contains no secrets
 | Subscription: “Could not download the subscription” | the subscription site is reachable neither through the tunnel nor directly. The panel tries again in 15 minutes; the previous server list stays |
 | “The subscription has not been updated for … days” | the reason is at the end of the warning. Click “Update the list” on the “Servers” tab; if the error is the same, check the link on the provider’s account page |
 | Subscription: “The subscription has no servers the panel supports” | the panel works only with VLESS servers (REALITY or TLS); ask the provider whether it has such servers |
-| Failover: “the current server is not from the subscription” | the server was set up with a link on the “Config” tab: connect any server from the list on the “Servers” tab |
-| Failover “stopped switching” | there were already 3 switches within an hour, so the servers are most likely not the problem (the subscription has ended, the provider blocks something). Check the subscription; when the tunnel works again, failover resumes by itself |
-| A subscription server connected, but sites do not open | try the other fragmentation setting: click “Reconnect” next to the server and change the checkbox. For XHTTP it is off by default, for the others it is on |
+| Failover: “the current server is not in the list” | connect any server on the “Servers” tab or add the current one to the list by its link |
+| “…no other working server has been found yet” | the panel keeps searching by itself, you do not have to do anything. You can help it: check whether the subscription has ended and click “Update the list”; give the “auto-pick” mark back to servers you removed it from; clear “Choose only from favorites”; add your own servers. The operation log shows how many addresses responded |
+| “The tunnel responds, but data does not get through the server” | short requests get through, but the connection stalls after the first kilobytes; this happens on some networks with some servers. Click “Find a working server” on the “Servers” tab |
+| A server from the list connected, but sites do not open | try the other fragmentation setting: click “Reconnect” next to the server and change the checkbox. For XHTTP it is off by default, for the others it is on. The “Find a working server” button tries both by itself |
+| “The site certificate failed verification; the date and time on the router may be wrong” | after a power outage the router clock is behind until it learns the exact time from the internet. Check the date and time in the Keenetic web interface |
 
 ## The panel does not open
 
@@ -60,6 +62,13 @@ report” → “Copy” or “Download the file”. It contains no secrets
    “Restore the previous config”.
 3. To get internet back while you investigate, assign the devices a policy without
    Proxy0 in the Keenetic web interface, or turn Proxy0 off in “Connection priorities”.
+4. If everyone lost internet access right after a change in “Connection priorities”, check
+   whether the proxy connection is first in the “Default policy”. It must not be:
+   [why, and how to do it right](setup.md#3-proxy0-in-the-keenetic-web-interface).
+5. If the panel says that no server responds although there is internet access, check the
+   router's DNS: if its servers are unreachable, the router cannot find the address of the
+   VPN server. Add a server that is reachable from your network
+   ([same section](setup.md#3-proxy0-in-the-keenetic-web-interface), step 5).
 
 ## After a power outage
 

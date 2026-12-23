@@ -75,7 +75,9 @@ end
 
 --- Записать файл атомарно: временный файл рядом + rename.
 --- Права определяются umask (сервис панели запускается с umask 077).
-function M.write_file_atomic(path, data)
+--- durable = true — дождаться записи на накопитель (как xp_fsync в common.sh): для
+--- данных пользователя на /opt, которые не восстановить после отключения питания.
+function M.write_file_atomic(path, data, durable)
   local tmp = path .. ".tmp" .. tostring(math.random(100000, 999999))
   local f, err = io.open(tmp, "wb")
   if not f then return nil, err end
@@ -85,6 +87,7 @@ function M.write_file_atomic(path, data)
     os.remove(tmp)
     return nil, werr
   end
+  if durable and not M.run({ "fsync", tmp }) then M.run({ "sync" }) end
   local rok, rerr = os.rename(tmp, path)
   if not rok then
     os.remove(tmp)
@@ -160,7 +163,7 @@ function M.curl_error(rc, bin)
     [47] = L("слишком много перенаправлений", "too many redirects"),
     [52] = L("сервер не прислал ответ", "the server sent no response"),
     [56] = L("соединение оборвалось", "the connection was dropped"),
-    [60] = L("сертификат сайта не прошёл проверку", "the site certificate failed verification"),
+    [60] = L("сертификат сайта не прошёл проверку — возможно, на роутере неверные дата и время", "the site certificate failed verification; the date and time on the router may be wrong"),
     [63] = L("ответ слишком большой", "the response is too large"),
     [97] = L("ошибка SOCKS5 — Xray не отвечает или сервер недоступен", "SOCKS5 error: Xray is not responding or the server is unreachable"),
   })[rc]

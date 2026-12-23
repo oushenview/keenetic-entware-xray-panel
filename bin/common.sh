@@ -17,7 +17,7 @@ OPKG_BIN OPKG_STATUS OPKG_TMP_DIR FLOCK_BIN SH_BIN \
 CHECK_IP_URL CHECK_URL CHECK_TIMEOUT \
 APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS \
 UPGRADE_MIN_FREE_MB RUN_DIR LOCK_FILE PROC_DIR PROFILES_DIR \
-SUB_FILE SUB_USER_AGENT LUA_BIN FAILOVER_INTERVAL DIRECT_CHECK_URL \
+SUB_FILE SUB_USER_AGENT LUA_BIN FAILOVER_INTERVAL DIRECT_CHECK_URL DATA_CHECK_URL \
 UPDATE_URL UPDATE_CHECK_HOURS"
 
 xp_defaults() {
@@ -65,6 +65,7 @@ xp_defaults() {
     LUA_BIN=/opt/bin/lua5.4
     FAILOVER_INTERVAL=120
     DIRECT_CHECK_URL=https://ya.ru
+    DATA_CHECK_URL=https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js
     UPDATE_URL=https://github.com/oushenview/keenetic-entware-xray-panel/releases/latest/download
     UPDATE_CHECK_HOURS=24
 }
@@ -230,6 +231,12 @@ xp_init() {
     UPDATE_SCHED=$RUN_DIR/xray-panel-update.sched
     # Есть, пока последний запуск Xray сторожем — неудачный (см. log-guard.sh).
     WATCHDOG_FAILED=$RUN_DIR/xray-panel-watchdog.failed
+    # Свои серверы пользователя (lib/servers.lua) и поиск рабочего сервера
+    # (lib/scout.lua): PID временного Xray и серверы, которые не заработали.
+    OWN_FILE=${SUB_FILE%/*}/servers.json
+    SCOUT_PIDFILE=$RUN_DIR/xray-panel-scout.pid
+    SCOUT_TRIED=$RUN_DIR/xray-panel-scout.tried
+    SCOUT_PID=""
     XP_TAB=$(printf '\t')
     JOB_ID=${JOB_ID:-}
     JOB_KIND=${JOB_KIND:-}
@@ -385,7 +392,8 @@ xp_finish() {
     xp_state "$1" "$2" "$_xf_msg" "${5:-}"
 }
 
-# Это демон xray (а не `xray run -test` / `xray version`)?
+# Это рабочий демон xray (а не `xray run -test`, `xray version` или временный Xray,
+# которым панель проверяет серверы)?
 xp_is_daemon() {
     _comm=
     read -r _comm <"$PROC_DIR/$1/comm" 2>/dev/null || [ -n "$_comm" ] || return 1
@@ -393,7 +401,7 @@ xp_is_daemon() {
     _args=$(tr '\000' ' ' <"$PROC_DIR/$1/cmdline" 2>/dev/null) || return 1
     [ -n "$_args" ] || return 1
     case " $_args " in
-        *" -test "* | *" --test "* | *" version "* | *" -version "*) return 1 ;;
+        *" -test "* | *" --test "* | *" version "* | *" -version "* | *"/xray-panel-scout."*) return 1 ;;
     esac
     return 0
 }
@@ -421,11 +429,16 @@ xp_xray_pid() {
     return 1
 }
 
-# Слушает ли кто-то SOCKS-порт (LISTEN = 0A в /proc/net/tcp). Адрес — в обоих
+# Слушает ли кто-то адрес (LISTEN = 0A в /proc/net/tcp). $1 и $2 — адрес:порт в обоих
 # порядках байтов (см. xp_hex_endpoint).
+xp_port_open() {
+    grep -qiE "^ *[0-9]+: ($1|$2) [0-9A-Fa-f]{8}:[0-9A-Fa-f]{4} 0A " "$PROC_DIR/net/tcp" 2>/dev/null
+}
+
+# Слушает ли кто-то SOCKS-порт рабочего Xray.
 xp_listening() {
     [ -n "$SOCKS_HEX" ] || return 1
-    grep -qiE "^ *[0-9]+: ($SOCKS_HEX|$SOCKS_HEX_BE) [0-9A-Fa-f]{8}:[0-9A-Fa-f]{4} 0A " "$PROC_DIR/net/tcp" 2>/dev/null
+    xp_port_open "$SOCKS_HEX" "$SOCKS_HEX_BE"
 }
 
 # Шаг ожидания: 0.5 с, если sleep понимает дроби (не POSIX), иначе 1 с.
@@ -796,12 +809,14 @@ xp_kv_set() {
 
 # Запрос curl без вывода: 0 — сайт ответил, 1 — нет, 2 — не работает сам curl
 # (не установлен, не запускается или падает): о сети это ничего не говорит.
-# 138 — SIGBUS на MIPS (у других процессоров — 135).
+# 138 — SIGBUS на MIPS (у других процессоров — 135). 60 — сертификат не прошёл проверку,
+# но сайт ответил, значит, связь есть: после отключения питания часы роутера отстают,
+# пока он не сверит время, и все сертификаты кажутся ему ещё не действующими.
 xp_curl() {
     "$CURL_BIN" "$@" </dev/null >/dev/null 2>&1 9>&-
     _cu_rc=$?
     case $_cu_rc in
-        0) return 0 ;;
+        0 | 60) return 0 ;;
         126 | 127 | 132 | 134 | 135 | 138 | 139) return 2 ;;
     esac
     return 1
@@ -820,6 +835,24 @@ xp_probe_socks() {
     return 1
 }
 
+# Проходят ли через туннель данные, а не только короткие ответы: у части серверов
+# соединение замирает после первых 16–20 КБ — xp_probe_socks проходит, а сайты не
+# открываются. Скачивается 64 КБ (не меньше 40 должны прийти за тройное время ожидания;
+# те же числа — в lib/scout.lua). 0 — проходят или проверить не удалось (сам сайт не
+# ответил), 1 — соединение замерло. Сертификат не проверяется, см. scout.probe_config.
+xp_probe_data() {
+    case $DATA_CHECK_URL in http://* | https://*) ;; *) return 0 ;; esac
+    _pd_out=$("$CURL_BIN" -k -s -o /dev/null -r 0-65535 --max-time $((CHECK_TIMEOUT * 3)) \
+        -w '%{http_code} %{size_download}' --socks5-hostname "$SOCKS_HOST:$SOCKS_PORT" \
+        "$DATA_CHECK_URL" </dev/null 2>/dev/null 9>&-)
+    # 28 — вышло время, 18, 56, 92 — соединение оборвалось на середине.
+    case $? in 28 | 18 | 56 | 92) ;; *) return 0 ;; esac
+    _pd_size=${_pd_out#* }
+    _pd_size=${_pd_size%%[!0-9]*}
+    case $_pd_out in '' | 000*) return 0 ;; esac
+    [ "${_pd_size:-0}" -ge 40960 ]
+}
+
 # Есть ли интернет у самого роутера (напрямую, мимо Xray): без него
 # переключать серверы бесполезно. Запрос HEAD: страница не скачивается.
 # Коды — как у xp_curl.
@@ -830,6 +863,79 @@ xp_probe_direct() {
         [ "$_pr_rc" = 1 ] || return "$_pr_rc"
     done
     return 1
+}
+
+# --- Временный Xray: проверка серверов рядом с рабочим (lib/scout.lua) ------------
+
+# Хватит ли памяти на второй Xray. На деле он добавляет до 10 МБ: код программы у него
+# общий с рабочим.
+xp_scout_memory() {
+    _sm_ram=0
+    _sm_swap=0
+    while read -r _sm_k _sm_v _; do
+        case $_sm_k in
+            MemAvailable:) _sm_ram=$_sm_v ;;
+            SwapFree:) _sm_swap=$_sm_v ;;
+        esac
+    done 2>/dev/null <"$PROC_DIR/meminfo"
+    [ "$_sm_ram" -ge 16384 ] || [ "$_sm_swap" -ge 65536 ]
+}
+
+# Запустить временный Xray с конфигом $1 (журнал — $2) и дождаться порта $3.
+xp_scout_start() {
+    (
+        # Не хватит памяти — система завершит этот процесс, а не рабочий Xray.
+        { echo 1000 >/proc/self/oom_score_adj; } 2>/dev/null
+        exec env "GOMEMLIMIT=$XRAY_GOMEMLIMIT" "GOGC=$XRAY_GOGC" "$XRAY_BIN" run -c "$1"
+    ) </dev/null >"$2" 2>&1 9>&- &
+    SCOUT_PID=$!
+    echo "$SCOUT_PID" >"$SCOUT_PIDFILE"
+    xp_step_init
+    _sc_le=$(xp_hex_endpoint 127.0.0.1 "$3")
+    _sc_be=$(xp_hex_endpoint 127.0.0.1 "$3" be)
+    _sc_i=0
+    while [ "$_sc_i" -lt $((15 * XP_PER_SEC)) ]; do
+        xp_port_open "$_sc_le" "$_sc_be" && return 0
+        sleep "$XP_STEP"
+        kill -0 "$SCOUT_PID" 2>/dev/null || return 1
+        _sc_i=$((_sc_i + 1))
+    done
+    return 1
+}
+
+xp_scout_stop() {
+    [ -n "$SCOUT_PID" ] || return 0
+    kill "$SCOUT_PID" 2>/dev/null
+    xp_step_init
+    _sc_i=0
+    while [ "$_sc_i" -lt $((5 * XP_PER_SEC)) ] && kill -0 "$SCOUT_PID" 2>/dev/null; do
+        sleep "$XP_STEP"
+        _sc_i=$((_sc_i + 1))
+    done
+    kill -9 "$SCOUT_PID" 2>/dev/null
+    wait "$SCOUT_PID" 2>/dev/null
+    SCOUT_PID=""
+    rm -f "$SCOUT_PIDFILE"
+}
+
+# Убрать временный Xray и его файлы, если задачу завершила система (не хватило памяти) и
+# сама она этого не сделала. Вызывать, только когда операция панели не идёт.
+xp_scout_reap() {
+    [ -f "$SCOUT_PIDFILE" ] || return 0
+    _sc_pid=
+    read -r _sc_pid 2>/dev/null <"$SCOUT_PIDFILE" || :
+    case $_sc_pid in
+        '' | *[!0-9]*) ;;
+        *)
+            # Под этим номером может работать уже другая программа.
+            case $(tr '\000' ' ' 2>/dev/null <"$PROC_DIR/$_sc_pid/cmdline") in
+                *"/xray-panel-scout."*) kill "$_sc_pid" 2>/dev/null ;;
+            esac
+            ;;
+    esac
+    for _sc_f in "$RUN_DIR"/xray-panel-scout.*; do
+        case $_sc_f in "$SCOUT_TRIED") ;; *) rm -f "$_sc_f" ;; esac
+    done
 }
 
 # --- Обновление панели и пакетов ------------------------------------------------

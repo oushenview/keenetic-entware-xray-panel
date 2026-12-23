@@ -4,11 +4,11 @@
 # и конфиг проверяет test_api.sh, ядро — test_core.sh; наборы независимы, их можно
 # запускать одновременно.
 #
-#   sh tests/integration/test_watch.sh dash|busybox [xray|repair|sub]
+#   sh tests/integration/test_watch.sh dash|busybox [xray|repair|sub|failover]
 #
 # dash — воркеры под dash, busybox — воркеры и утилиты из BusyBox. Без последнего
-# параметра — все части: сторож Xray, возврат испорченных файлов, подписка (они
-# тоже не зависят друг от друга).
+# параметра — все части: сторож Xray, возврат испорченных файлов, подписка,
+# автопереключение (они тоже не зависят друг от друга).
 
 # shellcheck disable=SC2119  # у wait_job необязательный аргумент — сколько ждать
 # shellcheck source=tests/lib.sh
@@ -368,9 +368,6 @@ write_panel_conf "$REPO"
 
 fi
 
-if part sub; then
-###########################################################################
-section "Подписка: подключение"
 SUB_URL="https://sub.example.net/api/sub/TOKENsecret42"
 LINK_THIRD="vless://$UUID_TEST@third.example.org:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=c3d4&flow=xtls-rprx-vision#third"
 SUBF=$SB/opt/etc/xray-panel/subscription.json
@@ -389,6 +386,14 @@ no_sub_temp() {
     done
     return 0
 }
+# Одна проверка подписки и туннеля — как в фоновом цикле log-guard.sh.
+subtick() {
+    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --subscription
+}
+
+if part sub; then
+###########################################################################
+section "Подписка: подключение"
 sub_body "$LINK_OLD" "$LINK_NEW" "trojan://pw@t.example.com:443#trojan" "$LINK_THIRD"
 printf 'profile-title: base64:%s\nprofile-update-interval: 12\nsubscription-userinfo: upload=1073741824; download=2147483648; total=107374182400; expire=%s\nsupport-url: https://t.example/support\nprofile-web-page-url: %s\n' \
     "$(printf 'Тестовый VPN' | base64)" "$(($(date +%s) + 30 * 86400))" "$SUB_URL" >"$SB/ctl/sub_headers"
@@ -533,27 +538,55 @@ check "фрагментация снова включена" grep -q '"fragment"
 section "Подписка: выбор пользователя"
 cgi POST /sub/prefs '{"auto_switch":"yes"}'
 expect_status 400 "не логическое значение — 400"
-cgi POST /sub/prefs '{"exclude":["../../x"]}'
-expect_status 400 "неверный ключ в списке — 400"
-cgi POST /sub/prefs "{\"exclude\":[\"$KEY_THIRD\"]}"
+cgi POST /sub/server "$(body key=../../x auto:=false)"
+expect_status 400 "неверный ключ — 400"
+cgi POST /sub/server "$(body key=0a0b0c0d auto:=false)"
+expect_status 404 "нет такого сервера — 404"
+cgi POST /sub/server "$(body key="$KEY_THIRD" auto:=1)"
+expect_status 400 "не true/false — 400"
+cgi POST /sub/server "$(body key="$KEY_THIRD" auto:=false)"
 expect_status 200
+expect_json data.excluded true
+cgi POST /sub/server "$(body key="$KEY_NEW" star:=true)"
+expect_status 200
+expect_json data.star true
 cgi GET /sub
 expect_json data.servers.3.excluded true "сервер исключён из автовыбора"
 expect_json data.servers.1.excluded false
+expect_json data.servers.2.star true "сервер в избранном"
 cgi POST /sub/prefs '{"auto_switch":false}'
 cgi GET /sub
 expect_json data.prefs.auto_switch false
 expect_json data.failover.ready false
 assert_contains "$(jget data.failover.reason)" "выключено" "причина"
-check "исключения не потеряны" grep -q "exclude=$KEY_THIRD" "$SUB_PREFS"
+expect_json data.failover.searchable true "искать кнопкой можно и так"
+cgi POST /sub/prefs '{"only_star":true}'
+cgi GET /sub
+expect_json data.prefs.only_star true
+expect_json data.failover.searchable false "в избранном — только текущий сервер, искать не из чего"
+assert_contains "$(jget data.failover.reason)" "в избранном нет других" "причина"
+check "отметки не потеряны" sh -c "grep -q 'exclude=$KEY_THIRD' '$SUB_PREFS' && grep -q 'star=$KEY_NEW' '$SUB_PREFS'"
 assert_eq "$(file_mode "$SUB_PREFS")" "-rw-------" "файл выбора — 600"
-cgi POST /sub/prefs '{"auto_switch":true,"exclude":[]}'
+# Провайдер переименовал сервер — отметки остаются за ним.
+cp "$SB/ctl/sub_body" "$SB/ctl/sub_body.good"
+sub_body "$LINK_OLD" "$LINK_NEW" "$(printf '%s' "$LINK_THIRD" | sed 's/#third$/#renamed/')"
+cgi POST /sub/update '{}'
+wait_job
+cgi GET /sub
+expect_json data.servers.3.name renamed
+expect_json data.servers.3.excluded true "отметка перешла на новое название"
+cp "$SB/ctl/sub_body.good" "$SB/ctl/sub_body"
+cgi POST /sub/update '{}'
+wait_job
+cgi POST /sub/prefs '{"auto_switch":true,"only_star":false}'
 expect_json data.prefs.auto_switch true
+cgi POST /sub/server "$(body key="$KEY_THIRD" auto:=true)"
+expect_json data.excluded false
+cgi POST /sub/server "$(body key="$KEY_NEW" star:=false)"
+expect_json data.star false
+assert_eq "$(kv "$SUB_PREFS" exclude)$(kv "$SUB_PREFS" star)" "" "отметки сняты"
 
 section "Подписка: автообновление (сторож)"
-subtick() {
-    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --subscription
-}
 wait_lock_free
 NOW=$(date +%s)
 printf 'auto_update=1\nauto_switch=0\nexclude=\n' >"$SUB_PREFS"
@@ -649,122 +682,11 @@ cgi GET /status
 assert_not_contains "$(jget data.warnings)" "не обновляется уже" "опоздание меньше суток — ещё не повод"
 rm -f "$SUB_STATE"
 
-section "Автопереключение: сервер не отвечает — переключение на работающий"
-printf 'auto_update=0\nauto_switch=1\nexclude=\n' >"$SUB_PREFS"
-rm -f "$FO_STATE" "$SB/tmp/xray-panel-watchdog.log"
-echo new.example.net >"$SB/ctl/dead_hosts"
+section "Подписка: возвращаюсь на первый сервер"
 wait_lock_free
-subtick
-assert_eq "$(kv "$FO_STATE" state)" suspect "первая неудачная проверка — только подозрение"
-assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "new.example.net" "сервер ещё не менялся"
-subtick
-assert_eq "$(kv "$FO_STATE" state)" switching "вторая подряд — поиск сервера"
+cgi POST /sub/apply "$(body key="$KEY_OLD")"
 wait_job
-expect_json data.job.kind failover
-assert_eq "$JOB_STATUS" ok "переключился"
-assert_contains "$(jget data.job.message)" "«old»" "на первый работающий по порядку"
-assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "в config.json — old"
-check "прежний — в резервной копии" grep -q new.example.net "$SB/opt/etc/xray/config.json.bak"
-check "временные конфиги удалены" no_staged candidate
-assert_contains "$(cat "$SB/tmp/xray-panel-watchdog.log")" "переключился на сервер «old»" "событие в журнале сторожа"
-cgi GET /sub
-expect_json data.active "$KEY_OLD"
-expect_json data.failover.switches_hour 1
-assert_contains "$(jget data.failover.events)" "переключился" "события в ответе"
-wait_lock_free
-subtick
-assert_eq "$(kv "$FO_STATE" state)" ok "новый сервер отвечает"
-
-section "Автопереключение: во время операции панели не проверяет"
-"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 2 &
-LOCK_HOLDER=$!
-sleep 0.3
-subtick
-assert_eq "$(kv "$FO_STATE" state)" busy "идёт операция — ждёт"
-wait "$LOCK_HOLDER"
-
-section "Автопереключение: нет интернета у роутера — не переключает"
-echo old.example.com >"$SB/ctl/dead_hosts"
-echo 7 >"$SB/ctl/curl_direct_rc"
-subtick
-subtick
-assert_eq "$(kv "$FO_STATE" state)" offline "у роутера нет интернета"
-wait_lock_free
-assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "сервер не менялся"
-assert_contains "$(cat "$SB/tmp/xray-panel-watchdog.log")" "нет интернета" "объяснение в журнале"
-for _i in 1 2 3 4 5 6; do subtick; done
-assert_eq "$(kv "$FO_STATE" state)" offline "интернета всё ещё нет"
-assert_eq "$(grep -c "нет интернета" "$SB/tmp/xray-panel-watchdog.log")" 1 "событие — одно на всё время, журнал не засоряется"
-assert_eq "$(grep -c "нет интернета" "$SB/tmp/opt-xray.log")" 1 "и в журнале Xray — одно"
-printf '93900.00 160000.00\n' >"$SB/proc/uptime"
-rm -f "$SB/ctl/curl_direct_rc"
-subtick
-assert_eq "$(kv "$FO_STATE" state)" suspect "интернет вернулся — серверу даётся ещё одна проверка"
-assert_contains "$(cat "$SB/tmp/xray-panel-watchdog.log")" "интернет у роутера снова есть (не было около 2 ч 5 мин)" \
-    "событие о возвращении — с длительностью"
-wait_lock_free
-assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "сервер сразу не переключается"
-printf '86400.00 160000.00\n' >"$SB/proc/uptime"
-rm -f "$SB/ctl/dead_hosts"
-subtick
-assert_eq "$(kv "$FO_STATE" state)" ok "туннель заработал сам"
-
-section "Автопереключение: не заработал ни один — прежний сервер возвращается"
-printf 'old.example.com\nnew.example.net\nthird.example.org\n' >"$SB/ctl/dead_hosts"
-rm -f "$FO_STATE"
-subtick
-subtick
-wait_job
-expect_json data.job.kind failover
-assert_eq "$JOB_STATUS" rolled_back "ни один не заработал — откат"
-assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "возвращён прежний"
-check "Xray работает" test -n "$(xray_pid)" -a -d "$SB/proc/$(xray_pid)"
-assert_contains "$(cat "$SB/tmp/xray-panel-watchdog.log")" "оставлен прежний" "событие в журнале сторожа"
-
-section "Автопереключение: исключённые серверы и лимит в час"
-printf 'auto_update=0\nauto_switch=1\nexclude=%s %s\n' "$KEY_NEW" "$KEY_THIRD" >"$SUB_PREFS"
-rm -f "$FO_STATE"
-wait_lock_free
-: >"$SB/ctl/curl.calls"
-subtick
-subtick
-assert_eq "$(kv "$FO_STATE" state)" na "остальные исключены — переключать не на что"
-check "переключить нельзя — туннель не проверяется (трафик не тратится)" sh -c "! grep -q '^socks ' '$SB/ctl/curl.calls'"
-check "отпечаток файлов запомнен — Lua не запускается на каждом круге" test -n "$(kv "$FO_STATE" sig)"
-cgi GET /sub
-assert_contains "$(jget data.failover.reason)" "не на что" "причина в интерфейсе"
-printf 'auto_update=0\nauto_switch=1\nexclude=\n' >"$SUB_PREFS"
-NOW=$(date +%s)
-printf 'state=suspect\nchecked=0\nfails=1\nswitches=%s %s %s\ngave_up=0\nlast_switch=%s\n' \
-    "$((NOW - 300))" "$((NOW - 200))" "$((NOW - 100))" "$((NOW - 100))" >"$FO_STATE"
-subtick
-assert_eq "$(kv "$FO_STATE" state)" gave_up "3 переключения за час — больше не переключает"
-wait_lock_free
-assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "old.example.com" "сервер не менялся"
-cgi GET /status
-assert_contains "$(jget data.warnings)" "Автопереключение" "предупреждение на вкладке «Статус»"
-rm -f "$SB/ctl/dead_hosts"
-subtick
-assert_eq "$(kv "$FO_STATE" state)" ok "туннель снова работает"
-assert_eq "$(kv "$FO_STATE" gave_up)" 0 "флаг «больше не переключает» сброшен"
-
-section "Автопереключение: сервер не из подписки не трогается"
-wait_lock_free
-cgi POST /config/apply "$(body mode=link link="vless://$UUID_TEST@other.example.com:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=6ba8#other")"
-wait_job
-echo other.example.com >"$SB/ctl/dead_hosts"
-rm -f "$FO_STATE"
-: >"$SB/ctl/curl.calls"
-subtick
-subtick
-assert_eq "$(kv "$FO_STATE" state)" na "текущий сервер не из подписки — не переключает"
-check "и туннель не проверяет" sh -c "! grep -q '^socks ' '$SB/ctl/curl.calls'"
-wait_lock_free
-assert_eq "$(server_address "$SB/opt/etc/xray/config.json")" "other.example.com" "конфиг не тронут"
-cgi GET /sub
-expect_json data.active "<missing>" "активного сервера подписки нет"
-assert_contains "$(jget data.failover.reason)" "не из подписки" "причина в интерфейсе"
-rm -f "$SB/ctl/dead_hosts"
+assert_eq "$JOB_STATUS" ok
 
 ###########################################################################
 section "Отчёт для диагностики"
@@ -788,8 +710,8 @@ assert_not_contains "$REPORT" "$PBK_TEST" "в отчёте нет ключа REA
 assert_not_contains "$REPORT" "old.example.com" "в отчёте нет адреса сервера — даже из журнала"
 assert_not_contains "$REPORT" "6ba8" "в отчёте нет shortId"
 assert_contains "$(jget data.filename)" "xray-panel-report-" "имя файла"
-assert_contains "$REPORT" "== Подписка" "раздел о подписке"
-assert_contains "$REPORT" "Серверов: 3" "число серверов подписки"
+assert_contains "$REPORT" "== Подписка и список серверов" "раздел о подписке"
+assert_contains "$REPORT" "Серверов: 3 (своих: 0, избранных: 0, без автовыбора: 0), текущий в списке: да" "что в списке серверов"
 assert_not_contains "$REPORT" "third.example.org" "адреса серверов подписки замаскированы"
 assert_not_contains "$REPORT" "sub.example.net" "сайт подписки замаскирован"
 assert_not_contains "$REPORT" "TOKENsecret42" "токена подписки нет"
@@ -812,6 +734,390 @@ cgi POST /sub/delete '{}'
 expect_status 409 "удалять нечего — 409"
 check "в журнале сторожа нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/xray-panel-watchdog.log'"
 check "в журнале Xray нет токена подписки" sh -c "! grep -q TOKENsecret42 '$SB/tmp/opt-xray.log'"
+
+fi
+
+if part failover; then
+###########################################################################
+CFG=$SB/opt/etc/xray/config.json
+OWN_FILE=$SB/opt/etc/xray-panel/servers.json
+LINK_FOURTH="vless://$UUID_TEST@fourth.example.org:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=d4e5&flow=xtls-rprx-vision#fourth"
+restarts() { grep -c 'core: Xray .* started' "$SB/tmp/opt-xray.log"; }
+# Мёртвые серверы — по названиям: dead old new …
+dead() {
+    : >"$SB/ctl/dead_hosts"
+    for _d in "$@"; do
+        case $_d in
+            old) echo old.example.com ;;
+            new) echo new.example.net ;;
+            own) echo own.example.com ;;
+            *) echo "$_d.example.org" ;;
+        esac
+    done >>"$SB/ctl/dead_hosts"
+}
+prefs() {
+    printf 'auto_update=0\nauto_switch=1\n' >"$SUB_PREFS"
+    for _p in "$@"; do printf '%s\n' "$_p"; done >>"$SUB_PREFS"
+}
+# Две неудачные проверки подряд и поиск до конца.
+search() {
+    wait_lock_free
+    rm -f "$FO_STATE"
+    subtick
+    subtick
+    assert_eq "$(kv "$FO_STATE" state)" switching "вторая неудача подряд — поиск сервера"
+    wait_job
+    expect_json data.job.kind failover
+}
+settled() {
+    wait_lock_free
+    subtick
+    assert_eq "$(kv "$FO_STATE" state)" ok "${1:-туннель работает}"
+}
+no_scout_left() {
+    for _f in "$SB"/tmp/xray-panel-scout.*; do
+        case $_f in *.tried) ;; *) [ -e "$_f" ] && return 1 ;; esac
+    done
+    while read -r _p; do
+        kill -0 "$_p" 2>/dev/null && return 1
+    done <"$SB/ctl/scout.pids"
+    ! grep -q '0100007F:54C4' "$SB/proc/net/tcp"
+}
+
+section "Автопереключение: сервер не отвечает — переключение на работающий"
+sub_body "$LINK_OLD" "$LINK_NEW" "$LINK_THIRD"
+printf 'profile-update-interval: 12\n' >"$SB/ctl/sub_headers"
+cgi POST /sub/set "$(body url="$SUB_URL")"
+wait_job
+assert_eq "$JOB_STATUS" ok "подписка подключена"
+cgi GET /sub
+KEY_OLD=$(jget data.servers.1.key)
+KEY_NEW=$(jget data.servers.2.key)
+KEY_THIRD=$(jget data.servers.3.key)
+cgi POST /sub/apply "$(body key="$KEY_NEW")"
+wait_job
+assert_eq "$JOB_STATUS" ok "подключён сервер new"
+prefs
+rm -f "$FO_STATE" "$WD_LOG"
+R0=$(restarts)
+dead new
+wait_lock_free
+subtick
+assert_eq "$(kv "$FO_STATE" state)" suspect "первая неудачная проверка — только подозрение"
+assert_eq "$(server_address "$CFG")" "new.example.net" "сервер ещё не менялся"
+subtick
+assert_eq "$(kv "$FO_STATE" state)" switching "вторая подряд — поиск сервера"
+wait_job
+expect_json data.job.kind failover
+assert_eq "$JOB_STATUS" ok "переключился"
+[ "$JOB_STATUS" = ok ] || cat "$SB/tmp/xray-panel-job.log"
+assert_contains "$(jget data.job.message)" "«old»" "на первый работающий по порядку"
+assert_eq "$(jget data.job.steps)" '["select","check","switch","probe"]' "шаги для интерфейса"
+assert_eq "$(server_address "$CFG")" "old.example.com" "в config.json — old"
+assert_eq "$(file_mode "$CFG")" "-rw-------" "права на config.json — 600"
+check "прежний — в резервной копии" grep -q new.example.net "$CFG.bak"
+assert_eq $(($(restarts) - R0)) 1 "рабочий Xray перезапущен один раз"
+check "временные конфиги удалены" no_staged candidate
+check "временный Xray был и убран вместе с файлами" no_scout_left
+assert_contains "$(cat "$WD_LOG")" "переключился на сервер «old»" "событие в журнале сторожа"
+cgi GET /sub
+expect_json data.active "$KEY_OLD"
+check "время поиска — в ответе" test "$(jget data.failover.last_search)" -gt 1000000000
+assert_contains "$(jget data.failover.events)" "переключился" "события в ответе"
+settled "новый сервер отвечает"
+assert_eq "$(kv "$FO_STATE" searches)" 0 "счёт поисков сброшен"
+
+section "Автопереключение: во время операции панели не проверяет"
+"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 2 &
+LOCK_HOLDER=$!
+sleep 0.3
+subtick
+assert_eq "$(kv "$FO_STATE" state)" busy "идёт операция — ждёт"
+wait "$LOCK_HOLDER"
+
+section "Автопереключение: нет интернета у роутера — не переключает"
+dead old
+echo 7 >"$SB/ctl/curl_direct_rc"
+: >"$SB/ctl/curl.calls"
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" offline "у роутера нет интернета"
+assert_contains "$(cat "$SB/ctl/curl.calls")" "quick 3" "перед этим проверено, не отвечает ли хоть один сервер"
+wait_lock_free
+assert_eq "$(server_address "$CFG")" "old.example.com" "сервер не менялся"
+assert_contains "$(cat "$WD_LOG")" "нет интернета" "объяснение в журнале"
+for _i in 1 2 3 4; do subtick; done
+assert_eq "$(kv "$FO_STATE" state)" offline "интернета всё ещё нет"
+assert_eq "$(grep -c "нет интернета" "$WD_LOG")" 1 "событие — одно на всё время, журнал не засоряется"
+assert_eq "$(grep -c "нет интернета" "$SB/tmp/opt-xray.log")" 1 "и в журнале Xray — одно"
+printf '93900.00 160000.00\n' >"$SB/proc/uptime"
+rm -f "$SB/ctl/curl_direct_rc"
+subtick
+assert_eq "$(kv "$FO_STATE" state)" suspect "интернет вернулся — серверу даётся ещё одна проверка"
+assert_contains "$(cat "$WD_LOG")" "интернет у роутера снова есть (не было около 2 ч 5 мин)" \
+    "событие о возвращении — с длительностью"
+wait_lock_free
+assert_eq "$(server_address "$CFG")" "old.example.com" "сервер сразу не переключается"
+printf '86400.00 160000.00\n' >"$SB/proc/uptime"
+dead
+settled "туннель заработал сам"
+
+section "Автопереключение: проверочные сайты закрыты, но серверы отвечают"
+dead old
+echo 7 >"$SB/ctl/curl_direct_rc"
+echo third.example.org >"$SB/ctl/white_hosts"
+search
+assert_eq "$JOB_STATUS" ok "интернет есть — сервер найден"
+assert_eq "$(server_address "$CFG")" "third.example.org" "первым проверен тот, чей адрес отвечает"
+assert_contains "$(cat "$SB/tmp/xray-panel-job.log")" "Отвечают адреса: 1 из 3" "итог быстрой проверки — в журнале"
+rm -f "$SB/ctl/curl_direct_rc" "$SB/ctl/white_hosts"
+dead
+settled
+
+section "Автопереключение: сервер работает только без фрагментации"
+dead old new
+echo third.example.org >"$SB/ctl/nofrag_hosts"
+check "сейчас фрагментация включена" grep -q '"fragment"' "$CFG"
+search
+assert_eq "$JOB_STATUS" ok "помогла другая фрагментация"
+assert_eq "$(server_address "$CFG")" "third.example.org" "сервер тот же"
+check "фрагментация выключена" sh -c "! grep -q '\"fragment\"' '$CFG'"
+settled
+dead
+rm -f "$SB/ctl/nofrag_hosts"
+
+section "Автопереключение: соединение замирает"
+echo third.example.org >"$SB/ctl/stall_hosts"
+search
+assert_eq "$JOB_STATUS" ok "найден сервер, через который проходят данные"
+check "не прежний" test "$(server_address "$CFG")" != third.example.org
+assert_contains "$(cat "$WD_LOG")" "соединение через него замирает — ищу другой" "причина — в журнале"
+rm -f "$SB/ctl/stall_hosts"
+settled
+
+section "Автопереключение: не заработал ни один — конфиг не тронут, поиск повторится"
+dead old new third
+: >"$WD_LOG"
+M0=$(md5sum <"$CFG")
+P0=$(xray_pid)
+search
+assert_eq "$JOB_STATUS" failed "ни один не заработал"
+assert_eq "$(md5sum <"$CFG")" "$M0" "config.json не изменился"
+assert_eq "$(xray_pid)" "$P0" "рабочий Xray не перезапускался"
+assert_contains "$(cat "$WD_LOG")" "поищу ещё раз позже" "событие в журнале сторожа"
+assert_contains "$(jget data.job.message)" "Панель поищет ещё раз сама" "и в итоге операции"
+check "временный Xray убран" no_scout_left
+wait_lock_free
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" switching "следующий поиск — сразу после двух проверок"
+wait_job
+wait_lock_free
+subtick
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" waiting "дальше — с паузой"
+assert_eq "$(kv "$FO_STATE" searches)" 2 "неудачных поисков подряд — 2"
+cgi GET /sub
+expect_json data.failover.next_in 300 "до следующего поиска — 5 минут"
+cgi GET /status
+assert_contains "$(jget data.warnings)" "другой рабочий сервер пока не нашёлся" "предупреждение на вкладке «Статус»"
+printf '86710.00 160000.00\n' >"$SB/proc/uptime"
+subtick
+assert_eq "$(kv "$FO_STATE" state)" switching "пауза прошла — ищет снова"
+wait_job
+wait_lock_free
+subtick
+cgi GET /sub
+expect_json data.failover.next_in 600 "пауза растёт"
+assert_eq "$(grep -c . "$WD_LOG")" 2 "в журнале — только начало и первая неудача"
+dead
+subtick
+assert_eq "$(kv "$FO_STATE" state)" ok "туннель снова работает"
+assert_eq "$(kv "$FO_STATE" searches)" 0 "счёт начат заново"
+assert_contains "$(tail -n 1 "$WD_LOG")" "туннель снова работает" "и это записано"
+printf '86400.00 160000.00\n' >"$SB/proc/uptime"
+
+section "Автопереключение выключено — поиск по кнопке"
+wait_lock_free
+dead old new third
+printf 'auto_update=0\nauto_switch=0\n' >"$SUB_PREFS"
+: >"$WD_LOG"
+rm -f "$FO_STATE"
+cgi GET /sub
+expect_json data.failover.searchable true "кнопка работает и так"
+cgi POST /sub/search '{}'
+expect_status 200
+wait_job
+assert_eq "$JOB_STATUS" failed "рабочего сервера нет"
+assert_contains "$(jget data.job.message)" "текущий конфиг не тронут" "итог"
+assert_not_contains "$(jget data.job.message)" "сама" "искать снова сама панель не обещает"
+assert_not_contains "$(cat "$WD_LOG")" "поищу" "и в журнале сторожа тоже"
+rm -f "$SB/tmp/xray-panel-scout.tried"
+prefs
+dead
+settled
+
+section "Автопереключение: у провайдера новые серверы — подписка обновляется при поиске"
+dead old new third
+prefs auto_update=1
+sub_body "$LINK_OLD" "$LINK_NEW" "$LINK_THIRD" "$LINK_FOURTH"
+NOW=$(date +%s)
+printf 'next_update=%s\nlast_try=%s\n' "$((NOW + 36000))" "$((NOW - 7200))" >"$SUB_STATE"
+: >"$SB/ctl/curl.calls"
+sed -i '/^auto_update=0$/d' "$SUB_PREFS"
+search
+assert_eq "$JOB_STATUS" ok "новый сервер найден"
+[ "$JOB_STATUS" = ok ] || cat "$SB/tmp/xray-panel-job.log"
+assert_eq "$(server_address "$CFG")" "fourth.example.org" "это сервер, которого раньше не было"
+assert_contains "$(cat "$SB/ctl/curl.calls")" "sub direct $SUB_URL" "подписка скачана напрямую"
+assert_not_contains "$(cat "$SB/ctl/curl.calls")" "sub socks" "неработающий туннель не использовался"
+dead old new third fourth
+: >"$SB/ctl/curl.calls"
+search
+assert_eq "$JOB_STATUS" failed
+assert_not_contains "$(cat "$SB/ctl/curl.calls")" "sub " "чаще раза в полчаса подписка не обновляется"
+prefs
+dead
+settled
+
+section "Автопереключение: временный Xray не запускается — серверы пробует рабочий"
+touch "$SB/ctl/scout_fail"
+dead fourth old
+search
+assert_eq "$JOB_STATUS" ok "сервер найден и так"
+assert_eq "$(server_address "$CFG")" "new.example.net" "первый работающий"
+assert_contains "$(cat "$SB/tmp/xray-panel-job.log")" "Временный Xray не запустился" "причина — в журнале"
+rm -f "$SB/ctl/scout_fail"
+printf 'MemTotal: 124000 kB\nMemFree: 3000 kB\nMemAvailable: 9000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' >"$SB/proc/meminfo"
+: >"$SB/ctl/scout.pids"
+dead new old third
+search
+assert_eq "$JOB_STATUS" ok "мало памяти — тоже находит"
+assert_eq "$(server_address "$CFG")" "fourth.example.org"
+check "временный Xray не запускался" test ! -s "$SB/ctl/scout.pids"
+dead new old third fourth
+search
+assert_eq "$JOB_STATUS" rolled_back "ни один не заработал — откат"
+assert_eq "$(server_address "$CFG")" "fourth.example.org" "возвращён прежний"
+check "Xray работает" test -n "$(xray_pid)" -a -d "$SB/proc/$(xray_pid)"
+printf 'MemTotal: 124000 kB\nMemFree: 9000 kB\nMemAvailable: 36500 kB\nSwapTotal: 1048572 kB\nSwapFree: 1040000 kB\n' >"$SB/proc/meminfo"
+dead
+settled
+
+section "Автопереключение: временный Xray остался после аварии"
+printf '{"inbounds":[{"listen":"127.0.0.1","port":21700}],"outbounds":[]}\n' >"$SB/tmp/xray-panel-scout.lost.json"
+"$SB/opt/sbin/xray" run -c "$SB/tmp/xray-panel-scout.lost.json" >/dev/null 2>&1 &
+LOST=$!
+echo "$LOST" >"$SB/tmp/xray-panel-scout.pid"
+sleep 0.5
+cgi GET /status
+expect_json data.xray.pid "$(xray_pid)" "за рабочий Xray он не принимается"
+subtick
+wait "$LOST" 2>/dev/null
+check "сторож его остановил и убрал файлы" no_scout_left
+check "рабочий Xray не тронут" test -d "$SB/proc/$(xray_pid)"
+
+section "Автопереключение: отметки пользователя"
+prefs "exclude=$KEY_OLD $KEY_NEW $KEY_THIRD"
+dead fourth
+rm -f "$FO_STATE"
+: >"$SB/ctl/curl.calls"
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" na "остальные исключены — переключать не на что"
+check "переключить нельзя — туннель не проверяется (трафик не тратится)" sh -c "! grep -q '^socks ' '$SB/ctl/curl.calls'"
+check "отпечаток файлов запомнен — Lua не запускается на каждом круге" test -n "$(kv "$FO_STATE" sig)"
+cgi GET /sub
+assert_contains "$(jget data.failover.reason)" "не на что" "причина в интерфейсе"
+prefs only_star=1
+cgi GET /sub
+assert_contains "$(jget data.failover.reason)" "в избранном нет других серверов" "только избранные, а их нет"
+cgi POST /sub/server "$(body key="$KEY_THIRD" star:=true)"
+expect_json data.star true
+search
+assert_eq "$JOB_STATUS" ok
+assert_eq "$(server_address "$CFG")" "third.example.org" "выбран избранный, хотя выше в списке есть рабочие"
+prefs "star=$KEY_NEW"
+dead third
+search
+assert_eq "$(server_address "$CFG")" "new.example.net" "избранный — раньше остальных"
+prefs
+dead
+settled
+
+section "Свои серверы"
+cgi POST /servers/add "$(body links='')"
+expect_status 400 "пустой текст — 400"
+cgi POST /servers/add "$(body links='vless://broken')"
+expect_status 400 "непонятная ссылка — 400"
+assert_contains "$(jget error.details)" "строка 1" "сказано, в какой строке ошибка"
+LINK_OWN="vless://$UUID_TEST@own.example.com:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=e5f6&flow=xtls-rprx-vision#Мой сервер"
+cgi POST /servers/add "$(body links="$LINK_OWN
+$LINK_OWN")"
+expect_status 200
+expect_json data.added.1 "Мой сервер"
+expect_json data.known 1 "повтор не добавлен"
+assert_eq "$(file_mode "$OWN_FILE")" "-rw-------" "файл своих серверов — 600"
+cgi GET /sub
+expect_json data.servers.1.name "Мой сервер" "свой сервер — в начале списка"
+expect_json data.servers.1.own true
+expect_json data.servers.2.name old "за ним — серверы подписки"
+assert_not_contains "$(resp)" "vless://" "ссылок в ответе нет"
+KEY_OWN=$(jget data.servers.1.key)
+dead old new third fourth
+search
+assert_eq "$JOB_STATUS" ok "автопереключение выбрало и свой"
+assert_eq "$(server_address "$CFG")" "own.example.com"
+cgi GET /status
+expect_json data.server.sub_name "Мой сервер" "название — на вкладке «Статус»"
+wait_lock_free
+cgi POST /sub/server "$(body key="$KEY_OWN" star:=true)"
+expect_status 200
+cgi POST /sub/delete '{}'
+wait_job
+assert_eq "$JOB_STATUS" ok "подписка удалена"
+check "отметки остались: они нужны своим серверам" grep -q "star=$KEY_OWN" "$SUB_PREFS"
+cgi GET /sub
+expect_json data.configured false
+expect_json data.servers.1.key "$KEY_OWN" "свой сервер остался"
+expect_json data.servers.2 "<missing>" "а серверов подписки нет"
+expect_json data.servers.1.active true "он и подключён"
+cgi POST /servers/delete "$(body key=0a0b0c0d)"
+expect_status 400 "сервер подписки так не удалить"
+cgi POST /servers/delete "$(body key="$KEY_OWN")"
+expect_status 200
+check "отметка удалена вместе с сервером" sh -c "! grep -q '$KEY_OWN' '$SUB_PREFS'"
+check "файл без серверов удалён" test ! -e "$OWN_FILE"
+cgi POST /servers/delete "$(body key="$KEY_OWN")"
+expect_status 404 "уже удалён — 404"
+cgi GET /sub
+expect_json data.servers "[]" "список пуст"
+dead
+
+section "Автопереключение: сервер не из списка не трогается"
+wait_lock_free
+cgi POST /sub/set "$(body url="$SUB_URL")"
+wait_job
+wait_lock_free
+prefs
+cgi POST /config/apply "$(body mode=link link="vless://$UUID_TEST@other.example.com:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=6ba8#other")"
+wait_job
+echo other.example.com >"$SB/ctl/dead_hosts"
+rm -f "$FO_STATE"
+: >"$SB/ctl/curl.calls"
+subtick
+subtick
+assert_eq "$(kv "$FO_STATE" state)" na "текущего сервера нет в списке — не переключает"
+check "и туннель не проверяет" sh -c "! grep -q '^socks ' '$SB/ctl/curl.calls'"
+wait_lock_free
+assert_eq "$(server_address "$CFG")" "other.example.com" "конфиг не тронут"
+cgi GET /sub
+expect_json data.active "<missing>" "активного сервера в списке нет"
+assert_contains "$(jget data.failover.reason)" "нет в списке" "причина в интерфейсе"
+cgi POST /sub/search '{}'
+expect_status 409 "и по кнопке искать нельзя — 409"
+rm -f "$SB/ctl/dead_hosts"
 
 fi
 

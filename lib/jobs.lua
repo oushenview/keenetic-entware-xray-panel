@@ -30,6 +30,7 @@ M.KINDS = {
   ["sub-set"] = true,
   ["sub-update"] = true,
   ["sub-delete"] = true,
+  failover = true,
   ["updates-check"] = true,
   ["panel-upgrade"] = true,
   ["panel-rollback"] = true,
@@ -68,7 +69,7 @@ end
 
 --- Запустить задачу в фоне. Возвращает id или nil, сообщение.
 --- candidate — текст конфига для задачи "apply" или JSON с адресом подписки
---- для "sub-set" (иначе nil). Задачу failover запускает только сторож.
+--- для "sub-set" (иначе nil).
 --- Возвращает id или nil и "busy" | сообщение об ошибке.
 function M.start(conf, kind, candidate)
   if not M.KINDS[kind] then return nil, L("Неизвестная задача", "Unknown task") end

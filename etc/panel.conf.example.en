@@ -75,8 +75,8 @@ PANEL_PORT=8088
 # --- Provider subscription ----------------------------------------------
 # Subscription file: the address (with a token, so it is a secret), the
 # servers and the provider details. Next to it the panel keeps
-# subscription.prefs (auto-update, failover, excluded servers) and
-# subscription.active.
+# subscription.prefs (auto-update, failover, favorite and excluded servers),
+# subscription.active and servers.json (servers added by hand).
 # SUB_FILE=/opt/etc/xray-panel/subscription.json
 # How the panel introduces itself to the subscription site. If the provider
 # returns a web page or JSON instead of a server list, try another value,
@@ -84,12 +84,17 @@ PANEL_PORT=8088
 # SUB_USER_AGENT=xray-panel
 # Failover: every FAILOVER_INTERVAL seconds (at most once per 30 seconds) the
 # watchdog checks that sites open through Xray (CHECK_URL, CHECK_IP_URL).
-# After two failed checks in a row, and if DIRECT_CHECK_URL or CHECK_URL opens
-# directly (the router has internet), the panel switches to a working
-# subscription server. 0 means no checks and no failover.
+# After two failed checks in a row the panel looks for a working server in the
+# list. Whether the router itself has internet, it learns from DIRECT_CHECK_URL
+# and CHECK_URL opened directly and from the servers in the list that respond:
+# without internet it changes nothing. 0 means no checks and no failover.
 # After a change: /opt/etc/init.d/S85xray-panel restart
 # FAILOVER_INTERVAL=120
 # DIRECT_CHECK_URL=https://ya.ru
+# A file that shows whether data gets through the server, not just short
+# responses: the panel downloads its first 64 KB when it looks for a server, on
+# the “Check the tunnel” button and once an hour. 0 turns this check off.
+# DATA_CHECK_URL=https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js
 
 # --- Applying configs and upgrading the core ----------------------------
 # How many seconds to wait for Xray to start after applying a config.

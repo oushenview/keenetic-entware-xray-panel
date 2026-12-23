@@ -38,7 +38,9 @@ Xray. If something goes wrong, it restores the previous config by itself.
 
 If you have a VPN provider subscription rather than your own link: the “Servers”
 tab → paste the subscription link → “Connect”, then “Connect” next to the server you
-want. More in the [“User guide”](manual.md#servers).
+want. You can also add several `vless://` links of your own there: if the current server
+stops responding, the panel switches to another one from the list by itself. More in the
+[“User guide”](manual.md#servers).
 
 ## 3. Proxy0 in the Keenetic web interface
 
@@ -68,11 +70,21 @@ on the “Proxy client”).
    not let into the tunnel by Xray with the `xtls-rprx-vision` flow even with UDP on:
    browsers fall back to TCP by themselves, and that is intended.
 
-4. **Who goes through Xray.** “Connection priorities”: either put the proxy connection
-   first, and then all devices go through Xray, or create a separate policy (profile)
-   with the proxy connection and assign it only to the devices you want.
-5. The Keenetic help recommends using encrypted DNS (DNS-over-TLS or DNS-over-HTTPS)
-   together with a proxy.
+4. **Who goes through Xray.** “Connection priorities”: create a separate policy and
+   enable only the proxy connection in it. Then assign it to the devices you want on the
+   “Policy bindings” tab. To send all devices through Xray, assign it to the “Home
+   network” segment (shown with “Show all objects” on), and leave the segment policy on
+   registered devices.
+
+   **Do not put the proxy connection first in the “Default policy”.** The router itself
+   uses that policy to reach the internet, and Xray runs on the router: its connection to
+   the VPN server would go into the same proxy, round in a circle, and everyone would lose
+   internet access.
+5. **DNS.** The Keenetic help recommends using encrypted DNS (DNS-over-TLS or
+   DNS-over-HTTPS) together with a proxy. Once it is set up, the router no longer uses
+   ordinary DNS servers. So at least one of the encrypted servers must be reachable from
+   your network without the tunnel: the router uses it to find the address of the VPN
+   server itself if the link has a name rather than an IP address.
 
 ## 4. Check
 
