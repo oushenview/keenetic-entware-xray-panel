@@ -60,6 +60,7 @@
     'sub-update': L('Обновление подписки', 'Updating the subscription'),
     'sub-delete': L('Удаление подписки', 'Deleting the subscription'),
     failover: L('Поиск рабочего сервера', 'Looking for a working server'),
+    failback: L('Возврат на выбранный сервер', 'Switching back to the selected server'),
   };
   // Эти операции на несколько секунд останавливают веб-сервер панели.
   const RESTARTS_PANEL = new Set(['panel-upgrade', 'panel-rollback', 'pkgs-upgrade']);
@@ -89,6 +90,12 @@
       check: L('Проверка серверов — туннель пока на прежнем', 'Checking servers while the tunnel stays on the current one'),
       switch: L('Переключение', 'Switching'),
       rollback: L('Возврат прежнего сервера', 'Restoring the previous server'),
+    },
+    failback: {
+      select: L('Отвечает ли выбранный сервер', 'Does the selected server respond'),
+      check: L('Проверка сервера — туннель пока на запасном', 'Checking the server while the tunnel stays on the spare one'),
+      switch: L('Переключение', 'Switching'),
+      rollback: L('Возврат запасного сервера', 'Restoring the spare server'),
     },
     'panel-upgrade': {
       download: L('Скачивание новой версии', 'Downloading the new version'),
@@ -541,6 +548,7 @@
       setKV($('s-kv'), [
         [L('Адрес', 'Address'), `${s.address || '?'}:${s.port || '?'}`],
         [L('Название', 'Name'), s.sub_name],
+        [L('Выбран', 'Selected'), s.main_name ? L(`«${s.main_name}» — пока не работает, туннель на запасном`, `“${s.main_name}”: not working now, the tunnel uses a spare one`) : '', 'warn-text'],
         [L('Протокол', 'Protocol'), [s.protocol, s.network, s.security].filter(Boolean).join(' / ')],
         ['SNI', s.sni],
         [L('Отпечаток', 'Fingerprint'), s.fingerprint],
@@ -555,6 +563,8 @@
     $('s-backup').textContent = cb.exists
       ? L(`Предыдущий конфиг сохранён ${fmtTime(cb.mtime)}${cb.address ? ` (сервер ${cb.address}:${cb.port})` : ''}.`, `The previous config was saved ${fmtTime(cb.mtime)}${cb.address ? ` (server ${cb.address}:${cb.port})` : ''}.`)
       : L('Резервной копии конфига пока нет — она появится после первого применения.', 'There is no config backup yet: it will appear after the first apply.');
+
+    renderUplink(d.uplink);
 
     // Роутер
     const mem = $('mem');
@@ -594,6 +604,127 @@
     const j = d.job;
     if (j && (j.status === 'running' || j.status === 'queued') && !S.sheetOpen
       && !String(j.id || '').startsWith('su-')) watchJob(j.id, j.kind);
+  }
+
+  // ---------- Готовность к работе без присмотра (GET /ready) ----------
+  function readyCheck() {
+    return withBusy($('btn-ready'), L('Проверяю, около 10 секунд…', 'Checking, about 10 seconds…'), async () => {
+      try {
+        const r = await api('GET', '/ready');
+        const list = $('rd-list');
+        clear(list);
+        for (const level of ['bad', 'warn']) {
+          for (const i of r.items) if (i.level === level) list.append(notice(level, i.text, null, i.hint ? h('p', null, i.hint) : null));
+        }
+        const fine = r.items.filter((i) => i.level === 'ok');
+        if (fine.length) {
+          const ul = h('ul', { class: 'events' });
+          for (const i of fine) ul.append(h('li', null, '✓ ' + i.text));
+          const n = fine.length;
+          list.append(h('details', r.bad + r.warn ? null : { open: true }, h('summary', null, L('В порядке: ', 'Fine: ') + n), ul));
+        }
+        list.hidden = false;
+        $('rd-hint').hidden = true;
+        const badge = $('rd-badge');
+        if (r.bad) setBadge(badge, 'bad', L(`исправить: ${r.bad}`, `to fix: ${r.bad}`));
+        else if (r.warn) setBadge(badge, 'warn', L(`замечаний: ${r.warn}`, `notes: ${r.warn}`));
+        else setBadge(badge, 'ok', L('всё готово', 'all set'));
+      } catch (e) {
+        showError(e);
+      }
+    });
+  }
+
+  // ---------- Удалённый доступ: связь самого роутера с облаком KeenDNS и DNS ----------
+  function renderUplink(u) {
+    $('ul-card').hidden = !u;
+    if (!u) return;
+    const box = $('ul-enabled');
+    box.checked = u.enabled;
+    box.disabled = !u.interval;
+    const live = u.state === 'ok' && !u.stale;
+    $('btn-ul-check').hidden = !(live && u.access === 'cloud');
+    const events = $('ul-events');
+    clear(events);
+    for (const line of u.events || []) events.append(h('li', null, line));
+
+    const badge = $('ul-badge');
+    const hint = $('ul-hint');
+    if (!live) {
+      setKV($('ul-kv'), []);
+      if (u.state === 'off') {
+        setBadge(badge, '', L('выключено', 'off'));
+        hint.textContent = u.interval
+          ? L('Панель не следит за связью роутера с облаком KeenDNS и DNS-серверами.', 'The panel does not watch the router\'s connections to the KeenDNS cloud and DNS servers.')
+          : L('Проверка выключена в panel.conf (UPLINK_INTERVAL=0).', 'The check is turned off in panel.conf (UPLINK_INTERVAL=0).');
+      } else if (u.state === 'wait') {
+        setBadge(badge, '', L('ещё не проверялся', 'not checked yet'));
+        hint.textContent = L('Первая проверка — примерно через минуту после запуска панели.', 'The first check runs about a minute after the panel starts.');
+      } else if (u.stale) {
+        setBadge(badge, 'warn', L('проверка не идёт', 'not being checked'));
+        hint.textContent = L(`Последняя проверка — ${fmtTime(u.checked) || 'неизвестно когда'}. Если так и останется, перезапустите роутер.`, `Last checked: ${fmtTime(u.checked) || 'unknown'}. If this does not change, restart the router.`);
+      } else {
+        setBadge(badge, 'warn', L('нет данных', 'no data'));
+        hint.textContent = L('KeeneticOS не ответила на запрос панели. Она спросит снова через минуту.', 'KeeneticOS did not answer the panel\'s request. The panel will ask again in a minute.');
+      }
+      return;
+    }
+
+    const path = (way, since) => (way === 'vpn'
+      ? L('через VPN', 'through the VPN') + (since ? L(` с ${fmtTime(since)}`, ` since ${fmtTime(since)}`) : '')
+      : L('напрямую', 'direct'));
+    const rows = [[L('Имя', 'Name'), u.name]];
+    hint.textContent = '';
+    if (u.access === 'cloud') {
+      if (u.outside === true) setBadge(badge, 'ok', L('виден снаружи', 'visible from outside'));
+      else if (u.outside === false) setBadge(badge, 'bad', L('не виден снаружи', 'not visible from outside'));
+      else setBadge(badge, '', L('неизвестно', 'unknown'));
+      rows.push(u.outside === true ? [L('Проверен', 'Checked'), fmtTime(u.checked)]
+        : u.outside === false ? [L('Не виден', 'Not visible for'), u.down_for >= 60 ? fmtDuration(u.down_for) : L('меньше минуты', 'less than a minute'), 'bad']
+          : [L('Проверка', 'Check'), L('идёт через VPN, а он не отвечает', 'goes through the VPN, which does not respond'), 'warn-text']);
+      rows.push([L('Облако KeenDNS', 'KeenDNS cloud'), path(u.cloud, u.cloud_since)]);
+    } else if (u.access === 'direct') {
+      setBadge(badge, '', L('без облака', 'without the cloud'));
+      hint.textContent = L('У роутера прямой доступ из интернета, облако KeenDNS ему не нужно.', 'The router is reachable from the internet directly and does not need the KeenDNS cloud.');
+    } else {
+      setBadge(badge, '', L('нет имени KeenDNS', 'no KeenDNS name'));
+      hint.textContent = L('Чтобы подключаться к роутеру издалека, задайте ему имя KeenDNS в KeeneticOS.', 'To connect to the router remotely, set a KeenDNS name for it in KeeneticOS.');
+    }
+    rows.push([L('DNS роутера', 'Router DNS'), u.dns_ok === false ? L('не отвечает', 'not responding') : path(u.dns, u.dns_since), u.dns_ok === false ? 'bad' : null]);
+    setKV($('ul-kv'), rows);
+  }
+
+  async function uplinkToggle(ev) {
+    const on = ev.target.checked;
+    const u = (S.status && S.status.uplink) || {};
+    if (!on && (u.cloud === 'vpn' || u.dns === 'vpn')) {
+      ev.target.checked = true;
+      const yes = await confirmBox(L('Вернуть прямой путь?', 'Go back to the direct path?'),
+        L('Сейчас связь роутера идёт через VPN: напрямую она не работала. Если вы подключены издалека, доступ к роутеру может пропасть, и включить это снова получится только из домашней сети.', 'The router\'s connections go through the VPN now because the direct path did not work. If you are connected remotely, you may lose access to the router and will only be able to turn this back on from the home network.'),
+        L('Выключить', 'Turn off'), true);
+      if (!yes) return;
+      ev.target.checked = false;
+    }
+    try {
+      await api('POST', '/uplink/prefs', { enabled: on });
+      toast(on ? L('Включено', 'On') : L('Выключено', 'Off'), 'ok');
+    } catch (e) {
+      showError(e);
+    }
+    refreshStatus();
+  }
+
+  function uplinkCheck() {
+    return withBusy($('btn-ul-check'), L('Проверяю…', 'Checking…'), async () => {
+      try {
+        const r = await api('POST', '/uplink/check', {});
+        if (r.outside === true) toast(L('Роутер виден снаружи', 'The router is visible from outside'), 'ok');
+        else if (r.outside === false) toast(L('Роутер снаружи не виден', 'The router is not visible from outside'), 'bad');
+        else toast(L('Проверить не удалось: ', 'Could not check: ') + (r.reason || '?'), 'warn');
+      } catch (e) {
+        showError(e);
+      }
+    });
   }
 
   function updateLocks() {
@@ -804,7 +935,7 @@
     $('sheet-hint').hidden = true;
     if (j.status !== 'ok') $('sheet-logbox').open = true;
     S.job = null;
-    if (j.kind === 'apply' || j.kind === 'rollback-config' || j.kind === 'failover') {
+    if (j.kind === 'apply' || j.kind === 'rollback-config' || j.kind === 'failover' || j.kind === 'failback') {
       S.jsonLoaded = false;
       S.jsonDirty = false;
     }
@@ -1070,12 +1201,14 @@
     if (!d.configured) $('sub-add-title').textContent = L('Подписка провайдера', 'Provider subscription');
     if (d.error) alerts.append(notice('bad', null, null, h('p', null, d.error)));
     if (d.configured) renderSubCard(d, alerts);
+    if (d.main) alerts.append(spareNotice(d));
 
     $('sub-auto-update-row').hidden = !d.configured;
     $('sub-auto-update').checked = !!d.prefs.auto_update;
     $('sub-auto-update-text').textContent =
       L(`Обновлять список серверов (раз в ${d.interval_hours || 12} ч — как советует провайдер)`, `Update the server list (every ${d.interval_hours || 12} h, as the provider recommends)`);
     $('sub-auto-switch').checked = !!d.prefs.auto_switch;
+    $('sub-auto-return').checked = !!d.prefs.auto_return;
     $('sub-only-star').checked = !!d.prefs.only_star;
     if (!any && !d.configured) $('own-box').open = true;
     renderFailover(d);
@@ -1125,6 +1258,45 @@
         h('a', { href: d.support_url, target: '_blank', rel: 'noopener noreferrer' }, d.support_url));
     }
     sup.hidden = !d.support_url;
+  }
+
+  // Туннель на запасном сервере: какой был выбран и вернётся ли панель на него сама.
+  function spareNotice(d) {
+    const m = d.main;
+    const cur = (d.servers || []).find((s) => s.active);
+    const keep = h('button', { type: 'button', class: 'btn', 'data-busy-lock': '' }, L('Остаться на запасном', 'Stay on the spare server'));
+    keep.addEventListener('click', keepSpare);
+    const now = cur ? L(`Сейчас работает «${cur.name}». `, `“${cur.name}” is in use now. `) : '';
+    const box = (title, text, ...buttons) => notice('warn', title, null,
+      h('div', { class: 'stack' }, h('p', null, text), h('div', { class: 'actions' }, ...buttons)));
+    const main = (d.servers || []).find((s) => m.key && s.key === m.key);
+    if (!main) {
+      return box(L('Выбранного сервера больше нет в списке', 'The selected server is no longer in the list'),
+        now + L(`Вы выбирали «${m.name}», но провайдер убрал его из подписки. Выберите другой сервер или останьтесь на этом.`, `You had selected “${m.name}”, but the provider removed it from the subscription. Choose another server or stay on this one.`), keep);
+    }
+    const back = h('button', { type: 'button', class: 'btn', 'data-busy-lock': '' }, L('Вернуться сейчас', 'Switch back now'));
+    back.addEventListener('click', () => subApply(main, d));
+    const auto = d.prefs.auto_switch && d.prefs.auto_return && d.failover && d.failover.enabled;
+    let next;
+    if (!auto) next = L('Сама панель не вернётся: это выключено.', 'The panel will not switch back by itself: this is turned off.');
+    else if (m.excluded) next = L('Сама панель не вернётся: у него снят «автовыбор».', 'The panel will not switch back by itself: “auto-pick” is off for it.');
+    else if (m.alive && m.wait != null) {
+      const min = Math.max(1, Math.ceil(m.wait / 60));
+      next = L(`Он снова отвечает. Если не пропадёт, панель вернётся на него примерно через ${min} мин.`, `It responds again. If it stays up, the panel will switch back to it in about ${min} min.`);
+    } else if (m.alive) next = L('Он отвечает, но сайты через него ещё не открываются. Панель попробует снова.', 'It responds, but sites do not open through it yet. The panel will try again.');
+    else next = L('Когда он снова заработает, панель вернётся на него сама.', 'When it works again, the panel will switch back to it by itself.');
+    return box(L('Туннель работает через запасной сервер', 'The tunnel works through a spare server'),
+      now + L(`Выбранный вами «${m.name}» перестал отвечать ${fmtTime(m.since)}. `, `“${m.name}”, which you selected, stopped responding ${fmtTime(m.since)}. `) + next, back, keep);
+  }
+
+  async function keepSpare() {
+    try {
+      await api('POST', '/sub/keep', {});
+      toast(L('Теперь выбран этот сервер', 'This server is now the selected one'), 'ok');
+    } catch (e) {
+      showError(e);
+    }
+    loadSub();
   }
 
   function renderFailover(d) {
@@ -1472,10 +1644,11 @@
       : L('Xray перезапустится, туннель прервётся на несколько секунд. Если сервер не заработает, ', 'Xray will restart and the tunnel will be interrupted for a few seconds. If the server does not work, ')
         + L('панель сама вернёт предыдущий конфиг.', 'the panel will restore the previous config by itself.');
     if (d.custom_parts && d.custom_parts.length) text += L(' Ручные настройки текущего конфига пропадут.', ' The manual settings of the current config will be lost.');
-    // По умолчанию — как выберет и автопереключение: для XHTTP выключена, для остальных включена.
+    // По умолчанию — как выберет и автопереключение: для XHTTP выключена, для остальных
+    // включена; для выбранного сервера, с которого туннель ушёл на запасной, — как было.
     const xhttp = s.network === 'xhttp';
     const frag = h('input', { type: 'checkbox' });
-    frag.checked = !xhttp;
+    frag.checked = d.main && d.main.key === s.key && d.main.fragment != null ? d.main.fragment : !xhttp;
     const extra = h('div', { class: 'stack' },
       h('label', { class: 'check' }, frag, L('Фрагментация ClientHello (finalmask)', 'ClientHello fragmentation (finalmask)')),
       h('p', { class: 'hint' }, xhttp
@@ -1796,6 +1969,9 @@
     const on = (id, fn) => $(id).addEventListener('click', fn);
     on('btn-restart', restartXray);
     on('btn-tunnel', tunnelCheck);
+    on('btn-ul-check', uplinkCheck);
+    on('btn-ready', readyCheck);
+    $('ul-enabled').addEventListener('change', uplinkToggle);
     on('btn-status-rollback', rollbackConfig);
     on('btn-cfg-rollback', rollbackConfig);
     on('btn-log-refresh', refreshLog);
@@ -1824,6 +2000,7 @@
     on('btn-sub-delete', subDelete);
     $('sub-auto-update').addEventListener('change', (ev) => savePref('auto_update', ev.target.checked));
     $('sub-auto-switch').addEventListener('change', (ev) => savePref('auto_switch', ev.target.checked));
+    $('sub-auto-return').addEventListener('change', (ev) => savePref('auto_return', ev.target.checked));
     $('sub-only-star').addEventListener('change', (ev) => savePref('only_star', ev.target.checked));
     $('sub-url').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') subSet(); });
     on('btn-fo-search', () => startJob('/sub/search', {}, 'failover'));

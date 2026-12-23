@@ -288,11 +288,14 @@ echo "WATCHDOG_INTERVAL=0" >>"$PCONF"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-nowd.log" 2>&1
 check "без сторожа Xray процесс нужен для проверки туннеля (подписка)" kill -0 "$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)"
 echo "FAILOVER_INTERVAL=0" >>"$PCONF"
+sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-noup.log" 2>&1
+check "и без неё — для связи роутера с облаком" kill -0 "$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)"
+echo "UPLINK_INTERVAL=0" >>"$PCONF"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >"$SB/s85-noguard.log" 2>&1
 assert_contains "$(cat "$SB/s85-noguard.log")" "сторож отключён" "restart: сторож отключён"
 check "прежний сторож остановлен" sh -c "[ -n '$OLD_GUARD' ] && ! kill -0 '$OLD_GUARD' 2>/dev/null && ! kill -0 '$GUARD_PID' 2>/dev/null"
 check "PID-файла сторожа нет" test ! -e "$ROOT/var/run/xray-panel-logguard.pid"
-assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)" "status: сторож отключён"
+assert_contains "$(sh "$ROOT/opt/etc/init.d/S85xray-panel" status 2>&1)" "отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0, UPLINK_INTERVAL=0)" "status: сторож отключён"
 write_panel_conf "$ROOT/opt/share/xray-panel" "PANEL_HOST=127.0.0.1
 PANEL_PORT=$PORT"
 chmod 600 "$PCONF"
@@ -303,7 +306,19 @@ HTTPD_PID=$(cat "$ROOT/var/run/xray-panel-httpd.pid" 2>/dev/null)
 
 ###########################################################################
 section "Перезапуск и остановка"
+# Связь роутера идёт через VPN: правило и маршруты (мок ip — вместо настоящего).
+sed -i "s|^PATH=/opt/sbin|PATH=$SB/bin:/opt/sbin|" "$ROOT/opt/etc/init.d/S85xray-panel"
+: >"$SB/ctl/ip.rule"
+echo 95.213.200.1 >"$SB/ctl/ip.routes"
+# И адреса VPN-серверов — в /etc/hosts (в песочнице он свой).
+assert_eq "$(grep '^HOSTS_FILE=' "$ROOT/opt/etc/init.d/S85xray-panel")" "HOSTS_FILE=\"$ROOT/etc/hosts\"" "S85: свой /etc/hosts"
+mkdir -p "$ROOT/etc"
+printf '127.0.0.1 localhost\n45.10.20.30 vpn.example.org # xray-panel\n10.0.0.5 nas\n' >"$ROOT/etc/hosts"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" restart >/dev/null 2>&1
+sh "$ROOT/opt/etc/init.d/S85xray-panel" stop update >/dev/null 2>&1
+sh "$ROOT/opt/etc/init.d/S85xray-panel" start >/dev/null 2>&1
+check "restart и обновление не рвут связь роутера, которая идёт через VPN" test -e "$SB/ctl/ip.rule" -a -s "$SB/ctl/ip.routes"
+assert_contains "$(cat "$ROOT/etc/hosts")" "45.10.20.30 vpn.example.org" "и адреса VPN-серверов остаются"
 NEW_PID=$(cat "$ROOT/var/run/xray-panel-httpd.pid" 2>/dev/null)
 check "после restart новый процесс" test -n "$NEW_PID" -a "$NEW_PID" != "$HTTPD_PID"
 # shellcheck disable=SC2086
@@ -313,6 +328,9 @@ sh "$ROOT/opt/etc/init.d/S85xray-panel" status >/dev/null 2>&1
 assert_eq "$?" 0 "status: работает"
 sh "$ROOT/opt/etc/init.d/S85xray-panel" stop >/dev/null 2>&1
 check "веб-сервер остановлен" sh -c "! kill -0 $NEW_PID 2>/dev/null"
+check "stop возвращает прямой путь: присматривать за ним некому" test ! -e "$SB/ctl/ip.rule" -a ! -s "$SB/ctl/ip.routes"
+assert_eq "$(cat "$ROOT/etc/hosts")" "127.0.0.1 localhost
+10.0.0.5 nas" "и убирает из hosts только свои строки"
 GUARD_PID=$(cat "$ROOT/var/run/xray-panel-logguard.pid" 2>/dev/null)
 check "PID-файлы убраны" test -z "$GUARD_PID" -a ! -e "$ROOT/var/run/xray-panel-httpd.pid"
 # shellcheck disable=SC2086

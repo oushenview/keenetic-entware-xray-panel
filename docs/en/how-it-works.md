@@ -27,7 +27,8 @@ manages only Xray: its config, its core and how it starts.
 - background operations: ordinary `sh` scripts under a `flock` lock, one operation
   at a time;
 - the [watchdog](manual.md#watchdog): one small background `sh` process that watches
-  Xray and its log, updates the subscription and switches servers;
+  Xray and its log, updates the subscription, switches servers and watches the router's own
+  connections;
 - the interface: HTML, CSS and JavaScript without external dependencies, so the panel
   opens even when there is no internet at all.
 
@@ -41,8 +42,9 @@ manages only Xray: its config, its core and how it starts.
 | `/opt/etc/xray-panel/htdigest` | the login and the password hash (`600` permissions) |
 | `/opt/etc/xray-panel/lang` | the [panel language](settings.md#language): `ru` or `en` |
 | `/opt/etc/xray-panel/lighttpd.conf` | the panel web server config (the installer builds it) |
-| `/opt/etc/xray-panel/subscription.json` | the subscription: the link and the server list (`600` permissions); next to it, `subscription.prefs` (auto-update, failover, favorites, “auto-pick”) and `subscription.active` (which server from the list is connected) |
+| `/opt/etc/xray-panel/subscription.json` | the subscription: the link and the server list (`600` permissions); next to it, `subscription.prefs` (auto-update, failover, favorites, “auto-pick”), `subscription.active` (which server from the list is connected) and `subscription.main` (which one was selected, only while a spare one is in use) |
 | `/opt/etc/xray-panel/servers.json` | [your own servers](manual.md#your-own-servers) added by links (`600` permissions) |
+| `/opt/etc/xray-panel/uplink.known`, `uplink.hosts`, `uplink.prefs` | [the router's own connections](#the-routers-own-connections): the KeenDNS cloud addresses, the addresses of VPN servers set by name (`600` permissions) and the mark on the “Remote access” card |
 | `/opt/etc/xray-panel/.update`, `.packages` | marks meaning “the panel files (packages) are being replaced”; they exist only during an update |
 | `/opt/etc/init.d/S85xray-panel` | starts the panel; it also restores the previous version if an update was interrupted |
 | `/opt/tmp/xray-panel-pkgs` | a copy of the previous packages, only while they are being upgraded |
@@ -56,9 +58,10 @@ manages only Xray: its config, its core and how it starts.
 Everything that changes at runtime (logs, operation state, the lock) is kept in RAM,
 in `/tmp` and `/var/run`. In the background the panel writes nothing to the USB drive
 and does not wear it out. Only what you change yourself goes to the USB drive: the Xray
-config, the panel settings, the core during an upgrade. The exception is the
+config, the panel settings, the core during an upgrade. There are two exceptions. The
 subscription: the updated server list (a few kilobytes) is written once every few
-hours, and during failover, a new Xray config.
+hours, and during failover, a new Xray config. And the known addresses for the router's own
+connections: a file of one or two kilobytes is rewritten only when they change.
 
 The router may lose power at any moment, so the config, the subscription, the startup
 script and the backups are first written to a temporary file next to the old one, and
@@ -96,6 +99,71 @@ so it needs little memory: on Keenetic Viva, available memory drops by about 10 
 a search. If there is very little memory (less than 16 MB available and less than 64 MB
 free in swap) or the temporary Xray did not start, the panel tries one group of servers on
 the working one, one by one.
+
+**Switching back** ([“User guide”](manual.md#switching-back-to-the-selected-server)) works
+the same way but more carefully, because the tunnel through the spare server works. Every
+5 minutes the quick check opens a connection to a single address, that of the selected
+server. The temporary Xray starts only when the server has been responding for 10 minutes,
+and the working one switches only if the temporary one has downloaded the same 64 KB through
+it. If there is not enough memory, the switch is put off: nothing is tried on the working
+Xray.
+
+## The router's own connections
+
+The policy with Proxy0 applies to devices, while the router opens its own connections
+directly: to the KeenDNS cloud, which is how you connect to the router remotely, to DNS
+servers, to the certificate authority. The panel watches them and, if they do not get
+through directly, sends them through the VPN. What you see on the screen is described in
+the [“User guide”](manual.md#remote-access).
+
+**Addresses.** There is no list of domains in the panel: KeeneticOS itself reports the
+addresses of the cloud, the DNS servers and the rest. So it does not matter whether it is
+Keenetic or Netcraze, or whether the addresses have changed since this version of the panel
+came out. Everything learned while the connection worked is kept in `uplink.known`.
+
+**Check.** Once a minute the panel asks KeeneticOS whether there is a connection to the
+cloud (a request inside the router, without the internet). Once every half an hour, and
+right away if the connection is lost, it contacts the router by its name through the VPN,
+that is, from outside: the answer comes either from the router itself or from the cloud,
+which does not see it. DNS is checked by the answer counter in KeeneticOS, and when it does
+not grow, with a single request.
+
+**Through the VPN.** The panel adds one rule and routing table number 880, which holds only
+the addresses that are needed:
+
+```text
+ip rule add iif lo lookup 880 prio 88
+ip route add ADDRESS/32 dev t2s0 table 880
+```
+
+The rule applies only to the router's own connections. The addresses of VPN servers never
+get into the table. KeeneticOS settings do not change, and if you turn Proxy0 off, the
+routes disappear and everything goes directly again.
+
+**Back.** While the connections go through the VPN, the panel tries the direct path every
+10 minutes; these requests do not interfere with the working connection. When it has been
+open for an hour and nobody is connected through the cloud, the rule is removed. If the
+router does not appear in the cloud after that, the connection goes through the VPN again,
+and the next attempt comes later: in an hour, two, four, but at least once a day.
+
+**VPN servers set by name.** They cannot be reached without DNS, which means that neither
+the tunnel, nor the search for a working server, nor DNS through the VPN works. So the panel
+looks up the addresses of the servers as soon as the list changes, and then every 6 hours,
+and keeps them in `uplink.hosts`. When DNS stops responding, it writes them to the router's
+`/etc/hosts` (it is in RAM), and removes them when DNS responds directly again.
+
+**DNS responds, but not to everything.** A DNS server may resolve some names and refuse
+others. So every 5 minutes the panel checks whether it finds the VPN server and, while the
+router is not visible from outside, the cloud too. If it does not find the VPN server, the
+remembered address helps; if it does not find the cloud, DNS requests go through the VPN.
+
+**Clock.** The router has no battery for its clock: after a power outage it does not know the
+date until a time server responds. With a wrong date, site certificates fail verification,
+the subscription is not updated, and some VPN servers do not connect. If KeeneticOS has not
+learned the time within two minutes, the panel takes it from the response of an ordinary
+website (`vk.com`, `dzen.ru`, `mail.ru`, and if they do not open, through the VPN) and moves
+the clock forward. It never moves it back. When a time server responds, KeeneticOS corrects
+the clock by itself.
 
 ## Updating without risk
 
@@ -159,8 +227,8 @@ the form; the previous file stays as `config.json.bak`.
 - Status polling runs only while the panel page is open.
 - The watchdog trims the Xray log in `/tmp` so that it does not fill the RAM. Once
   a minute the watchdog also checks the state of Xray: a few short reads of `/proc`. You
-  can turn the watchdog off (`LOG_GUARD_INTERVAL=0`, `WATCHDOG_INTERVAL=0` and
-  `FAILOVER_INTERVAL=0`): then the panel itself trims the log when you open it, nobody
+  can turn the watchdog off (`LOG_GUARD_INTERVAL=0`, `WATCHDOG_INTERVAL=0`,
+  `FAILOVER_INTERVAL=0` and `UPLINK_INTERVAL=0`): then the panel itself trims the log when you open it, nobody
   restarts a crashed Xray, and the subscription is not updated automatically. The panel
   then learns about new versions only from the button.
 - With a subscription, the watchdog downloads the server list once every few hours. For
@@ -168,6 +236,9 @@ the form; the previous file stays as `config.json.bak`.
   roughly 130 MB a month) and downloads 64 KB once an hour (about 50 MB a month). With
   failover turned off, or when it cannot work (for example, the current server is not in
   the list), there are no such requests.
+- The check of [the router's own connections](#the-routers-own-connections) once a minute
+  takes about 0.2 seconds on Keenetic Viva and uses almost no internet traffic: a request
+  from outside is about 1 KB every half an hour.
 - [Looking for a working server](#looking-for-a-working-server) uses up to a few megabytes
   and keeps the processor busy for a minute or two. Temporary files are in `/tmp`; only the
   config of the server that was found is written to the USB drive.

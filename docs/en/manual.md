@@ -23,8 +23,9 @@ there are extra `*.json` files next to `config.json`, the core is too old for
 fragmentation, Xray keeps crashing, the [watchdog](#watchdog) has restored the config
 or the core from the backup, the [subscription](#subscription) is running out of time
 or traffic or has not been updated for a long time, [failover](#failover) does not work
-or has not found a working server yet, the Entware drive has errors. Each warning says
-what to do.
+or has not found a working server yet, the router is
+[not visible from outside](#remote-access) or its DNS servers do not respond, the Entware
+drive has errors. Each warning says what to do.
 
 ### Xray
 
@@ -72,6 +73,56 @@ flow, fragmentation, and if it is in the [server list](#servers), its name too.
 The UUID is masked (`1111…5555`), and REALITY keys are not shown at all. Below is
 when the previous config was saved; if there is a backup, the “Restore the previous
 config” button is here too.
+
+### Remote access
+
+Whether the router is visible from outside and which way its own connections go: to the
+KeenDNS cloud (CrazeDNS on Netcraze) and to DNS servers. This cloud is how you connect to
+a router without a public address, over SSTP or to its web interface. How to prepare
+everything is described in [“First setup”](setup.md#5-remote-access).
+
+Devices go online through the VPN, but the router itself goes directly. So if the cloud or
+the DNS servers do not respond directly, the router drops out of sight even while the VPN
+works. Once a minute the panel checks these connections and, if needed, sends them through
+the VPN. The router is usually visible again in 3–5 minutes.
+
+- **Name** is the router's KeenDNS name; **Checked** is when the panel last made sure the
+  router is visible: it checks this from the internet, through the VPN.
+- **KeenDNS cloud** and **Router DNS**: “direct” or “through the VPN”.
+- **“If the direct path does not work, use the VPN”**: without this mark the panel does not
+  watch the router's connections.
+- The **“Check from outside”** button checks right now.
+
+The connections return to the direct path by themselves when it has been open for about an
+hour and nobody is connected through the cloud. The panel does not change Keenetic
+settings: everything it has done for this disappears after a reboot or when the panel
+stops.
+
+If the VPN server is set by name rather than by IP address, it cannot be reached without
+DNS. So the panel remembers the addresses of the servers from the [list](#server-list) in
+advance, within a few minutes after the list changes, and uses them while DNS does not
+respond or does not resolve these names.
+
+### Unattended operation
+
+The **“Check readiness”** button (up to 10 seconds) shows what would keep the router from
+restoring the connection by itself when nobody is around. It is useful when the router is
+far away or you are leaving for a long time. The panel looks at:
+
+- whether Xray and the watchdog will start after a power outage and whether the Entware
+  drive is fine;
+- whether there is anything to switch to: whether [failover](#failover) is on, whether
+  there are spare servers with other addresses, whether the subscription is about to
+  expire;
+- whether the router has a KeenDNS name and is visible from outside, whether the SSTP
+  server is on and has a user, whether DNS can go through the VPN if needed, whether the
+  addresses of the VPN servers are remembered;
+- KeeneticOS settings: whether Proxy0 is on and not above the internet connection, whether
+  there are devices in the policy with it, which sites the router uses to check the modem,
+  whether KeeneticOS updates itself.
+
+What needs fixing comes first, then the notes: each says what to do and where. The rest is
+collected in the “Fine” line. The panel only reads the settings and changes nothing.
 
 ### Router
 
@@ -193,10 +244,11 @@ checks in a row fail, the panel looks for a working server:
    pauses from 5 minutes to half an hour, until the tunnel works.
 
 The order is: the current server (sometimes it is enough to turn fragmentation on or
-off), favorites, servers in the same country, the rest; servers in Russia come last. One
-search checks up to 24 servers, and the next one starts with the same best ones and goes on
-with those that have not been reached yet. With “Choose only from favorites” the panel
-tries only them and the current one.
+off), favorites, servers in the same country, the rest; servers in Russia come last. If
+the panel is already on a spare server, the one you selected comes first. One search checks
+up to 24 servers, and the next one starts with the same best ones and goes on with those
+that have not been reached yet. With “Choose only from favorites” the panel tries only them
+and the current one.
 
 A search usually takes less than a minute, and if there are no working servers, up to three
 minutes.
@@ -222,6 +274,31 @@ a few megabytes. To check less often or not to check the amount of data, use the
 `FAILOVER_INTERVAL` and `DATA_CHECK_URL` settings
 (see [“Settings”](settings.md#panelconf)). If failover is turned off or cannot work,
 there are no checks.
+
+### Switching back to the selected server
+
+The server you connected yourself is the selected one for the panel, and the one found by
+failover is a spare. While the tunnel is on a spare server, the top of the “Servers” tab
+and the “Server” card on the “Status” tab say so.
+
+Every 5 minutes the panel checks whether the selected server responds, with one short
+connection that bypasses the tunnel. If it responds for 10 minutes in a row, the panel
+checks it for real, as during a search, without touching the tunnel, and switches back with
+the same fragmentation as before. If the server does not work, the spare one stays, and the
+next attempt comes later: in 20 minutes, 40 and so on, up to 6 hours.
+
+Switching interrupts connections for a few seconds, so the panel does not chase a server
+that comes and goes: if it did not last a day after the switch back, next time the panel
+waits longer: 40 minutes, then almost 3 hours, and a day at most.
+
+If the spare server is in Russia, while the selected one was in another country and is
+silent, every half an hour the panel also checks the other servers and moves to the first
+working one outside Russia.
+
+The notice has two buttons: **“Switch back now”** and **“Stay on the spare server”**, which
+makes it the selected one. The same happens when you connect any other server yourself. To
+turn this off, clear “Switch back to the selected server” in the “Automatically” card, or
+clear “auto-pick” for a single server.
 
 ## Config
 
@@ -412,10 +489,11 @@ What the watchdog does not do:
 
 The same process makes sure the Xray log does not take up all the RAM, updates the
 [subscription](#subscription) on schedule, checks the tunnel for
-[failover](#failover) and once a day finds out whether a new
+[failover](#failover), watches the router's connections to the
+[cloud and DNS](#remote-access) and once a day finds out whether a new
 [panel version](#updates) is out. Check intervals and turning checks off are described in
 [“Settings”](settings.md#panelconf) (`WATCHDOG_INTERVAL`, `LOG_GUARD_INTERVAL`,
-`FAILOVER_INTERVAL`, `UPDATE_CHECK_HOURS`).
+`FAILOVER_INTERVAL`, `UPLINK_INTERVAL`, `UPDATE_CHECK_HOURS`).
 
 ## Diagnostic report
 
@@ -429,12 +507,14 @@ needed to understand a problem into one text:
 - the Xray version and state, the server from the config, the Proxy0 state;
 - servers: how many there are in the list and how many of them are your own, when the
   subscription was updated, the failover state;
+- remote access and router DNS: which way the connections go and whether they work;
+- what stands in the way of [unattended operation](#unattended-operation);
 - panel warnings and the last operation;
 - the ends of the logs: the watchdog, Xray, the panel web server.
 
 UUIDs, keys, shortIds, passwords and `vless://` links are hidden in the report; server
-addresses (including subscription servers) and SNI are masked (for example, `o***.com`,
-`203.0.x.x`), and the subscription link is not in the report. You can copy the report
+addresses (including subscription servers), SNI and the router's KeenDNS name are masked
+(for example, `o***.com`, `203.0.x.x`), and the subscription link is not in the report. You can copy the report
 or download it as a file and send it to whoever helps you. It is still worth looking
 through it before sending.
 

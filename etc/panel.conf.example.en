@@ -58,6 +58,9 @@ PANEL_PORT=8088
 
 # --- Programs -----------------------------------------------------------
 # CURL_BIN=/opt/bin/curl
+# IP_BIN=/opt/sbin/ip
+# HOSTS_FILE=/etc/hosts
+# DATE_BIN=/opt/bin/date
 # OPKG_BIN=/opt/bin/opkg
 # OPKG_STATUS=/opt/lib/opkg/status
 # OPKG_TMP_DIR=/opt/tmp
@@ -95,6 +98,15 @@ PANEL_PORT=8088
 # responses: the panel downloads its first 64 KB when it looks for a server, on
 # the “Check the tunnel” button and once an hour. 0 turns this check off.
 # DATA_CHECK_URL=https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js
+
+# --- The router's own connections: remote access and DNS ----------------
+# Every UPLINK_INTERVAL seconds (at most once per 30 seconds) the watchdog checks
+# that the router is connected to the KeenDNS cloud (which makes it available
+# remotely) and that its DNS servers respond. If they do not respond directly and
+# the VPN works, these connections go through the VPN until the direct path opens
+# again. 0 turns the check off.
+# After a change: /opt/etc/init.d/S85xray-panel restart
+# UPLINK_INTERVAL=60
 
 # --- Applying configs and upgrading the core ----------------------------
 # How many seconds to wait for Xray to start after applying a config.

@@ -167,15 +167,32 @@ end
 -- Порядок
 ---------------------------------------------------------------------------
 
---- Кого пробовать раньше: 0 — текущий сервер (может помочь другая фрагментация),
---- 1 — избранные, 2 — та же страна, 3 — остальные, 4 — LAST_COUNTRY.
+--- Кого пробовать раньше: 0 — выбранный пользователем, если сейчас работает запасной,
+--- 1 — текущий сервер (может помочь другая фрагментация), 2 — избранные, 3 — та же
+--- страна, что у выбранного, 4 — остальные, 5 — LAST_COUNTRY.
 local function class(s, pool, prefs)
-  local cur = pool.current
-  if cur and s.fp == cur.fp then return 0 end
-  if prefs.star[s.key] then return 1 end
-  if s.cc == M.LAST_COUNTRY then return 4 end
-  if cur and cur.cc and s.cc == cur.cc then return 2 end
-  return 3
+  local cur, main = pool.current, pool.main
+  if main and s.fp == main.fp then return 0 end
+  if cur and s.fp == cur.fp then return 1 end
+  if prefs.star[s.key] then return 2 end
+  if s.cc == M.LAST_COUNTRY then return 5 end
+  local home = main or cur
+  if home and home.cc and s.cc == home.cc then return 3 end
+  return 4
+end
+
+--- Серверы, на которые стоит перейти с запасного (lib/back.lua): выбранный пользователем,
+--- а если запасной — из LAST_COUNTRY, а выбранный был не оттуда, — и любой другой не
+--- оттуда (others = false — только выбранный). order — результат M.rank.
+function M.better(pool, order, others)
+  local cur, main = pool.current, pool.main
+  local wide = others ~= false and pool.spare and cur and cur.cc == M.LAST_COUNTRY
+    and not (main and main.cc == M.LAST_COUNTRY)
+  local out = {}
+  for _, s in ipairs(order) do
+    if (main and s.fp == main.fp) or (wide and s.fp ~= cur.fp and s.cc ~= M.LAST_COUNTRY) then out[#out + 1] = s end
+  end
+  return out, wide == true
 end
 
 --- Упорядочить серверы. o: alive — итог быстрой проверки, tried — { отпечаток = сколько
@@ -247,11 +264,18 @@ function M.free_ports(conf, n)
   return ports
 end
 
+--- Какой была фрагментация у выбранного пользователем сервера, если s — он и есть.
+local function own_mask(s, pool)
+  return pool.main and s.fp == pool.main.fp and pool.main_mask or nil
+end
+
 --- Варианты фрагментации сервера: сначала обычный для него (у текущего — как сейчас в
---- конфиге), затем противоположный. Для XHTTP — только без фрагментации: этому
---- транспорту она мешает.
+--- конфиге, у выбранного — как было), затем противоположный. Для XHTTP — только без
+--- фрагментации: этому транспорту она мешает.
 local function variants(s, pool, cfg)
   local first = s.network ~= "xhttp"
+  local own = own_mask(s, pool)
+  if own then first = own.enabled end
   if pool.current and s.fp == pool.cur_fp then first = builder.extract_finalmask(cfg).enabled end
   if s.network == "xhttp" and not first then return { false } end
   return { first, not first }
@@ -271,7 +295,7 @@ function M.scout_config(conf, group, pool, cfg)
       for _, on in ipairs(variants(s, pool, cfg)) do
         n = n + 1
         local port = ports[n]
-        local ob = builder.build(l, sub.finalmask_for(cfg, on, l.network), opts).outbounds[1]
+        local ob = builder.build(l, sub.finalmask_for(cfg, on, l.network, own_mask(s, pool)), opts).outbounds[1]
         json.set(ob, "tag", "out-" .. port)
         outb[#outb + 1] = ob
         inb[#inb + 1] = json.obj("tag", "in-" .. port, "listen", "127.0.0.1", "port", port,
@@ -353,16 +377,25 @@ function M.any(conf, id)
   return n > 0
 end
 
---- Начать поиск: быстрая проверка адресов. fresh = true — подписка обновилась посреди
---- поиска: дальше пробовать только серверы, которых раньше в списке не было.
+--- Начать поиск: быстрая проверка адресов. mode: "fresh" — подписка обновилась посреди
+--- поиска, дальше пробовать только серверы, которых раньше в списке не было; "back" —
+--- возврат с запасного сервера: пробовать только M.better.
 --- Возвращает строку для журнала или nil и причину, почему переключать нельзя.
-function M.start(conf, id, fresh)
+function M.start(conf, id, mode)
   local pool, why, _, prefs = load_pool(conf)
   if not pool then return nil, why end
   local order = M.rank(pool, { prefs = prefs })
-  local prev = fresh and read_state(conf, id) or nil
+  local prev = mode == "fresh" and read_state(conf, id) or nil
   local st = json.obj("alive", json.object({}), "done", json.object({}), "group", json.array())
   local known = json.object({})
+  if mode == "back" then
+    order = M.better(pool, order)
+    if #order == 0 then return nil, L("выбранного сервера в списке нет", "the selected server is not in the list") end
+    st.skip = json.object({})
+    for _, s in ipairs(pool.servers) do st.skip[s.fp] = true end
+    for _, s in ipairs(order) do st.skip[s.fp] = nil end
+    json.set(st, "back", true)
+  end
   for _, s in ipairs(pool.servers) do known[s.fp] = true end
   if prev then
     st.done, st.skip = prev.done, prev.known
@@ -412,7 +445,8 @@ end
 --- Кандидаты для рабочего Xray: конфиги xray-panel-candidate.<id>-<n>.json. found —
 --- список { key = ключ, on = фрагментация }; grade — как они проверены: full, part или
 --- new (не проверены). Возвращает строки
---- «n<TAB>ключ<TAB>on|off<TAB>cur|-<TAB>grade<TAB>название», cur — это текущий сервер.
+--- «n<TAB>ключ<TAB>on|off<TAB>cur|main|-<TAB>grade<TAB>название», cur — это текущий сервер,
+--- main — выбранный пользователем (сейчас работает запасной).
 local function candidates(conf, id, found, grade)
   local pool, _, cfg = load_pool(conf)
   local by_key, lines = {}, {}
@@ -422,8 +456,9 @@ local function candidates(conf, id, found, grade)
     local text = s and sub.build_config(conf, s, cfg, f.on)
     local n = #lines + 1
     if text and util.write_file_atomic(("%s/xray-panel-candidate.%s-%d.json"):format(conf.RUN_DIR, id, n), text) then
-      lines[n] = ("%d\t%s\t%s\t%s\t%s\t%s"):format(n, s.key, f.on and "on" or "off",
-        s.fp == pool.cur_fp and "cur" or "-", grade, (s.name:gsub("%c", " ")))
+      local which = s.fp == pool.cur_fp and "cur" or (pool.main and s.fp == pool.main.fp and "main") or "-"
+      lines[n] = ("%d\t%s\t%s\t%s\t%s\t%s"):format(n, s.key, f.on and "on" or "off", which, grade,
+        (s.name:gsub("%c", " ")))
     end
   end
   return lines
@@ -472,7 +507,8 @@ function M.probe(conf, id)
     -- Сам проверочный файл не открылся ни через кого — о данных это ничего не говорит.
     for port in pairs(grade) do grade[port] = "part" end
   end
-  add_tried(conf, st.group)
+  -- Возврат на выбранный сервер — не поиск: туннель при этом работает.
+  if not st.back then add_tried(conf, st.group) end
   local part = pick("part")
   if #part == 0 then return {}, L("Ни один сервер группы не заработал", "No server of the group worked") end
   if not json.is_array(st.part) then json.set(st, "part", json.array()) end

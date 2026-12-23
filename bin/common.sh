@@ -12,13 +12,13 @@ XP_KEYS="PANEL_HOST PANEL_PORT PANEL_REALM PANEL_EXTRA_HOSTS SHARE_DIR \
 XRAY_BIN XRAY_CONFIG XRAY_INIT XRAY_PIDFILE XRAY_LOG \
 XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL WATCHDOG_INTERVAL \
 XRAY_GOMEMLIMIT XRAY_GOGC SOCKS_HOST SOCKS_PORT \
-NDMC_BIN PROXY_IFACE PROXY_TUN_DEV CURL_BIN \
+NDMC_BIN PROXY_IFACE PROXY_TUN_DEV CURL_BIN IP_BIN HOSTS_FILE DATE_BIN \
 OPKG_BIN OPKG_STATUS OPKG_TMP_DIR FLOCK_BIN SH_BIN \
 CHECK_IP_URL CHECK_URL CHECK_TIMEOUT \
 APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS \
 UPGRADE_MIN_FREE_MB RUN_DIR LOCK_FILE PROC_DIR PROFILES_DIR \
 SUB_FILE SUB_USER_AGENT LUA_BIN FAILOVER_INTERVAL DIRECT_CHECK_URL DATA_CHECK_URL \
-UPDATE_URL UPDATE_CHECK_HOURS"
+UPDATE_URL UPDATE_CHECK_HOURS UPLINK_INTERVAL"
 
 xp_defaults() {
     PANEL_HOST=192.168.1.1
@@ -43,6 +43,9 @@ xp_defaults() {
     PROXY_IFACE=Proxy0
     PROXY_TUN_DEV=t2s0
     CURL_BIN=/opt/bin/curl
+    IP_BIN=/opt/sbin/ip
+    HOSTS_FILE=/etc/hosts
+    DATE_BIN=/opt/bin/date
     OPKG_BIN=/opt/bin/opkg
     OPKG_STATUS=/opt/lib/opkg/status
     OPKG_TMP_DIR=/opt/tmp
@@ -68,6 +71,7 @@ xp_defaults() {
     DATA_CHECK_URL=https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js
     UPDATE_URL=https://github.com/oushenview/keenetic-entware-xray-panel/releases/latest/download
     UPDATE_CHECK_HOURS=24
+    UPLINK_INTERVAL=60
 }
 
 # Разобрать panel.conf как данные (файл не исполняется).
@@ -200,7 +204,7 @@ xp_init() {
     xp_load_lang
     for _k in XRAY_LOG_MAX_KB XRAY_LOG_KEEP_KB LOG_GUARD_INTERVAL WATCHDOG_INTERVAL SOCKS_PORT \
         CHECK_TIMEOUT APPLY_TIMEOUT UPGRADE_TIMEOUT UPGRADE_SOAK STABLE_SECONDS UPGRADE_MIN_FREE_MB \
-        FAILOVER_INTERVAL UPDATE_CHECK_HOURS; do
+        FAILOVER_INTERVAL UPDATE_CHECK_HOURS UPLINK_INTERVAL; do
         eval "_d=\$(xp_defaults; echo \"\${$_k}\")"
         xp_num "$_k" "$_d"
     done
@@ -222,6 +226,9 @@ xp_init() {
     # состояние обновления и автопереключения — в оперативной памяти.
     SUB_PREFS=${SUB_FILE%/*}/subscription.prefs
     SUB_ACTIVE=${SUB_FILE%/*}/subscription.active
+    # Выбранный пользователем сервер — есть, только пока работает запасной (lib/back.lua).
+    SUB_MAIN=${SUB_FILE%/*}/subscription.main
+    RETURN_STATE=$RUN_DIR/xray-panel-return.state
     SUB_STATE=$RUN_DIR/xray-panel-sub.state
     FAILOVER_STATE=$RUN_DIR/xray-panel-failover.state
     # Что возвращено из резервной копии и когда (по xp_uptime): config, core — сторож,
@@ -229,6 +236,8 @@ xp_init() {
     REPAIR_STATE=$RUN_DIR/xray-panel-repair.state
     # Когда в последний раз проверялись обновления панели (см. xp_update_check).
     UPDATE_SCHED=$RUN_DIR/xray-panel-update.sched
+    # Вывод проверки связи роутера (bin/uplink.lua), пока сторож его не прочитал.
+    UPLINK_OUT=$RUN_DIR/xray-panel-uplink.out
     # Есть, пока последний запуск Xray сторожем — неудачный (см. log-guard.sh).
     WATCHDOG_FAILED=$RUN_DIR/xray-panel-watchdog.failed
     # Свои серверы пользователя (lib/servers.lua) и поиск рабочего сервера
@@ -315,7 +324,8 @@ xp_log_trim() {
     case $_lt_size in '' | *[!0-9]*) return 0 ;; esac
     [ "$_lt_size" -gt $((XRAY_LOG_MAX_KB * 1024)) ] || return 0
     _lt_tmp=$XRAY_LOG.guard.$$
-    if tail -c $((XRAY_LOG_KEEP_KB * 1024)) "$XRAY_LOG" >"$_lt_tmp" 2>/dev/null; then
+    # Первая строка обрезка неполная: в ней может не хватать и половины буквы.
+    if tail -c $((XRAY_LOG_KEEP_KB * 1024)) "$XRAY_LOG" 2>/dev/null | sed 1d >"$_lt_tmp"; then
         cat "$_lt_tmp" >"$XRAY_LOG"
         xp_tr "журнал превысил $XRAY_LOG_MAX_KB КБ и обрезан до последних $XRAY_LOG_KEEP_KB КБ" \
             "the log exceeded $XRAY_LOG_MAX_KB KB and was trimmed to the last $XRAY_LOG_KEEP_KB KB"
@@ -863,6 +873,33 @@ xp_probe_direct() {
         [ "$_pr_rc" = 1 ] || return "$_pr_rc"
     done
     return 1
+}
+
+# Больше не вести связь самого роутера (облако KeenDNS, DNS) через VPN: снять правило и
+# маршруты, которые ставит lib/uplink.lua (номера — те же). Если она ещё нужна, следующая
+# проверка вернёт их.
+xp_uplink_drop() {
+    "$IP_BIN" rule del iif lo lookup 880 prio 88 2>/dev/null && "$IP_BIN" route flush table 880 2>/dev/null
+    return 0
+}
+
+# Убрать из /etc/hosts адреса VPN-серверов, записанные на время, пока DNS не отвечает. При поиске
+# рабочего сервера не вызывать: без них серверы, заданные именем, не нашлись бы.
+xp_hosts_drop() {
+    _hd_text=$(cat "$HOSTS_FILE" 2>/dev/null)
+    case $_hd_text in
+        *"# xray-panel"*) ;;
+        *) return 0 ;;
+    esac
+    _hd_text=$(printf '%s\n' "$_hd_text" | sed '/# xray-panel[[:space:]]*$/d')
+    ( printf '%s\n' "$_hd_text" >"$HOSTS_FILE" ) 2>/dev/null
+    return 0
+}
+
+# Панель больше не следит за связью роутера.
+xp_uplink_off() {
+    xp_uplink_drop
+    xp_hosts_drop
 }
 
 # --- Временный Xray: проверка серверов рядом с рабочим (lib/scout.lua) ------------

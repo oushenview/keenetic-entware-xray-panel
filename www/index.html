@@ -61,6 +61,26 @@
         </div>
       </article>
 
+      <article id="ul-card" class="card" hidden>
+        <h2><span data-en="Remote access">Удалённый доступ</span> <span id="ul-badge" class="badge"></span></h2>
+        <dl id="ul-kv" class="kv"></dl>
+        <p id="ul-hint" class="hint"></p>
+        <label class="check"><input type="checkbox" id="ul-enabled"> <span data-en="If the direct path does not work, use the VPN">Если напрямую не работает — вести через VPN</span></label>
+        <ul id="ul-events" class="events"></ul>
+        <div class="actions">
+          <button type="button" id="btn-ul-check" class="btn" data-en="Check from outside">Проверить снаружи</button>
+        </div>
+      </article>
+
+      <article id="rd-card" class="card">
+        <h2><span data-en="Unattended operation">Работа без присмотра</span> <span id="rd-badge" class="badge"></span></h2>
+        <p id="rd-hint" class="hint" data-en="Checks what the router needs to restore the connection by itself when nobody is around: spare servers, remote access, DNS and the KeeneticOS settings. Nothing is changed.">Проверка того, что нужно роутеру, чтобы самому вернуть связь, когда рядом никого нет: запасные серверы, удалённый доступ, DNS, настройки KeeneticOS. Ничего не меняет.</p>
+        <div id="rd-list" class="stack result" hidden></div>
+        <div class="actions">
+          <button type="button" id="btn-ready" class="btn" data-en="Check readiness">Проверить готовность</button>
+        </div>
+      </article>
+
       <article class="card">
         <h2 data-en="Router">Роутер</h2>
         <div id="mem" class="stack"></div>
@@ -126,6 +146,7 @@
         <div class="stack">
           <label id="sub-auto-update-row" class="check"><input type="checkbox" id="sub-auto-update"> <span id="sub-auto-update-text" data-en="Update the server list">Обновлять список серверов</span></label>
           <label class="check"><input type="checkbox" id="sub-auto-switch"> <span data-en="Switch to a working server if the current one stops responding">Переключаться на работающий сервер, если текущий перестал отвечать</span></label>
+          <label class="check"><input type="checkbox" id="sub-auto-return"> <span data-en="Switch back to the selected server when it works again">Возвращаться на выбранный сервер, когда он снова заработает</span></label>
           <label class="check"><input type="checkbox" id="sub-only-star"> <span data-en="Choose only from favorites (★)">Выбирать только из избранных (★)</span></label>
         </div>
         <dl id="fo-kv" class="kv"></dl>

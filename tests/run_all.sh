@@ -95,7 +95,7 @@ tests/integration/test_api.sh tests/integration/test_core.sh tests/integration/t
 tests/integration/test_real_xray.sh tests/integration/test_failover.sh
 tests/e2e/test_lighttpd.sh tests/e2e/test_update.sh
 tests/mocks/xray tests/mocks/S24xray tests/mocks/opkg tests/mocks/ndmc tests/mocks/curl
-tests/mocks/fsync"
+tests/mocks/fsync tests/mocks/ip tests/mocks/nslookup tests/mocks/uplink-net"
 
 lua_syntax() {
     _rc=0
@@ -190,7 +190,7 @@ if [ "$QUICK" = 0 ]; then
         for _part in upgrade migrate install; do
             bg_step "Интеграция: ядро ($_part), $_sh" sh tests/integration/test_core.sh "$_sh" "$_part"
         done
-        for _part in xray repair sub failover; do
+        for _part in xray repair sub failover back uplink; do
             bg_step "Интеграция: сторож и подписка ($_part), $_sh" sh tests/integration/test_watch.sh "$_sh" "$_part"
         done
     done

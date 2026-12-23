@@ -4,11 +4,12 @@
 # и конфиг проверяет test_api.sh, ядро — test_core.sh; наборы независимы, их можно
 # запускать одновременно.
 #
-#   sh tests/integration/test_watch.sh dash|busybox [xray|repair|sub|failover]
+#   sh tests/integration/test_watch.sh dash|busybox [xray|repair|sub|failover|back|uplink]
 #
 # dash — воркеры под dash, busybox — воркеры и утилиты из BusyBox. Без последнего
 # параметра — все части: сторож Xray, возврат испорченных файлов, подписка,
-# автопереключение (они тоже не зависят друг от друга).
+# автопереключение, возврат на выбранный сервер, связь самого роутера (они тоже не
+# зависят друг от друга).
 
 # shellcheck disable=SC2119  # у wait_job необязательный аргумент — сколько ждать
 # shellcheck source=tests/lib.sh
@@ -83,15 +84,13 @@ xray_start
 
 section "Сторож: во время операции панели Xray не трогает"
 wait_lock_free
-"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 2 &
-LOCK_HOLDER=$!
-sleep 0.3
+hold_lock
 xray_crash
 wd
 wd
 assert_eq "$(wd_state state)" busy "идёт операция — сторож ждёт"
 check "Xray не перезапускался во время операции" test ! -d "$SB/proc/$(xray_pid)"
-wait "$LOCK_HOLDER"
+unhold_lock
 wd
 wd
 assert_eq "$(wd_state state)" restarted "операция закончилась — перезапуск"
@@ -348,17 +347,25 @@ guard_interval() {
 }
 assert_eq "$(guard_interval)" 60 "по умолчанию — меньший из интервалов (60 с сторожа Xray)"
 echo "WATCHDOG_INTERVAL=0" >>"$PCONF"
+echo "UPLINK_INTERVAL=0" >>"$PCONF"
 assert_eq "$(guard_interval)" 120 "сторож Xray выключен — интервал проверки туннеля (подписка)"
+echo "UPLINK_INTERVAL=60" >>"$PCONF"
 cgi GET /status
 expect_json data.watchdog.enabled false "статус: сторож выключен"
 echo "FAILOVER_INTERVAL=0" >>"$PCONF"
-assert_eq "$(guard_interval)" 300 "и проверка туннеля выключена — интервал журнала"
+assert_eq "$(guard_interval)" 60 "и проверка туннеля выключена — интервал проверки связи роутера"
+echo "UPLINK_INTERVAL=0" >>"$PCONF"
+assert_eq "$(guard_interval)" 300 "и она выключена — интервал журнала"
 echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
 assert_eq "$(guard_interval)" 0 "все выключены — без фонового процесса"
-write_panel_conf "$REPO" "FAILOVER_INTERVAL=5
+for _k in FAILOVER UPLINK; do
+    write_panel_conf "$REPO" "FAILOVER_INTERVAL=0
+UPLINK_INTERVAL=0
 WATCHDOG_INTERVAL=0
-LOG_GUARD_INTERVAL=0"
-assert_eq "$(guard_interval)" 30 "проверка туннеля — не чаще раза в 30 секунд"
+LOG_GUARD_INTERVAL=0
+${_k}_INTERVAL=5"
+    assert_eq "$(guard_interval)" 30 "${_k}_INTERVAL — не чаще раза в 30 секунд"
+done
 write_panel_conf "$REPO"
 echo "LOG_GUARD_INTERVAL=0" >>"$PCONF"
 assert_eq "$(guard_interval)" 60 "журнал без сторожа, но сторож Xray включён — процесс нужен"
@@ -646,12 +653,10 @@ touch "$SB/ctl/curl_broken"
 rm -f "$SB/tmp/xray-panel-watchdog.log"
 subtick
 assert_eq "$(kv "$FO_STATE" state)" nocurl "это не «нет интернета»"
-"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 1 &
-LOCK_HOLDER=$!
-sleep 0.3
+hold_lock
 subtick
 assert_eq "$(kv "$FO_STATE" state)" busy "между проверками состояние меняется"
-wait "$LOCK_HOLDER"
+unhold_lock
 subtick
 subtick
 assert_eq "$(kv "$FO_STATE" state)" nocurl
@@ -737,7 +742,8 @@ check "в журнале Xray нет токена подписки" sh -c "! gre
 
 fi
 
-if part failover; then
+###########################################################################
+# Общее для частей failover и back
 ###########################################################################
 CFG=$SB/opt/etc/xray/config.json
 OWN_FILE=$SB/opt/etc/xray-panel/servers.json
@@ -784,24 +790,34 @@ no_scout_left() {
     ! grep -q '0100007F:54C4' "$SB/proc/net/tcp"
 }
 
+# Подписка old, new, third; пользователь подключил new.
+connect_new() {
+    sub_body "$LINK_OLD" "$LINK_NEW" "$LINK_THIRD"
+    printf 'profile-update-interval: 12\n' >"$SB/ctl/sub_headers"
+    cgi POST /sub/set "$(body url="$SUB_URL")"
+    wait_job
+    assert_eq "$JOB_STATUS" ok "подписка подключена"
+    cgi GET /sub
+    KEY_OLD=$(jget data.servers.1.key)
+    KEY_NEW=$(jget data.servers.2.key)
+    KEY_THIRD=$(jget data.servers.3.key)
+    cgi POST /sub/apply "$(body key="$KEY_NEW")"
+    wait_job
+    assert_eq "$JOB_STATUS" ok "подключён сервер new"
+    prefs
+}
+
+if part failover; then
+###########################################################################
 section "Автопереключение: сервер не отвечает — переключение на работающий"
-sub_body "$LINK_OLD" "$LINK_NEW" "$LINK_THIRD"
-printf 'profile-update-interval: 12\n' >"$SB/ctl/sub_headers"
-cgi POST /sub/set "$(body url="$SUB_URL")"
-wait_job
-assert_eq "$JOB_STATUS" ok "подписка подключена"
-cgi GET /sub
-KEY_OLD=$(jget data.servers.1.key)
-KEY_NEW=$(jget data.servers.2.key)
-KEY_THIRD=$(jget data.servers.3.key)
-cgi POST /sub/apply "$(body key="$KEY_NEW")"
-wait_job
-assert_eq "$JOB_STATUS" ok "подключён сервер new"
-prefs
+connect_new
 rm -f "$FO_STATE" "$WD_LOG"
 R0=$(restarts)
 dead new
 wait_lock_free
+# DNS роутера идёт через туннель, который не работает: поиску это помешало бы.
+: >"$SB/ctl/ip.rule"
+echo 9.9.9.9 >"$SB/ctl/ip.routes"
 subtick
 assert_eq "$(kv "$FO_STATE" state)" suspect "первая неудачная проверка — только подозрение"
 assert_eq "$(server_address "$CFG")" "new.example.net" "сервер ещё не менялся"
@@ -819,6 +835,7 @@ check "прежний — в резервной копии" grep -q new.example.
 assert_eq $(($(restarts) - R0)) 1 "рабочий Xray перезапущен один раз"
 check "временные конфиги удалены" no_staged candidate
 check "временный Xray был и убран вместе с файлами" no_scout_left
+check "связь роутера через VPN на время поиска снята" test ! -e "$SB/ctl/ip.rule" -a ! -s "$SB/ctl/ip.routes"
 assert_contains "$(cat "$WD_LOG")" "переключился на сервер «old»" "событие в журнале сторожа"
 cgi GET /sub
 expect_json data.active "$KEY_OLD"
@@ -828,12 +845,10 @@ settled "новый сервер отвечает"
 assert_eq "$(kv "$FO_STATE" searches)" 0 "счёт поисков сброшен"
 
 section "Автопереключение: во время операции панели не проверяет"
-"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 2 &
-LOCK_HOLDER=$!
-sleep 0.3
+hold_lock
 subtick
 assert_eq "$(kv "$FO_STATE" state)" busy "идёт операция — ждёт"
-wait "$LOCK_HOLDER"
+unhold_lock
 
 section "Автопереключение: нет интернета у роутера — не переключает"
 dead old
@@ -1019,6 +1034,9 @@ check "сторож его остановил и убрал файлы" no_scout
 check "рабочий Xray не тронут" test -d "$SB/proc/$(xray_pid)"
 
 section "Автопереключение: отметки пользователя"
+# Нынешний сервер — теперь выбранный: иначе в списке был бы ещё и прежний.
+cgi POST /sub/keep '{}'
+expect_status 200
 prefs "exclude=$KEY_OLD $KEY_NEW $KEY_THIRD"
 dead fourth
 rm -f "$FO_STATE"
@@ -1039,7 +1057,7 @@ search
 assert_eq "$JOB_STATUS" ok
 assert_eq "$(server_address "$CFG")" "third.example.org" "выбран избранный, хотя выше в списке есть рабочие"
 prefs "star=$KEY_NEW"
-dead third
+dead third fourth
 search
 assert_eq "$(server_address "$CFG")" "new.example.net" "избранный — раньше остальных"
 prefs
@@ -1118,6 +1136,626 @@ assert_contains "$(jget data.failover.reason)" "нет в списке" "при�
 cgi POST /sub/search '{}'
 expect_status 409 "и по кнопке искать нельзя — 409"
 rm -f "$SB/ctl/dead_hosts"
+
+fi
+
+if part back; then
+###########################################################################
+MAIN_FILE=$SB/opt/etc/xray-panel/subscription.main
+RT_STATE=$SB/tmp/xray-panel-return.state
+UP=86400
+# Прошло $1 секунд — и круг сторожа.
+later() {
+    UP=$((UP + $1))
+    printf '%s.00 160000.00\n' "$UP" >"$SB/proc/uptime"
+    wait_lock_free
+    subtick
+}
+quicks() { grep -c '^quick ' "$SB/ctl/curl.calls"; }
+
+section "Возврат на выбранный сервер: пока он не отвечает — работает запасной"
+connect_new
+check "выбранный и работает — запоминать нечего" test ! -e "$MAIN_FILE"
+cgi GET /sub
+assert_eq "$(jget data.main)" "<missing>" "и сообщать не о чем"
+expect_json data.prefs.auto_return true "возвращаться — по умолчанию"
+dead new
+search
+assert_eq "$(server_address "$CFG")" "old.example.com" "перешёл на запасной"
+assert_contains "$(jget data.job.message)" "Когда сервер «new» снова заработает, панель вернётся на него." "обещание — в итоге операции"
+assert_contains "$(tail -n 1 "$WD_LOG")" "когда «new» снова заработает, вернусь на него" "и в журнале"
+assert_eq "$(kv "$MAIN_FILE" key)" "$KEY_NEW" "выбранный запомнен"
+assert_eq "$(file_mode "$MAIN_FILE")" "-rw-------" "права — 600"
+cgi GET /sub
+expect_json data.main.key "$KEY_NEW" "он есть в ответе"
+expect_json data.main.name new
+assert_eq "$(jget data.main.alive)" "<missing>" "ещё не проверялся"
+cgi GET /status
+expect_json data.server.main_name new "и на вкладке «Статус»"
+cgi GET /report
+assert_contains "$(jget data.text)" "Туннель на запасном сервере" "и в отчёте"
+
+section "Возврат: выбранный сервер проверяется раз в 5 минут"
+: >"$SB/ctl/curl.calls"
+settled
+cgi GET /sub
+expect_json data.main.alive false "не отвечает"
+Q=$(quicks)
+later 60
+assert_eq "$(quicks)" "$Q" "минуту спустя — без новой проверки"
+later 240
+assert_eq "$(quicks)" $((Q + 1)) "через 5 минут — ещё одна"
+assert_contains "$(tail -n 1 "$SB/ctl/curl.calls")" "quick 1" "только к выбранному серверу"
+dead
+later 300
+cgi GET /sub
+expect_json data.main.alive true "снова отвечает"
+expect_json data.main.wait 600 "вернётся через 10 минут, если не пропадёт"
+dead new
+later 300
+cgi GET /sub
+expect_json data.main.alive false "пропал — отсчёт сначала"
+assert_eq "$(server_address "$CFG")" "old.example.com" "туннель на запасном"
+
+section "Возврат: сервер снова работает"
+dead
+R0=$(restarts)
+later 300
+later 300
+assert_eq "$(server_address "$CFG")" "old.example.com" "5 минут — ещё рано"
+later 300
+wait_job
+expect_json data.job.kind failback "10 минут подряд отвечает — операция возврата"
+assert_eq "$JOB_STATUS" ok "вернулся"
+[ "$JOB_STATUS" = ok ] || cat "$SB/tmp/xray-panel-job.log"
+assert_contains "$(jget data.job.message)" "Вернулся на выбранный сервер «new»" "итог"
+assert_eq "$(server_address "$CFG")" "new.example.net" "в config.json — выбранный"
+assert_eq $(($(restarts) - R0)) 1 "Xray перезапущен один раз"
+check "запасной — в резервной копии" grep -q old.example.com "$CFG.bak"
+check "запись удалена" test ! -e "$MAIN_FILE"
+assert_contains "$(tail -n 1 "$WD_LOG")" "выбранный сервер «new» снова работает — вернулся на него" "событие"
+check "временный Xray был и убран" no_scout_left
+cgi GET /sub
+assert_eq "$(jget data.main)" "<missing>"
+expect_json data.active "$KEY_NEW"
+settled
+
+section "Возврат: сервер то появляется, то пропадает — ждать дольше"
+dead new
+search
+assert_eq "$(server_address "$CFG")" "old.example.com" "снова запасной"
+dead
+later 300
+assert_eq "$(kv "$RT_STATE" hold)" 2400 "теперь ждать 40 минут"
+later 1200
+later 900
+assert_eq "$(server_address "$CFG")" "old.example.com" "35 минут — рано"
+later 300
+wait_job
+assert_eq "$(server_address "$CFG")" "new.example.net" "40 минут — вернулся"
+
+section "Возврат: сервер отвечает, но сайты через него не открываются"
+wait_lock_free
+dead new
+search
+dead
+echo new.example.net >"$SB/ctl/stall_hosts"
+: >"$WD_LOG"
+R0=$(restarts)
+later 300
+later 9600
+wait_job
+expect_json data.job.kind failback
+assert_eq "$JOB_STATUS" failed "проверка не прошла"
+assert_contains "$(jget data.job.message)" "Туннель остаётся на запасном" "итог"
+assert_eq "$(server_address "$CFG")" "old.example.com" "сервер прежний"
+assert_eq $(($(restarts) - R0)) 0 "рабочий Xray не перезапускался"
+check "в журнале сторожа об этом — ничего" test ! -s "$WD_LOG"
+check "это не поиск: список неработающих не ведётся" test ! -e "$SB/tmp/xray-panel-scout.tried"
+assert_eq "$(kv "$RT_STATE" tries)" 1
+cgi GET /sub
+expect_json data.main.alive true "сервер отвечает"
+assert_eq "$(jget data.main.wait)" "<missing>" "но когда вернётся — неизвестно"
+rm -f "$SB/ctl/stall_hosts"
+
+section "Возврат: Xray с выбранным сервером не запустился — снова запасной"
+rm -f "$RT_STATE"
+later 300
+echo new.example.net >"$SB/ctl/start_fail"
+later 600
+wait_job
+expect_json data.job.kind failback
+assert_eq "$JOB_STATUS" rolled_back "возвращён запасной"
+assert_eq "$(server_address "$CFG")" "old.example.com"
+check "Xray работает" test -d "$SB/proc/$(xray_pid)"
+check "выбранный не забыт" test -e "$MAIN_FILE"
+assert_contains "$(tail -n 1 "$WD_LOG")" "вернуться на сервер «new» не получилось — оставлен запасной" "событие"
+rm -f "$SB/ctl/start_fail"
+
+section "Возврат: решает пользователь"
+wait_lock_free
+cgi POST /sub/prefs '{"auto_return":false}'
+expect_json data.prefs.auto_return false "выключено"
+: >"$SB/ctl/curl.calls"
+later 900
+assert_eq "$(quicks)" 0 "выбранный сервер не проверяется"
+cgi POST /sub/prefs '{"auto_return":true}'
+cgi POST /sub/server "$(body key="$KEY_NEW" auto:=false)"
+later 900
+cgi GET /sub
+expect_json data.main.excluded true "снят «автовыбор»"
+assert_eq "$(quicks)" 0 "сама панель на него не вернётся"
+cgi POST /sub/server "$(body key="$KEY_NEW" auto:=true)"
+cgi POST /sub/keep '{}'
+expect_status 200
+check "«остаться на запасном»: он теперь выбранный" test ! -e "$MAIN_FILE" -a ! -e "$RT_STATE"
+dead old
+search
+assert_eq "$(kv "$MAIN_FILE" key)" "$KEY_OLD" "и вернётся панель уже на него"
+cgi POST /sub/apply "$(body key="$KEY_THIRD")"
+wait_job
+assert_eq "$JOB_STATUS" ok
+check "пользователь выбрал другой — возвращаться некуда" test ! -e "$MAIN_FILE"
+dead third
+search
+cgi POST /config/rollback '{}'
+wait_job
+check "вернул прежний конфиг сам — тоже" test ! -e "$MAIN_FILE"
+dead
+settled
+
+section "Возврат: выбранный сервер исчез из подписки и вернулся"
+wait_lock_free
+cgi POST /sub/apply "$(body key="$KEY_NEW")"
+wait_job
+dead new
+search
+sub_body "$LINK_OLD" "$LINK_THIRD"
+cgi POST /sub/update '{}'
+wait_job
+cgi GET /sub
+expect_json data.main.name new "провайдер его убрал — название осталось"
+assert_eq "$(jget data.main.key)" "<missing>" "но в списке его нет"
+later 300
+assert_eq "$(server_address "$CFG")" "old.example.com"
+sub_body "$LINK_OLD" "$LINK_NEW" "$LINK_THIRD"
+cgi POST /sub/update '{}'
+wait_job
+cgi GET /sub
+expect_json data.main.key "$KEY_NEW" "снова в списке"
+sub_body "$LINK_OLD" "$LINK_THIRD"
+cgi POST /sub/set "$(body url="$SUB_URL-2")"
+wait_job
+assert_eq "$JOB_STATUS" ok "другая подписка"
+check "возвращаться больше некуда" test ! -e "$MAIN_FILE"
+
+section "Возврат: удаление подписки и своего сервера"
+wait_lock_free
+cgi POST /servers/add "$(body links="$LINK_NEW")"
+cgi GET /sub
+KEY_OWN=$(jget data.servers.1.key)
+cgi POST /sub/apply "$(body key="$KEY_OWN")"
+wait_job
+dead new
+search
+assert_eq "$(kv "$MAIN_FILE" key)" "$KEY_OWN" "выбран свой сервер"
+cgi POST /sub/delete '{}'
+wait_job
+check "подписка удалена — свой сервер остаётся выбранным" test -e "$MAIN_FILE"
+cgi POST /servers/delete "$(body key="$KEY_OWN")"
+expect_status 200
+check "удалён и он" test ! -e "$MAIN_FILE"
+###########################################################################
+fi
+
+if part uplink; then
+###########################################################################
+UL_STATE=$SB/tmp/xray-panel-uplink.state
+UL_KNOWN=$SB/opt/etc/xray-panel/uplink.known
+CTL=$SB/ctl
+RELAY=95.213.200.1
+VPN_IP=45.10.20.30
+LINK_IP="vless://$UUID_TEST@$VPN_IP:443?type=tcp&security=reality&sni=www.example.org&fp=chrome&pbk=$PBK_TEST&sid=6ba8&flow=xtls-rprx-vision#ip"
+# Одна проверка связи роутера — как в фоновом цикле log-guard.sh.
+ul() {
+    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --uplink
+}
+# Роутер проработал ещё столько секунд.
+later() {
+    awk -v d="$1" '{ printf "%.2f %s\n", $1 + d, $2 }' "$SB/proc/uptime" >"$SB/proc/uptime.new"
+    mv "$SB/proc/uptime.new" "$SB/proc/uptime"
+}
+routed() { [ -f "$CTL/ip.rule" ] && grep -qxF "$1" "$CTL/ip.routes"; }
+not_routed() { ! routed "$1"; }
+no_routes() { [ ! -e "$CTL/ip.rule" ] && [ ! -s "$CTL/ip.routes" ]; }
+events() {
+    touch "$WD_LOG"
+    grep -c 'удалённый доступ:\|DNS:\|remote access:' "$WD_LOG"
+}
+
+section "Часы роутера: серверы времени молчат — время с сайта"
+CLOCK_STATE=$SB/tmp/xray-panel-clock.state
+http_date() { LC_ALL=C date -u -d "@$1" '+%a, %d %b %Y %H:%M:%S GMT'; }
+rm -f "$WD_LOG"
+touch "$CTL/ndm_show"
+ul
+assert_eq "$(cat "$CLOCK_STATE")" "$(printf 'done=1\nnext_up=0')" "время сверено — больше не спрашивает"
+rm -f "$CLOCK_STATE"
+touch "$CTL/ntp_off"
+ul
+check "никто не ответил — часы не тронуты" test ! -e "$CTL/date.calls"
+assert_contains "$(cat "$CTL/date.asked")" "--noproxy * " "сначала — напрямую"
+assert_contains "$(cat "$CTL/date.asked")" "--socks5-hostname 127.0.0.1:1080" "потом — через VPN"
+FUTURE=$(($(date +%s) + 86400 * 12))
+http_date "$FUTURE" >"$CTL/web_date_vpn"
+touch "$CTL/date_fail"
+later 60
+ul
+assert_eq "$(cat "$CTL/date.calls")" "-s @$FUTURE" "ответили через VPN — поставить часы"
+check "не получилось — события нет" test ! -s "$WD_LOG"
+rm -f "$CTL/date_fail" "$CTL/date.calls"
+later 60
+ul
+check "повтор — не сразу" test ! -e "$CTL/date.calls"
+http_date "$FUTURE" >"$CTL/web_date"
+later 3600
+ul
+assert_eq "$(cat "$CTL/date.calls")" "-s @$FUTURE" "через час — ещё раз"
+assert_contains "$(cat "$WD_LOG")" "часы роутера отставали на 12 дн: серверы времени не отвечают, время взято с сайта" "событие в журнале"
+http_date "$(($(date +%s) - 86400))" >"$CTL/web_date"
+rm "$CTL/date.calls"
+later 3700
+ul
+check "назад часы не переводятся" test ! -e "$CTL/date.calls"
+rm -f "$CTL/ntp_off" "$CTL/ndm_show" "$CTL/web_date" "$CTL/web_date_vpn" "$CTL/uplink.calls"
+rm -f "$UL_STATE" "$UL_KNOWN" "${UL_KNOWN%.known}.hosts" # следующий раздел начинает с чистого листа
+
+section "Связь роутера: всё открыто — ничего не меняется"
+rm -f "$WD_LOG"
+cgi POST /config/apply "$(body mode=link link="$LINK_IP")"
+wait_job
+assert_eq "$JOB_STATUS" ok "подключён сервер с IP-адресом"
+wait_lock_free
+cgi GET /status
+expect_json data.uplink.state wait "ещё не проверялась"
+ul
+assert_eq "$(kv "$UL_STATE" state)" na "KeeneticOS не отвечает — панель ничего не делает"
+touch "$CTL/ndm_show"
+ul
+assert_eq "$(kv "$UL_STATE" state) $(kv "$UL_STATE" cloud) $(kv "$UL_STATE" outside) $(kv "$UL_STATE" dns_ok)" "ok direct yes yes" "роутер виден снаружи, DNS отвечает"
+assert_eq "$(cat "$CTL/ip.calls" 2>/dev/null)" "" "маршруты не тронуты"
+assert_contains "$(cat "$UL_KNOWN")" "relay $RELAY " "адреса реле запомнены"
+assert_contains "$(cat "$UL_KNOWN")" "cloud 178.72.134.100 " "и адреса имён, которые нужны роутеру"
+assert_not_contains "$(cat "$UL_KNOWN")" "$VPN_IP" "адрес VPN-сервера не запомнен"
+assert_eq "$(file_mode "$UL_KNOWN")" "-rw-------" "права — 600"
+cgi GET /status
+expect_json data.uplink.state ok
+expect_json data.uplink.enabled true
+expect_json data.uplink.outside true
+expect_json data.uplink.cloud direct
+expect_json data.uplink.name myhome.keenetic.link
+expect_json data.uplink.stale false
+: >"$CTL/uplink.calls"
+later 60
+ul
+assert_eq "$(cat "$CTL/uplink.calls")" ndm "через минуту — только вопросы самой KeeneticOS, без интернета"
+
+section "Связь роутера: облако закрылось — через VPN"
+KNOWN_MD5=$(md5sum <"$UL_KNOWN")
+touch "$CTL/cloud_closed"
+ul
+assert_eq "$(kv "$UL_STATE" outside) $(kv "$UL_STATE" fails)" "no 1" "роутер не виден снаружи"
+later 20
+ul
+check "две неудачи — ещё рано" not_routed "$RELAY"
+later 20
+ul
+check "третья — маршрут к реле через VPN" routed "$RELAY"
+check "и к остальным адресам облака" routed 178.72.134.100
+check "но не к VPN-серверу" not_routed "$VPN_IP"
+check "и не к DNS: он отвечает" not_routed 9.9.9.9
+later 20
+ul
+assert_eq "$(kv "$UL_STATE" cloud) $(kv "$UL_STATE" outside)" "vpn yes" "роутер снова виден"
+assert_eq "$(events)" 1 "одно событие в журнале"
+assert_contains "$(cat "$WD_LOG")" "удалённый доступ: облако KeenDNS не отвечает напрямую — связь роутера с ним идёт через VPN" "какое"
+assert_eq "$(md5sum <"$UL_KNOWN")" "$KNOWN_MD5" "флешка не тронута"
+cgi GET /status
+expect_json data.uplink.cloud vpn
+assert_contains "$(jget data.uplink.events)" "через VPN" "событие — в ответе панели"
+: >"$CTL/ip.calls"
+later 60
+ul
+assert_eq "$(cat "$CTL/ip.calls")" "" "дальше маршруты не трогаются"
+echo 1.2.3.4 >"$CTL/ip.routes"
+rm "$CTL/ip.rule"
+later 60
+ul
+check "маршруты снял поиск сервера — возвращаются на следующей проверке" routed "$RELAY"
+check "чужого в таблице не остаётся" not_routed 1.2.3.4
+
+section "Связь роутера: DNS закрылся — запросы через VPN"
+touch "$CTL/dns_closed"
+later 130
+ul
+check "одна неудача — ещё рано" not_routed 9.9.9.9
+later 20
+ul
+check "DNS-сервер — через VPN" routed 9.9.9.9
+assert_eq "$(kv "$UL_STATE" dns) $(kv "$UL_STATE" dns_ok)" "vpn yes" "DNS отвечает"
+assert_contains "$(cat "$WD_LOG")" "DNS: серверы роутера не отвечают напрямую" "событие в журнале"
+
+section "Связь роутера: KeeneticOS отвечает не на всё — маршруты не трогаются"
+: >"$CTL/ip.calls"
+for c in "show ndns" "show dns-proxy" "show ip name-server"; do
+    echo "$c" >"$CTL/ndm_fail"
+    later 60
+    ul
+    assert_eq "$(kv "$UL_STATE" state) $(kv "$UL_STATE" cloud) $(kv "$UL_STATE" dns)" "na vpn vpn" "«$c» — ошибка"
+done
+assert_eq "$(cat "$CTL/ip.calls")" "" "ни одного изменения"
+echo "show acme" >"$CTL/ndm_fail"
+later 60
+ul
+assert_eq "$(kv "$UL_STATE" state) $(kv "$UL_STATE" cloud)" "ok vpn" "без необязательных сведений панель обходится"
+rm "$CTL/ndm_fail"
+
+section "Связь роутера: отчёт для диагностики"
+cgi GET /report
+assert_contains "$(jget data.text)" "Связь самого роутера: облако KeenDNS и DNS" "раздел есть"
+assert_contains "$(jget data.text)" "через VPN с " "видно, что связь идёт через VPN"
+assert_not_contains "$(jget data.text)" "myhome" "имя роутера скрыто"
+
+section "Связь роутера: VPN пропал и вернулся"
+echo 97 >"$CTL/curl_socks_rc"
+later 1900
+ul
+later 20
+ul
+check "напрямую закрыто — маршруты к облаку остаются" routed "$RELAY"
+check "запросы к DNS снова идут напрямую" not_routed 9.9.9.9
+assert_eq "$(kv "$UL_STATE" outside)" "" "виден ли роутер — не узнать"
+cgi POST /uplink/check '{}'
+expect_status 200
+expect_json data.outside "<missing>"
+assert_contains "$(jget data.reason)" "VPN не отвечает" "по кнопке — почему не узнать"
+rm "$CTL/curl_socks_rc"
+later 20
+ul
+assert_eq "$(kv "$UL_STATE" outside)" yes "VPN вернулся — роутер снова виден"
+
+section "Связь роутера: прямой путь открылся — возврат"
+rm "$CTL/cloud_closed" "$CTL/dns_closed"
+later 700
+ul
+check "открыт недавно — рано" routed "$RELAY"
+later 3700
+ul
+later 20
+ul
+later 20
+ul
+check "правила и маршрутов нет" no_routes
+assert_eq "$(kv "$UL_STATE" cloud) $(kv "$UL_STATE" dns) $(kv "$UL_STATE" outside)" "direct direct yes" "всё идёт напрямую"
+assert_contains "$(cat "$WD_LOG")" "облако KeenDNS снова отвечает напрямую" "событие в журнале"
+
+section "Связь роутера: проверка по кнопке"
+cgi POST /uplink/check '{}'
+expect_json data.outside true "виден"
+touch "$CTL/cloud_closed"
+cgi POST /uplink/check '{}'
+expect_json data.outside false "не виден"
+touch "$CTL/cloud_refuses"
+cgi POST /uplink/check '{}'
+expect_json data.outside false "облако отказывает — по сведениям KeeneticOS"
+rm "$CTL/cloud_closed"
+cgi POST /uplink/check '{}'
+expect_json data.outside true
+rm "$CTL/cloud_refuses"
+
+section "Связь роутера: VPN-сервер задан именем, DNS закрылся"
+UL_HOSTS=$SB/opt/etc/xray-panel/uplink.hosts
+SYS_HOSTS=$(cat "$CTL/hosts")
+check "у сервера с IP-адресом запоминать нечего" test ! -e "$UL_HOSTS"
+cgi POST /servers/add "$(body links="$LINK_NEW")"
+expect_status 200
+cgi POST /config/apply "$(body mode=link link="$LINK_OLD")"
+wait_job
+assert_eq "$JOB_STATUS" ok "подключён сервер, заданный именем"
+wait_lock_free
+echo old.example.com >"$CTL/vpn_named"
+later 60
+ul
+assert_eq "$(cat "$UL_HOSTS")" "45.10.20.51 new.example.net
+45.10.20.41 old.example.com
+45.10.20.42 old.example.com" "адреса текущего сервера и остальных из списка запомнены сразу"
+assert_eq "$(file_mode "$UL_HOSTS")" "-rw-------" "права — 600"
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "пока DNS отвечает, /etc/hosts не тронут"
+touch "$CTL/dns_closed" "$CTL/cloud_closed"
+later 130
+ul
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "одна неудача — ещё рано"
+later 20
+ul
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS
+45.10.20.51 new.example.net # xray-panel
+45.10.20.41 old.example.com # xray-panel
+45.10.20.42 old.example.com # xray-panel" "вторая — адреса серверов в /etc/hosts"
+later 20
+ul
+check "VPN снова работает — запросы к DNS идут через него" routed 9.9.9.9
+for _i in 1 2 3; do
+    later 20
+    ul
+done
+assert_eq "$(kv "$UL_STATE" dns) $(kv "$UL_STATE" dns_ok) $(kv "$UL_STATE" cloud) $(kv "$UL_STATE" outside)" "vpn yes vpn yes" "роутер виден снаружи, DNS отвечает"
+printf '%s\n' "$SYS_HOSTS" >"$CTL/hosts"
+later 60
+ul
+assert_contains "$(cat "$CTL/hosts")" "old.example.com # xray-panel" "KeeneticOS переписала файл — строки возвращаются"
+cgi GET /report
+assert_contains "$(jget data.text)" "записаны в /etc/hosts" "видно в отчёте"
+assert_not_contains "$(jget data.text)" "45.10.20.4" "без самих адресов"
+# Функции common.sh — как их вызывают поиск сервера и сторож.
+in_common() {
+    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" -c "XP_SELF_DIR='$REPO/bin'; . '$REPO/bin/common.sh'; xp_init; $1"
+}
+in_common xp_uplink_drop
+check "поиск рабочего сервера снимает маршруты" no_routes
+assert_contains "$(cat "$CTL/hosts")" "old.example.com # xray-panel" "но не адреса серверов: без них их не найти"
+in_common xp_uplink_off
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "сторож больше не следит — убраны и они"
+later 60
+ul
+rm "$CTL/dns_closed" "$CTL/cloud_closed"
+later 700
+ul
+later 3700
+ul
+later 130
+ul
+assert_eq "$(kv "$UL_STATE" dns) $(kv "$UL_STATE" dns_ok)" "direct yes" "DNS снова отвечает напрямую"
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "/etc/hosts — как был"
+
+section "Связь роутера: DNS отвечает, но узнаёт не все имена"
+touch "$CTL/dns_partial"
+later 310
+ul
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "одна неудача — ещё рано"
+later 20
+ul
+assert_contains "$(cat "$CTL/hosts")" "old.example.com # xray-panel" "имени VPN-сервера DNS не узнаёт — в /etc/hosts запомненный адрес"
+assert_eq "$(kv "$UL_STATE" dns) $(kv "$UL_STATE" dns_ok)" "direct yes" "сам DNS работает"
+for _i in 1 2; do
+    later 310
+    ul
+done
+assert_contains "$(cat "$CTL/hosts")" "old.example.com # xray-panel" "собственные строки — не ответ DNS"
+_ev=$(events)
+touch "$CTL/cloud_closed" "$CTL/cloud_no_vpn"
+later 1900
+for _i in 1 2 3 4 5 6 7 8; do
+    ul
+    later 20
+done
+assert_eq "$(kv "$UL_STATE" dns) $(kv "$UL_STATE" dns_name)" "vpn ndss.keenetic.ru" "не узнаёт и имён облака — запросы к DNS идут через VPN"
+assert_contains "$(tail -n 3 "$WD_LOG")" "узнают не все имена" "событие в журнале"
+rm "$CTL/cloud_closed" "$CTL/cloud_no_vpn" "$CTL/dns_partial"
+later 700
+ul
+later 3700
+ul
+later 130
+ul
+assert_eq "$(kv "$UL_STATE" dns) $(kv "$UL_STATE" cloud) $(kv "$UL_STATE" outside)" "direct direct yes" "ограничение снято — всё идёт напрямую"
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "/etc/hosts — как был"
+check "событий — не по одному на каждую проверку" test $(($(events) - _ev)) -le 5
+rm "$CTL/vpn_named"
+later 20
+ul
+
+section "Связь роутера: выключение"
+cgi POST /uplink/prefs '{}'
+expect_status 400 "без поля enabled — 400"
+CT=text/plain cgi POST /uplink/prefs '{"enabled":false}'
+expect_status 403 "без нужных заголовков — 403"
+to_vpn() {
+    touch "$CTL/cloud_closed"
+    for _i in 1 2 3 4; do
+        later 20
+        ul
+    done
+    check "связь идёт через VPN" routed "$RELAY"
+}
+printf 'en\n' >"$SB/opt/etc/xray-panel/lang"
+to_vpn
+assert_contains "$(cat "$WD_LOG")" "remote access: the KeenDNS cloud does not respond directly" "событие на выбранном языке"
+rm "$SB/opt/etc/xray-panel/lang"
+echo "45.10.20.41 old.example.com # xray-panel" >>"$CTL/hosts"
+cgi POST /uplink/prefs '{"enabled":false}'
+expect_status 200
+check "выключили в панели — маршруты сняты сразу" no_routes
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "и адреса серверов из /etc/hosts"
+later 60
+ul
+check "и не возвращаются" no_routes
+cgi GET /status
+expect_json data.uplink.state off
+expect_json data.uplink.enabled false
+cgi POST /uplink/prefs '{"enabled":true}'
+to_vpn
+echo "UPLINK_INTERVAL=0" >>"$PCONF"
+echo "45.10.20.41 old.example.com # xray-panel" >>"$CTL/hosts"
+env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" "$REPO/bin/log-guard.sh" --once
+check "выключили в panel.conf — сняты при запуске панели" no_routes
+assert_eq "$(cat "$CTL/hosts")" "$SYS_HOSTS" "и /etc/hosts — как был"
+cgi GET /status
+expect_json data.uplink.interval 0
+write_panel_conf "$REPO"
+
+section "Связь роутера: Proxy0 выключен"
+rm -f "$UL_STATE" "$WD_LOG"
+touch "$CTL/no_tun" "$CTL/cloud_closed"
+for _i in 1 2 3 4; do
+    later 20
+    ul
+done
+check "направлять некуда — правила нет" no_routes
+assert_eq "$(kv "$UL_STATE" cloud) $(events)" "direct 0" "и журнал молчит"
+rm "$CTL/no_tun"
+
+section "Связь роутера: фоновый процесс"
+# Время ускорено: sleep самого сторожа не ждёт, а сдвигает часы работы роутера. Функция, а не
+# файл в PATH: BusyBox на этой машине берёт свои sleep и ip, минуя PATH.
+cat >"$SB/fast.sh" <<EOF
+sleep() {
+    awk -v d="\$1" '{ printf "%.2f %s\n", \$1 + d, \$2 }' "$SB/proc/uptime" >"$SB/proc/uptime.next"
+    mv "$SB/proc/uptime.next" "$SB/proc/uptime"
+    $(command -v sleep) 0.1
+}
+. "\$0"
+EOF
+guard_start() {
+    env XRAY_PANEL_CONF="$PCONF" PATH="$TEST_PATH" "$SH_UNDER_TEST" -c ". '$SB/fast.sh'" "$REPO/bin/log-guard.sh" 2>"$SB/guard.err" &
+    GUARD=$!
+}
+guard_stop() {
+    kill "$GUARD" 2>/dev/null
+    wait "$GUARD" 2>/dev/null
+}
+# until_ok СКОЛЬКО_ДЕСЯТЫХ команда… — дождаться, пока команда не вернёт 0.
+until_ok() {
+    _n=$1
+    shift
+    while [ "$_n" -gt 0 ]; do
+        "$@" && return 0
+        sleep 0.1
+        _n=$((_n - 1))
+    done
+    return 1
+}
+said() { grep -q "$1" "$WD_LOG" 2>/dev/null; }
+rm -f "$UL_STATE" "$WD_LOG"
+T0=$(cut -d. -f1 "$SB/proc/uptime")
+guard_start
+check "облако закрыто — фоновый процесс направил связь через VPN" until_ok 200 said "идёт через VPN"
+T1=$(cut -d. -f1 "$SB/proc/uptime")
+check "быстрее, чем за три минуты (прошло $((T1 - T0)) с)" test $((T1 - T0)) -le 180
+rm "$CTL/cloud_closed"
+check "открылось — вернул прямой путь" until_ok 600 said "снова отвечает напрямую"
+check "правила и маршрутов нет" until_ok 20 no_routes
+touch "$CTL/cloud_closed"
+check "закрылось снова" until_ok 200 routed "$RELAY"
+guard_stop
+check "остановка сторожа (перезапуск панели) связь не рвёт" routed "$RELAY"
+# Проверка сломалась: без присмотра связь на VPN не остаётся.
+echo "LUA_BIN=$(command -v false)" >>"$PCONF"
+guard_start
+check "проверка не работает — маршруты сняты" until_ok 200 no_routes
+guard_stop
+write_panel_conf "$REPO"
+assert_eq "$(cat "$SB/guard.err")" "" "ошибок в выводе сторожа нет"
+rm -f "$CTL/cloud_closed" "$CTL/ndm_show"
 
 fi
 

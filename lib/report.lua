@@ -12,8 +12,10 @@ local ndm = require("ndm")
 local xray = require("xray")
 local jobs = require("jobs")
 local sub = require("sub")
+local back = require("back")
 local sysinfo = require("sysinfo")
 local update = require("update")
+local ready = require("ready")
 local L = require("i18n").L
 
 local M = {}
@@ -203,6 +205,13 @@ function M.build(conf, st, now)
         fo.state or L("нет данных", "no data"), ss.prefs.only_star and L(" (только избранные)", " (favorites only)") or "",
         fo.searches, when(fo.last_search)))
     end
+    local cfg = sub.current_config(conf)
+    local m = back.view(conf, (sub.load_list(conf)), cfg and sub.config_fingerprint(cfg))
+    if m then
+      put((L("Туннель на запасном сервере, выбранный перестал отвечать: %s; сейчас отвечает: %s; есть в списке: %s; возвращаться: %s", "The tunnel is on a spare server, the selected one stopped responding: %s; responds now: %s; is in the list: %s; switch back: %s")):format(
+        when(m.since), m.alive == nil and "?" or yesno(m.alive), yesno(m.key ~= nil),
+        yesno(ss.prefs.auto_switch and ss.prefs.auto_return and not m.excluded)))
+    end
   end
 
   section("Proxy0")
@@ -215,6 +224,32 @@ function M.build(conf, st, now)
     put((L("%s: %s, link %s, connected %s, адрес %s", "%s: %s, link %s, connected %s, address %s")):format(px.name or "?", px.state or "?",
       px.link or "?", px.connected or "?", px.address or "?"))
   end
+
+  section(L("Связь самого роутера: облако KeenDNS и DNS", "The router's own connections: the KeenDNS cloud and DNS"))
+  local ul = st.uplink or {}
+  local function path(v, since) return v == "vpn" and L("через VPN с ", "through the VPN since ") .. when(since) or L("напрямую", "directly") end
+  local function seen(v) if v == nil then return "?" end return yesno(v) end
+  if ul.state ~= "ok" then
+    put(({ off = L("Проверка выключена", "Checks are off"), na = L("KeeneticOS не ответила на запрос панели", "KeeneticOS did not answer the panel's request") })[ul.state]
+      or L("Ещё не проверялась", "Not checked yet"))
+  else
+    if ul.access == "cloud" then
+      put((L("Удалённый доступ: через облако, %s; роутер виден снаружи: %s (проверено %s)", "Remote access: through the cloud, %s; the router is visible from outside: %s (checked %s)")):format(
+        path(ul.cloud, ul.cloud_since), seen(ul.outside), when(ul.checked)))
+    else
+      put(ul.access == "direct" and L("Удалённый доступ: прямой, без облака", "Remote access: direct, without the cloud") or L("Удалённый доступ: у роутера нет имени KeenDNS", "Remote access: the router has no KeenDNS name"))
+    end
+    put((L("DNS роутера: %s, отвечает: %s%s", "Router DNS: %s, responds: %s%s")):format(path(ul.dns, ul.dns_since), seen(ul.dns_ok),
+      ul.dns_note and " (" .. ul.dns_note .. ")" or ""))
+    if ul.pinned then put(L("Адреса VPN-серверов — запомненные, записаны в /etc/hosts", "VPN server addresses are the remembered ones, written to /etc/hosts")) end
+  end
+
+  section(L("Работа без присмотра", "Unattended operation"))
+  local rd = ready.check(conf)
+  for _, i in ipairs(rd.items) do
+    if i.level ~= "ok" then put((i.level == "bad" and L("- исправить: ", "- to fix: ") or L("- замечание: ", "- note: ")) .. i.text) end
+  end
+  put((L("В порядке: %d из %d", "Fine: %d of %d")):format(rd.ok, #rd.items))
 
   section(L("Предупреждения панели", "Panel warnings"))
   if st.warnings and #st.warnings > 0 then
@@ -253,6 +288,7 @@ function M.build(conf, st, now)
     hosts[#hosts + 1] = s.address
     hosts[#hosts + 1] = s.sni
   end
+  hosts[#hosts + 1] = ul.name
   -- Сначала длинные: адрес может быть частью другого (vpn.example.com и example.com).
   table.sort(hosts, function(a, b) return #tostring(a) > #tostring(b) end)
   for _, host in ipairs(hosts) do

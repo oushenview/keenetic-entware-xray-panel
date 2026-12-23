@@ -1,6 +1,7 @@
 -- xray.lua — состояние Xray: процесс, версия ядра (с кэшем), журнал,
 -- особенности скрипта запуска S24xray.
 
+local json = require("json")
 local util = require("util")
 local sysinfo = require("sysinfo")
 local redact = require("redact")
@@ -143,6 +144,8 @@ function M.init_info(conf)
     gomemlimit_value = init_value(text, "GOMEMLIMIT"),
     gogc_value = init_value(text, "GOGC"),
     by_panel = text:find(M.INIT_MARKER, 1, true) ~= nil,
+    -- rc.func запускает сервис, только если здесь yes.
+    enabled = (init_value(text, "ENABLED") or "yes") == "yes",
     -- Без PID-файла сторож не отличит падение Xray от остановки командой stop.
     pidfile = (conf.XRAY_PIDFILE ~= nil and text:find(conf.XRAY_PIDFILE, 1, true) ~= nil)
       or text:find("PIDFILE", 1, true) ~= nil,
@@ -185,6 +188,21 @@ function M.watchdog_status(conf, now)
   local lines = util.tail_lines(conf.RUN_DIR .. "/xray-panel-watchdog.log", 5, 8192)
   res.events = redact.lines(lines or {})
   return res
+end
+
+--- Последние n событий журнала сторожа, в которых есть хоть одна из меток.
+function M.guard_events(conf, marks, n)
+  local events = json.array()
+  for _, l in ipairs(util.tail_lines(conf.RUN_DIR .. "/xray-panel-watchdog.log", 200, 16384) or {}) do
+    for _, mark in ipairs(marks) do
+      if l:find(mark, 1, true) then
+        events[#events + 1] = l
+        break
+      end
+    end
+  end
+  while #events > n do table.remove(events, 1) end
+  return events
 end
 
 --- Что за последние сутки возвращено из резервной копии: { config, core, panel,

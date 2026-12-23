@@ -1,0 +1,72 @@
+#!/bin/sh
+# Мок ip (BusyBox) для тестов: таблица маршрутов 880 и правило 88, которые ставит
+# lib/uplink.lua. Настоящую сеть машины не трогает.
+#
+# @SB@/ctl/ip.routes — маршруты таблицы 880 (по адресу в строке), @SB@/ctl/ip.rule — есть, если
+# правило поставлено, @SB@/ctl/ip.calls — все вызовы, которые что-то меняют.
+# @SB@/ctl/no_tun — интерфейса Proxy0 (t2s0) нет.
+CTL=@SB@/ctl
+touch "$CTL/ip.routes"
+case "$*" in
+    "route show table main")
+        echo "default via 192.168.0.1 dev eth3  metric 1000 "
+        echo "172.20.12.1 dev t2s0 scope link  src 172.20.12.1 "
+        echo "192.168.1.0/24 dev br0 scope link  src 192.168.1.1 "
+        exit 0
+        ;;
+    "route show table 880")
+        sed 's/$/ dev t2s0 scope link /' "$CTL/ip.routes"
+        exit 0
+        ;;
+    "rule show")
+        printf '0:\tfrom all lookup local \n10:\tfrom all fwmark 0xffffa00 lookup main \n'
+        [ ! -f "$CTL/ip.rule" ] || printf '88:\tfrom all iif lo lookup 880 \n'
+        printf '2154:\tfrom 10.20.30.40 lookup 16386 \n32766:\tfrom all lookup main \n'
+        exit 0
+        ;;
+    "-4 addr show")
+        echo "2: eth3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP qlen 1000"
+        echo "    inet 10.20.30.40/24 brd 10.20.30.255 scope global eth3"
+        echo "9: t2s0: <POINTOPOINT,UP,LOWER_UP> mtu 1500 qdisc noqueue state UNKNOWN qlen 500"
+        echo "    inet 172.20.12.1/32 scope global t2s0"
+        exit 0
+        ;;
+esac
+echo "$*" >>"$CTL/ip.calls"
+exists() {
+    echo "ip: RTNETLINK answers: File exists" >&2
+    exit 2
+}
+missing() {
+    echo "ip: RTNETLINK answers: No such process" >&2
+    exit 2
+}
+case "$*" in
+    "rule add iif lo lookup 880 prio 88")
+        [ ! -f "$CTL/ip.rule" ] || exists
+        : >"$CTL/ip.rule"
+        ;;
+    "rule del iif lo lookup 880 prio 88")
+        [ -f "$CTL/ip.rule" ] || missing
+        rm "$CTL/ip.rule"
+        ;;
+    "route flush table 880") : >"$CTL/ip.routes" ;;
+    "route add "*"/32 dev t2s0 table 880")
+        if [ -f "$CTL/no_tun" ]; then
+            echo "ip: can't find device 't2s0'" >&2
+            exit 1
+        fi
+        ! grep -qxF "${3%/32}" "$CTL/ip.routes" || exists
+        echo "${3%/32}" >>"$CTL/ip.routes"
+        ;;
+    "route del "*"/32 table 880")
+        grep -qxF "${3%/32}" "$CTL/ip.routes" || missing
+        grep -vxF "${3%/32}" "$CTL/ip.routes" >"$CTL/ip.routes.new"
+        mv "$CTL/ip.routes.new" "$CTL/ip.routes"
+        ;;
+    *)
+        echo "ip: мок не знает команды: $*" >&2
+        exit 1
+        ;;
+esac
+exit 0

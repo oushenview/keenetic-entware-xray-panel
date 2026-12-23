@@ -12,7 +12,7 @@ the value.
 What to do after a change:
 - of the panel address or port: run `install.sh` again, it rebuilds the web server
   config;
-- of `WATCHDOG_INTERVAL`, `LOG_GUARD_INTERVAL`, `FAILOVER_INTERVAL` or
+- of `WATCHDOG_INTERVAL`, `LOG_GUARD_INTERVAL`, `FAILOVER_INTERVAL`, `UPLINK_INTERVAL` or
   `UPDATE_CHECK_HOURS`: `/opt/etc/init.d/S85xray-panel restart`;
 - of other settings: nothing, the panel rereads the file on every request.
 
@@ -25,13 +25,14 @@ The most commonly needed ones:
 | `XRAY_BIN`, `XRAY_CONFIG`, `XRAY_INIT` | `/opt/sbin/xray`, `/opt/etc/xray/config.json`, `/opt/etc/init.d/S24xray` | the Xray core, working config and startup script |
 | `XRAY_GOMEMLIMIT`, `XRAY_GOGC` | `auto` | Go memory limits for Xray: `auto` picks them by router memory (see [below](#router-memory-128-256-and-512-mb)) |
 | `WATCHDOG_INTERVAL` | `60` | how often (in seconds) the [watchdog](manual.md#watchdog) checks that Xray is alive; `0` turns the Xray watchdog off |
-| `LOG_GUARD_INTERVAL` | `300` | how often (in seconds) the watchdog checks the Xray log size. If you turn off (`0`) this one, `WATCHDOG_INTERVAL` and `FAILOVER_INTERVAL`, there is no background process: the log is trimmed only while the panel is open or an operation runs, and the subscription is updated only with the button |
+| `LOG_GUARD_INTERVAL` | `300` | how often (in seconds) the watchdog checks the Xray log size. If you turn off (`0`) this one, `WATCHDOG_INTERVAL`, `FAILOVER_INTERVAL` and `UPLINK_INTERVAL`, there is no background process: the log is trimmed only while the panel is open or an operation runs, and the subscription is updated only with the button |
 | `XRAY_LOG_MAX_KB`, `XRAY_LOG_KEEP_KB` | `512`, `64` | the Xray log (it is in RAM) above `XRAY_LOG_MAX_KB` is trimmed to the last `XRAY_LOG_KEEP_KB` |
 | `PROXY_IFACE` | `Proxy0` | the name of the proxy connection in KeeneticOS |
 | `CHECK_IP_URL`, `CHECK_URL` | `https://api.ipify.org`, `https://www.gstatic.com/generate_204` | what “Check the tunnel” (and the failover check) requests |
 | `FAILOVER_INTERVAL` | `120` | how often (in seconds) to check the tunnel for [failover](manual.md#failover), at most once per 30 seconds; `0` means no checks and no switching. Each check is about 6 KB of traffic through the server |
 | `DIRECT_CHECK_URL` | `https://ya.ru` | the site failover opens directly, bypassing Xray, to find out whether the router has internet access; if it does not respond, `CHECK_URL` is tried, and then the servers from the list themselves |
 | `DATA_CHECK_URL` | a jQuery file on `ajax.googleapis.com` | a file of at least 64 KB that shows whether data passes through a server, not only short responses. The panel downloads its first 64 KB when looking for a working server, by the “Check the tunnel” button and once an hour; `0` means no such check |
+| `UPLINK_INTERVAL` | `60` | how often (in seconds) to check the router's own connections to the KeenDNS cloud and DNS ([remote access](manual.md#remote-access)), at most once per 30 seconds; `0` means no checks and never sending them through the VPN |
 | `SUB_USER_AGENT` | `xray-panel` | which app the panel introduces itself as when downloading the [subscription](manual.md#subscription). If the provider returns a web page or JSON instead of a server list, try `v2rayN` |
 | `UPDATE_CHECK_HOURS` | `24` | how often (in hours) the [watchdog](manual.md#watchdog) finds out whether a new panel version is out (only its description is downloaded, a couple of kilobytes); `0` means never. It installs nothing by itself |
 | `UPDATE_URL` | the latest release on GitHub | where the panel downloads new versions from: a directory with the files `update.txt` and `xray-panel-X.Y.Z.tar.gz`. Useful if you keep your own copy of the releases |

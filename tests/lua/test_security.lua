@@ -116,6 +116,7 @@ T.test("запрещённые инструменты не используют�
   for _, f in ipairs(files) do
     local text = assert(T.read(root .. "/" .. f))
     local code = text:gsub("\n%s*#[^\n]*", "\n"):gsub("%-%-[^\n]*", "")
+      :gsub("ping%%?%-check", "") -- раздел настроек KeeneticOS, а не программа ping
     for _, bad in ipairs({ "%f[%w]jq%f[^%w]", "%f[%w]netstat%f[^%w]", "%f[%w]ss %-", "python", "node ", "%f[%w]ping%f[^%w]" }) do
       T.nomatch(code, bad, f .. ": " .. bad)
     end

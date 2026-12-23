@@ -405,9 +405,9 @@ main() {
                 if "$NDMC_BIN" -c "show interface $PROXY_IFACE" 2>/dev/null | grep -q '^ *id: '; then
                     echo
                     say "ВНИМАНИЕ: в Keenetic осталось подключение $PROXY_IFACE (SOCKS5 127.0.0.1:1080)." "WARNING: the $PROXY_IFACE connection (SOCKS5 127.0.0.1:1080) remains in Keenetic."
-                    say "Без Xray оно не работает: если оно стоит первым в «Приоритетах подключений»" "It does not work without Xray: if it is first in “Connection priorities”"
+                    say "Без Xray оно не работает: если оно стоит первым в «Приоритетах подключений»" "It does not work without Xray: if it is first in “Connection Policies”"
                     say "или назначено политике, у этих устройств пропадёт интернет. Отключите или" "or assigned to a policy, those devices will lose internet access. Disable or"
-                    say "удалите его в веб-интерфейсе: «Другие подключения» → «Прокси-подключения»." "delete it in the web interface: “Other connections” → “Proxy connections”."
+                    say "удалите его в веб-интерфейсе: «Другие подключения» → «Прокси-подключения»." "delete it in the web interface: “Other Connections” → “Proxy Connections”."
                 fi
                 ;;
         esac

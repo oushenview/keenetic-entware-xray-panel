@@ -2,7 +2,8 @@
 # S85xray-panel — автозапуск веб-панели keenetic-entware-xray-panel.
 #
 # Запускает отдельный экземпляр lighttpd (свой конфиг и PID-файл) и сторож
-# (bin/log-guard.sh: обрезает журнал Xray и перезапускает Xray, если тот упал).
+# (bin/log-guard.sh: обрезает журнал Xray, перезапускает Xray, если тот упал, и следит за
+# связью).
 # rc.func здесь не используется: его pidof/killall задели бы
 # системный lighttpd. По той же причине веб-сервер запускается через жёсткую
 # ссылку xray-panel-httpd — так его процесс не путается с другими lighttpd.
@@ -33,6 +34,7 @@ S85="@INIT_DIR@/S85xray-panel"
 UPDATE_MARK="@CONF_DIR@/.update"
 PKGS_MARK="@CONF_DIR@/.packages"
 UPDATE_PID="@VAR_RUN@/xray-panel-update.pid"
+HOSTS_FILE="@HOSTS_FILE@"
 XRAY_PANEL_CONF="@CONF_DIR@/panel.conf"
 export XRAY_PANEL_CONF
 
@@ -100,8 +102,8 @@ httpd_bin() {
     echo "$LIGHTTPD"
 }
 
-# Интервал сторожа из panel.conf (0 — отключён: LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0
-# и FAILOVER_INTERVAL=0).
+# Интервал сторожа из panel.conf (0 — отключён: LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0,
+# FAILOVER_INTERVAL=0 и UPLINK_INTERVAL=0).
 guard_interval() {
     "$SH_BIN" "$GUARD" --interval 2>/dev/null
 }
@@ -244,13 +246,30 @@ start() {
         # Все интервалы 0: без фонового процесса, журнал обрезает панель.
         stop_one "$GUARD_PID" "$GUARD"
         "$SH_BIN" "$GUARD" --once </dev/null >/dev/null 2>&1
-        say "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)" \
-            "xray-panel: the watchdog is off (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
+        say "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0, UPLINK_INTERVAL=0)" \
+            "xray-panel: the watchdog is off (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0, UPLINK_INTERVAL=0)"
     elif ! pid_alive "$GUARD_PID" "$GUARD" >/dev/null; then
         "$SH_BIN" "$GUARD" </dev/null >/dev/null 2>&1 9>&- &
         echo "$!" >"$GUARD_PID"
     fi
     return "$_rc"
+}
+
+# Связь самого роутера с облаком KeenDNS и DNS могла идти через VPN, а адреса VPN-серверов — быть
+# записаны в /etc/hosts (lib/uplink.lua). Без сторожа присматривать за этим некому — вернуть всё
+# как было. При перезапуске и обновлении панели (stop update — из install.sh) не нужно: иначе
+# оборвалось бы и подключение того, кто управляет ею издалека.
+uplink_drop() {
+    ip rule del iif lo lookup 880 prio 88 2>/dev/null && ip route flush table 880 2>/dev/null
+    case $(cat "$HOSTS_FILE" 2>/dev/null) in
+        *"# xray-panel"*) ;;
+        *) return 0 ;;
+    esac
+    _hosts=$(while IFS= read -r _l; do
+        case $_l in *"# xray-panel"*) ;; *) printf '%s\n' "$_l" ;; esac
+    done <"$HOSTS_FILE")
+    ( printf '%s\n' "$_hosts" >"$HOSTS_FILE" ) 2>/dev/null
+    return 0
 }
 
 stop() {
@@ -270,8 +289,8 @@ status() {
     if _p=$(pid_alive "$GUARD_PID" "$GUARD"); then
         say "xray-panel: сторож работает (PID $_p)" "xray-panel: the watchdog is running (PID $_p)"
     elif [ "$(guard_interval)" = 0 ]; then
-        say "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)" \
-            "xray-panel: the watchdog is off (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0)"
+        say "xray-panel: сторож отключён (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0, UPLINK_INTERVAL=0)" \
+            "xray-panel: the watchdog is off (LOG_GUARD_INTERVAL=0, WATCHDOG_INTERVAL=0, FAILOVER_INTERVAL=0, UPLINK_INTERVAL=0)"
     else
         say "xray-panel: сторож остановлен" "xray-panel: the watchdog is stopped"
     fi
@@ -280,7 +299,10 @@ status() {
 
 case ${1:-} in
     start) start ;;
-    stop | kill) stop ;;
+    stop | kill)
+        stop
+        [ "${2:-}" = update ] || uplink_drop
+        ;;
     restart | reconfigure)
         stop
         start
@@ -292,6 +314,8 @@ case ${1:-} in
             prepare_swap || exit 1
         fi
         stop
+        # Прежняя версия может не знать об этих маршрутах.
+        uplink_drop
         restore_files || exit 1
         start
         ;;

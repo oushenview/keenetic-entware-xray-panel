@@ -191,10 +191,10 @@ T.test("поиск: группы, частичные серверы и обно�
   T.eq(assert(json.decode(T.read(dir .. "/xray-panel-candidate.t1-1.json"))).outbounds[1].settings.address, "s9.example")
 
   -- Подписка обновилась посреди поиска: пробуются только новые серверы.
-  T.eq(scout.start(c, "t1", true), nil, "новых нет")
+  T.eq(scout.start(c, "t1", "fresh"), nil, "новых нет")
   links[#links + 1] = reality("new.example", "New")
   save(links)
-  T.match(scout.start(c, "t1", true), "Серверов для выбора: 1%.")
+  T.match(scout.start(c, "t1", "fresh"), "Серверов для выбора: 1%.")
   T.eq(select(2, scout.group(c, "t1")), "«New»")
   T.write(dir .. "/answer", "21701 206 65536 0\n")
   found = scout.probe(c, "t1")

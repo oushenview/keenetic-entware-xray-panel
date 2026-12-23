@@ -196,6 +196,7 @@ SHARE_DIR=$OPT/share/xray-panel
 CONF_DIR=$OPT/etc/xray-panel
 INIT_DIR=$OPT/etc/init.d
 VAR_RUN=$ROOT/var/run
+HOSTS_FILE="$ROOT/etc/hosts"
 TMP_DIR=$ROOT/tmp
 PANEL_CONF=$CONF_DIR/panel.conf
 HTDIGEST=$CONF_DIR/htdigest
@@ -361,6 +362,7 @@ render() {
         -e "s|@INIT_DIR@|$(sed_escape "$INIT_DIR")|g" \
         -e "s|@VAR_RUN@|$(sed_escape "$VAR_RUN")|g" \
         -e "s|@TMP_DIR@|$(sed_escape "$TMP_DIR")|g" \
+        -e "s|@HOSTS_FILE@|$(sed_escape "$HOSTS_FILE")|g" \
         -e "s|@LUA_BIN@|$(sed_escape "$LUA_BIN")|g" \
         -e "s|@LIGHTTPD_BIN@|$(sed_escape "$LIGHTTPD_BIN")|g" \
         -e "s|@SH_BIN@|$(sed_escape "$SH_BIN")|g" \
@@ -726,7 +728,7 @@ if [ "$UPGRADE" = 1 ]; then
         die "не удалось записать $UPDATE_MARK" "could not write $UPDATE_MARK"
     fi
     sync
-    run_s85 "$S85" stop >/dev/null 2>&1
+    run_s85 "$S85" stop update >/dev/null 2>&1
     if ! mv "$SHARE_DIR" "$SHARE_DIR.old" || ! mv "$STAGE" "$SHARE_DIR"; then
         die "не удалось установить файлы в $SHARE_DIR" "could not install the files to $SHARE_DIR"
     fi

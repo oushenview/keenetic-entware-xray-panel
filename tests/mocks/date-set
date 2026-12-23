@@ -1,0 +1,6 @@
+#!/bin/sh
+# Мок команды «поставить часы» (DATE_BIN, lib/clock.lua): настоящие часы машины не трогает.
+# Вызовы — в @SB@/ctl/date.calls; @SB@/ctl/date_fail — не разрешено.
+CTL=@SB@/ctl
+echo "$*" >>"$CTL/date.calls"
+[ ! -f "$CTL/date_fail" ] || exit 1

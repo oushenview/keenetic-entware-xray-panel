@@ -18,6 +18,9 @@
 # код HTTP — @SB@/ctl/sub_http (200), код выхода — @SB@/ctl/sub_socks_rc
 # (через туннель) или @SB@/ctl/sub_direct_rc (напрямую), по умолчанию 0.
 #
+# Связь самого роутера (lib/uplink.lua): запрос к имени роутера из интернета и запросы к реле
+# облака напрямую. Отвечает tests/mocks/uplink-net, запросы — в @SB@/ctl/uplink.calls.
+#
 # Адреса http://127.0.0.1:* (сама панель и «сайт выпусков» в e2e-тестах) открывает
 # настоящий curl; через SOCKS — если @SB@/ctl/local_socks_rc не задаёт код ошибки.
 # Описание выпуска панели (…/update.txt) без такого сервера — @SB@/ctl/update_txt
@@ -38,6 +41,30 @@ if [ "${1:-}" = --version ]; then
     exit 0
 fi
 case " $* " in
+    *"%header{date}"*)
+        # Который час (lib/clock.lua): @SB@/ctl/web_date — ответ сайтов напрямую, web_date_vpn — через VPN.
+        echo "date $*" >>"$CTL/date.asked"
+        case " $* " in
+            *" --socks5-hostname "*) cat "$CTL/web_date_vpn" 2>/dev/null || exit 97 ;;
+            *) cat "$CTL/web_date" 2>/dev/null || exit 28 ;;
+        esac
+        exit 0
+        ;;
+    *"%header{x-detail}"*)
+        echo "name $*" >>"$CTL/uplink.calls"
+        @SB@/bin/uplink-net vpn || { printf '000\t\t\t\n'; exit 97; }
+        exec @SB@/bin/uplink-net name
+        ;;
+    *" -Z "*" --interface eth3 "*)
+        echo "relays $*" >>"$CTL/uplink.calls"
+        code=410
+        [ ! -f "$CTL/cloud_closed" ] || code=000
+        for a in "$@"; do
+            case $a in http://*) echo "$code" ;; esac
+        done
+        [ "$code" = 410 ] || exit 28
+        exit 0
+        ;;
     *" http://127.0.0.1:"*)
         n=$#
         via=direct
@@ -139,7 +166,9 @@ listed() {
     return 1
 }
 if [ "$rc" = 0 ] && [ "$mode" = socks ]; then
-    if listed dead_hosts || { listed nofrag_hosts && grep -q '"fragment"' "$CFG"; }; then
+    if [ -f "$CTL/vpn_named" ] && ! @SB@/bin/uplink-net vpn; then
+        rc=97
+    elif listed dead_hosts || { listed nofrag_hosts && grep -q '"fragment"' "$CFG"; }; then
         rc=97
     elif [ -n "$range" ] && listed stall_hosts; then
         printf '206 12000'

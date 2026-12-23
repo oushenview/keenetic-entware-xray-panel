@@ -10,12 +10,14 @@
 --                         под блокировкой, через bin/sub.lua).
 --   servers.json        — свои серверы пользователя (lib/servers.lua).
 --   subscription.prefs  — выбор пользователя, строки key=value (их читает и
---                         log-guard.sh): auto_update, auto_switch, only_star,
---                         star (избранное), exclude. Пишет CGI, а при обновлении
+--                         log-guard.sh): auto_update, auto_switch, auto_return,
+--                         only_star, star (избранное), exclude. Пишет CGI, а при обновлении
 --                         подписки — задача: переносит отметки серверов, которые
 --                         провайдер переименовал.
 --   subscription.active — какой сервер подписки панель применила последним:
 --                         ключ, отпечаток конфига, название.
+--   subscription.main   — сервер, который выбрал пользователь, — только пока вместо
+--                         него работает запасной (см. M.note_switch и lib/back.lua).
 -- В оперативной памяти (RUN_DIR):
 --   xray-panel-sub.state      — когда обновлять, итог последней попытки, трафик.
 --   xray-panel-failover.state — автопереключение (пишет log-guard.sh).
@@ -53,6 +55,7 @@ function M.paths(conf)
     file = conf.SUB_FILE,
     prefs = dir .. "/subscription.prefs",
     active = dir .. "/subscription.active",
+    main = dir .. "/subscription.main",
     state = conf.RUN_DIR .. "/xray-panel-sub.state",
     failover = conf.RUN_DIR .. "/xray-panel-failover.state",
     guard_log = conf.RUN_DIR .. "/xray-panel-watchdog.log",
@@ -70,9 +73,13 @@ function M.exists(conf)
 end
 
 --- Текущий config.json Xray (разобранный) или nil.
-function M.current_config(conf)
-  local text = util.read_file(conf.XRAY_CONFIG, 262144)
+function M.read_config(path)
+  local text = util.read_file(path, 262144)
   return text and json.decode(text, { comments = true }) or nil
+end
+
+function M.current_config(conf)
+  return M.read_config(conf.XRAY_CONFIG)
 end
 
 ---------------------------------------------------------------------------
@@ -406,19 +413,20 @@ end
 
 --- Выбор пользователя. По умолчанию обновление и автопереключение включены.
 --- star — избранные серверы, exclude — без «автовыбора» (множества ключей);
---- only_star — автопереключение выбирает только из избранных.
+--- only_star — автопереключение выбирает только из избранных; auto_return — с запасного
+--- сервера возвращаться на выбранный, когда он снова заработает (lib/back.lua).
 function M.load_prefs(conf)
   local t = read_kv(M.paths(conf).prefs, 65536)
   return {
     auto_update = t.auto_update ~= "0", auto_switch = t.auto_switch ~= "0",
-    only_star = t.only_star == "1", star = key_set(t.star), exclude = key_set(t.exclude),
+    auto_return = t.auto_return ~= "0", only_star = t.only_star == "1", star = key_set(t.star), exclude = key_set(t.exclude),
   }
 end
 
 function M.save_prefs(conf, p)
   return util.write_file_atomic(M.paths(conf).prefs,
-    ("# Настройки подписки (пишет панель)\nauto_update=%d\nauto_switch=%d\nonly_star=%d\nstar=%s\nexclude=%s\n"):format( -- i18n-ok: служебный файл
-      p.auto_update and 1 or 0, p.auto_switch and 1 or 0, p.only_star and 1 or 0,
+    ("# Настройки подписки (пишет панель)\nauto_update=%d\nauto_switch=%d\nauto_return=%d\nonly_star=%d\nstar=%s\nexclude=%s\n"):format( -- i18n-ok: служебный файл
+      p.auto_update and 1 or 0, p.auto_switch and 1 or 0, p.auto_return and 1 or 0, p.only_star and 1 or 0,
       key_list(p.star), key_list(p.exclude)), true)
 end
 
@@ -457,6 +465,70 @@ end
 function M.save_active(conf, key, fp, name)
   return util.write_file_atomic(M.paths(conf).active,
     ("key=%s\nfp=%s\nname=%s\n"):format(key, fp, (tostring(name or ""):gsub("%c", " "))))
+end
+
+--- Сервер, который выбрал пользователь, — пока вместо него работает запасной, найденный
+--- автопереключением: { key, fp, name, since, mask — какой была фрагментация }. Записи
+--- нет — туннель и так на выбранном.
+function M.load_main(conf)
+  local r = read_kv(M.paths(conf).main, 4096)
+  if not (M.valid_key(r.key) and r.fp and r.fp:match("^%x+$")) then return nil end
+  local mask
+  if r.fragment == "off" then
+    mask = { enabled = false }
+  else
+    local packets, length, delay = (r.fragment or ""):match("^(%S+) (%S+) (%S+)$")
+    if packets then
+      mask = builder.normalize_finalmask({ enabled = true, packets = packets,
+        length = length ~= "-" and length or nil, delay = delay ~= "-" and delay or nil })
+    end
+  end
+  return { key = r.key, fp = r.fp, name = r.name or "", since = int(r.since) or 0, mask = mask }
+end
+
+--- Забыть его: пользователь выбрал сервер сам или туннель вернулся.
+function M.clear_main(conf)
+  os.remove(M.paths(conf).main)
+end
+
+--- Он же в списке d (результат load_list): по ключу, а если провайдер переименовал
+--- сервер — по отпечатку. Возвращает сервер (nil — в списке его нет) и саму запись.
+function M.main_server(conf, d)
+  local r = M.load_main(conf)
+  if not r then return nil end
+  local s = M.find(d, r.key)
+  if s and not s.heading then return s, r end
+  for _, x in ipairs(d and d.servers or {}) do
+    if x.fp == r.fp and not x.heading then return x, r end
+  end
+  return nil, r
+end
+
+--- Автопереключение перешло на сервер s, до него был конфиг prev (nil — не менялся).
+--- Уходим с выбранного — записать, на какой вернуться; пришли на него — забыть. Вызывать
+--- до save_active: название прежнего сервера — там. Возвращает true, если туннель
+--- вернулся на выбранный сервер.
+function M.note_switch(conf, d, s, prev, now)
+  local main, r = M.main_server(conf, d)
+  if r then
+    if s.key ~= r.key and s.fp ~= (main or r).fp then return false end
+    M.clear_main(conf)
+    return true
+  end
+  local prev_fp = prev and M.config_fingerprint(prev)
+  if not prev_fp or prev_fp == s.fp then return false end
+  local a = M.load_active(conf)
+  if not a or a.fp ~= prev_fp then
+    local _, _, p = M.active_key(conf, d, prev_fp)
+    a = p
+  end
+  if a then
+    local m = builder.extract_finalmask(prev)
+    util.write_file_atomic(M.paths(conf).main, ("key=%s\nfp=%s\nname=%s\nsince=%d\nfragment=%s\n"):format(
+      a.key, prev_fp, (tostring(a.name or ""):gsub("%c", " ")), now or os.time(),
+      m.enabled and ("%s %s %s"):format(m.packets, m.length or "-", m.delay or "-") or "off"))
+  end
+  return false
 end
 
 local STATE_KEYS = { "next_update", "last_try", "last_ok", "interval", "via", "error", "servers", "expire", "total", "used" }
@@ -552,14 +624,15 @@ function M.update(conf, id, mode, now, direct)
   local log = {}
   local function say(s) log[#log + 1] = s end
   local old = M.load(conf)
-  local url, uerr
+  local url, uerr, replaced
   if mode == "staged" then
     local path = conf.RUN_DIR .. "/xray-panel-candidate." .. id .. ".json"
     local v = json.decode(util.read_file(path, 8192) or "")
     os.remove(path)
     url, uerr = M.validate_url(json.is_object(v) and v.url or nil)
     if not url then return false, uerr, log end
-    if old and old.url ~= url then old = nil end -- другая подписка: старые данные не смешивать
+    -- Другая подписка: старые данные не смешивать.
+    if old and old.url ~= url then old, replaced = nil, true end
   else
     if not old then return false, L("Подписка не настроена", "The subscription is not set up"), log end
     url = old.url
@@ -618,6 +691,9 @@ function M.update(conf, id, mode, now, direct)
     local prefs = M.load_prefs(conf)
     if M.remap_prefs(prefs, old.servers, list) then M.save_prefs(conf, prefs) end
   end
+  -- Сервера из прежней подписки в новой нет: возвращаться некуда.
+  local main = replaced and M.load_main(conf)
+  if main and not servers.is_own(main.key) then M.clear_main(conf) end
   local st = M.state_from(d, {})
   st.last_try = now
   M.write_state(conf, st)
@@ -671,10 +747,14 @@ end
 --- она иногда мешает), для остальных включена. Так же и при автопереключении:
 --- выбор, сделанный для одного сервера, не переходит на другие. Параметры
 --- (packets, length, delay) — из текущего конфига, если в нём она есть, иначе
---- рекомендуемые.
-function M.finalmask_for(cfg, fragment, network)
-  if fragment == nil then fragment = network ~= "xhttp" end
+--- рекомендуемые. own — какой она была у этого сервера раньше (load_main): на выбранный
+--- сервер туннель возвращается с прежними настройками.
+function M.finalmask_for(cfg, fragment, network, own)
+  if fragment == nil then
+    if own then fragment = own.enabled else fragment = network ~= "xhttp" end
+  end
   if not fragment then return { enabled = false } end
+  if own and own.enabled then return own end
   return builder.normalize_finalmask(builder.finalmask_defaults(cfg))
     or builder.normalize_finalmask(builder.finalmask_defaults(nil))
 end
@@ -687,7 +767,9 @@ function M.build_config(conf, server, cfg, fragment)
   -- Версия ядра — только из кэша: здесь идёт задача, ядро запускать нельзя.
   local opts = { socks_host = conf.SOCKS_HOST, socks_port = conf:num("SOCKS_PORT"),
     nested = xray.needs_nested(xray.binary_version(conf, conf.XRAY_BIN, true)) }
-  local new = builder.build(l, M.finalmask_for(cfg, fragment, l.network), opts)
+  local main = M.load_main(conf)
+  local own = main and (main.key == server.key or main.fp == server.fp) and main.mask or nil
+  local new = builder.build(l, M.finalmask_for(cfg, fragment, l.network, own), opts)
   local errs = builder.validate(new, opts)
   if #errs > 0 then return nil, errs[1] end
   local text = json.encode(new, { indent = "  " })
@@ -700,7 +782,8 @@ end
 --- { servers = {…}, current = текущий сервер (его запись в списке) }: без заголовков
 --- разделов, без повторов одного сервера и без тех, у кого снят «автовыбор» (а с
 --- only_star — только избранные). Текущий сервер в списке есть всегда: у него проверяется
---- другая фрагментация.
+--- другая фрагментация. Если он запасной (spare), в списке есть и main — тот, который
+--- выбрал пользователь (nil — провайдер его убрал или у него снят «автовыбор»).
 function M.failover_pool(conf, d, cfg, prefs)
   if not d then return nil, L("в списке нет серверов", "there are no servers in the list") end
   prefs = prefs or M.load_prefs(conf)
@@ -720,6 +803,15 @@ function M.failover_pool(conf, d, cfg, prefs)
     seen[current.fp] = true
     if stale then others = 1 end
   end
+  local main, spare = M.main_server(conf, d)
+  if main and seen[main.fp] then main, spare = nil, nil end
+  -- Снят «автовыбор» — сама панель на него не вернётся.
+  if main and prefs.exclude[main.key] then main = nil end
+  if main then
+    pool[#pool + 1] = main
+    seen[main.fp] = true
+    others = others + 1
+  end
   for _, s in ipairs(d.servers) do
     if not seen[s.fp] and not s.heading and not prefs.exclude[s.key] and (prefs.star[s.key] or not prefs.only_star) then
       seen[s.fp] = true
@@ -733,7 +825,8 @@ function M.failover_pool(conf, d, cfg, prefs)
     end
     return nil, L("переключаться не на что: других серверов для автовыбора нет", "nothing to switch to: there are no other servers for auto-selection")
   end
-  return { servers = pool, current = current, cur_fp = cur_fp }
+  return { servers = pool, current = current, cur_fp = cur_fp, main = main, spare = spare ~= nil,
+    main_mask = main and spare.mask or nil }
 end
 
 ---------------------------------------------------------------------------
@@ -795,23 +888,13 @@ function M.failover_status(conf)
     local next_up = int(t.next_up)
     if up and next_up then res.next_in = math.max(0, next_up - math.floor(up)) end
   end
-  local events = json.array()
-  for _, l in ipairs(util.tail_lines(M.paths(conf).guard_log, 200, 16384) or {}) do
-    for _, mark in ipairs(M.EVENT_MARKS) do
-      if l:find(mark, 1, true) then
-        events[#events + 1] = l
-        break
-      end
-    end
-  end
-  while #events > 5 do table.remove(events, 1) end
-  res.events = events
+  res.events = xray.guard_events(conf, M.EVENT_MARKS, 5)
   return res
 end
 
 --- Для ответов API: выбор пользователя без списков ключей.
 function M.prefs_view(p)
-  return { auto_update = p.auto_update, auto_switch = p.auto_switch, only_star = p.only_star }
+  return { auto_update = p.auto_update, auto_switch = p.auto_switch, auto_return = p.auto_return, only_star = p.only_star }
 end
 
 --- Подписка в ответе GET /sub: сведения провайдера, срок и трафик.
@@ -911,7 +994,12 @@ function M.status_info(conf, cfg, now)
     info.warnings[#info.warnings + 1] = a.text
   end
   local r = M.load_active(conf)
-  if r and cfg and M.config_fingerprint(cfg) == r.fp and r.name ~= "" then info.server_name = r.name end
+  if r and cfg and M.config_fingerprint(cfg) == r.fp and r.name ~= "" then
+    info.server_name = r.name
+    -- Это запасной сервер — показать и выбранный.
+    local main = M.load_main(conf)
+    if main and main.fp ~= r.fp then info.main_name = main.name end
+  end
   local prefs = M.load_prefs(conf)
   local late = prefs.auto_update and M.stale_warning(st, now)
   if late then info.warnings[#info.warnings + 1] = late end

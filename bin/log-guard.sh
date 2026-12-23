@@ -1,5 +1,6 @@
 #!/bin/sh
-# log-guard.sh — фоновый сторож панели: журнал Xray, сам Xray, подписка и новые версии.
+# log-guard.sh — фоновый сторож панели: журнал Xray, сам Xray, подписка, связь роутера и новые
+# версии.
 #
 # Журнал. Он лежит в /tmp, то есть в оперативной памяти: без ограничения он
 # за недели «съел» бы заметную её часть. Журнал больше XRAY_LOG_MAX_KB
@@ -46,15 +47,20 @@
 # включения роутера, повтор после неудачи — через час. Это не задача job.sh: журнал
 # последней операции пользователя остаётся на месте.
 #
-# Проверка — раз в меньший из интервалов LOG_GUARD_INTERVAL, WATCHDOG_INTERVAL
-# и FAILOVER_INTERVAL (не чаще раза в 10 секунд). Все три 0 — без фонового
-# процесса: журнал обрезается, когда открыта панель или выполняется операция.
+# Связь самого роутера (UPLINK_INTERVAL > 0): отвечают ли напрямую облако KeenDNS, через которое
+# роутер доступен издалека, и DNS-серверы. Нет, а VPN работает — их соединения идут через VPN,
+# пока прямой путь не откроется (bin/uplink.lua, всё описано в lib/uplink.lua).
+#
+# Проверка — раз в меньший из интервалов LOG_GUARD_INTERVAL, WATCHDOG_INTERVAL, FAILOVER_INTERVAL
+# и UPLINK_INTERVAL (не чаще раза в 10 секунд). Все 0 — без фонового процесса: журнал
+# обрезается, когда открыта панель или выполняется операция.
 #
 #   log-guard.sh                — фоновый сторож (запускает S85xray-panel)
 #   log-guard.sh --once         — обрезать журнал один раз
 #   log-guard.sh --watchdog     — одна проверка Xray (для тестов и отладки)
 #   log-guard.sh --subscription — одна проверка подписки (для тестов и отладки)
 #   log-guard.sh --updates      — проверка новой версии, если пора (то же)
+#   log-guard.sh --uplink       — одна проверка связи роутера (то же)
 #   log-guard.sh --interval     — напечатать интервал (0 — сторож отключён)
 
 # «sh log-guard.sh» из каталога скрипта: в $0 нет «/».
@@ -77,6 +83,8 @@ WD_BOOT_WINDOW=900
 # секунд проверять, что проходят данные (каждая такая проверка — около 70 КБ).
 FO_FAILS_NEEDED=2
 FO_DATA_EVERY=3600
+# Как часто проверять, не заработал ли снова выбранный сервер (lib/back.lua, EVERY).
+BACK_EVERY=300
 # Не обновилась подписка (или задача не запустилась) — повтор через 15 минут.
 SU_RETRY=900
 # Новая версия панели: первая проверка после включения роутера и повтор после неудачи.
@@ -105,10 +113,15 @@ fo_interval() {
     fi
 }
 
+# То же — проверка связи роутера (как uplink.interval в Lua).
+ul_interval() {
+    if [ "$UPLINK_INTERVAL" -gt 0 ] && [ "$UPLINK_INTERVAL" -lt 30 ]; then echo 30; else echo "$UPLINK_INTERVAL"; fi
+}
+
 # Интервал фонового цикла: меньший из включённых.
 lg_interval() {
     _li_min=0
-    for _li_v in "$(lg_clamp "$LOG_GUARD_INTERVAL")" "$(lg_clamp "$WATCHDOG_INTERVAL")" "$(fo_interval)"; do
+    for _li_v in "$(lg_clamp "$LOG_GUARD_INTERVAL")" "$(lg_clamp "$WATCHDOG_INTERVAL")" "$(fo_interval)" "$(ul_interval)"; do
         [ "$_li_v" = 0 ] && continue
         if [ "$_li_min" = 0 ] || [ "$_li_v" -lt "$_li_min" ]; then _li_min=$_li_v; fi
     done
@@ -264,8 +277,10 @@ wd_check() {
 sub_prefs() {
     SUB_AUTO_UPDATE=1
     SUB_AUTO_SWITCH=1
+    SUB_AUTO_RETURN=1
     [ "$(xp_kv_get "$SUB_PREFS" auto_update)" = 0 ] && SUB_AUTO_UPDATE=0
     [ "$(xp_kv_get "$SUB_PREFS" auto_switch)" = 0 ] && SUB_AUTO_SWITCH=0
+    [ "$(xp_kv_get "$SUB_PREFS" auto_return)" = 0 ] && SUB_AUTO_RETURN=0
 }
 
 # Обновить подписку, когда подошёл срок (его пишет bin/sub.lua после каждой
@@ -411,6 +426,16 @@ fo_reset() {
     FO_NEXT_UP=0
 }
 
+# Туннель работает, но через запасной сервер: не пора ли вернуться на выбранный? Решает
+# lib/back.lua, на выбранном сервере (файла нет) она не запускается.
+fo_back() {
+    [ -f "$SUB_MAIN" ] && [ "$SUB_AUTO_RETURN" = 1 ] || return 0
+    _fb_up=$(xp_kv_get "$RETURN_STATE" up)
+    case $_fb_up in '' | *[!0-9]*) ;; *) [ $((_fo_up - _fb_up)) -ge "$BACK_EVERY" ] || return 0 ;; esac
+    "$LUA_BIN" "$XP_SELF_DIR/scout.lua" back </dev/null >/dev/null 2>&1 9>&- || return 0
+    "$SH_BIN" "$XP_SELF_DIR/job.sh" failback "fb-$_fo_now" </dev/null >/dev/null 2>&1 9>&- || :
+}
+
 # Проверить туннель и при необходимости запустить поиск рабочего сервера.
 # Второй аргумент 1 — проверить сейчас, не дожидаясь FAILOVER_INTERVAL.
 fo_check() {
@@ -462,6 +487,7 @@ fo_check() {
             fo_problem_over
             fo_reset
             fo_save ok
+            fo_back
             return 0
             ;;
         2)
@@ -556,11 +582,84 @@ up_tick() {
     xp_update_check "auto-$_ut_now" /dev/null
 }
 
+# --- Связь самого роутера: облако KeenDNS и DNS -------------------------------
+
+# Проверка ждёт ответов из сети, иногда до минуты, поэтому идёт в фоне: сторож Xray и
+# автопереключение её не ждут. UL_PID — она идёт, UL_SOON=1 — следующая нужна скоро, UL_NEXT —
+# не раньше этого времени (по xp_uptime), UL_BAD — сколько подряд не закончились.
+UL_PID=""
+UL_SOON=0
+UL_NEXT=0
+UL_BAD=0
+
+# Проверка закончилась: события — в журнал.
+ul_done() {
+    UL_PID=""
+    UL_SOON=0
+    _ue_end=0
+    while IFS= read -r _ue_line; do
+        case $_ue_line in
+            'event '*) xp_guard_event "${_ue_line#event }" ;;
+            end) _ue_end=1 ;;
+            'end soon')
+                _ue_end=1
+                UL_SOON=1
+                ;;
+        esac
+    done 2>/dev/null <"$UPLINK_OUT"
+    rm -f "$UPLINK_OUT"
+    if [ "$_ue_end" = 1 ]; then
+        UL_BAD=0
+        return 0
+    fi
+    # Проверка не работает — нельзя оставлять связь роутера на VPN без присмотра.
+    UL_BAD=$((UL_BAD + 1))
+    [ "$UL_BAD" != 3 ] || xp_uplink_off
+}
+
+ul_tick() {
+    [ "$UPLINK_INTERVAL" -gt 0 ] || return 0
+    if [ -n "$UL_PID" ]; then
+        kill -0 "$UL_PID" 2>/dev/null && return 0
+        ul_done
+    fi
+    _ul_now=$(xp_uptime)
+    if [ "$UL_SOON" = 0 ] && [ "$_ul_now" -lt "$UL_NEXT" ]; then return 0; fi
+    # Идёт операция панели: туннель может не отвечать как раз из-за неё.
+    if ! "$FLOCK_BIN" -n -s "$LOCK_FILE" true 2>/dev/null 9>&-; then
+        UL_SOON=1
+        return 0
+    fi
+    UL_NEXT=$((_ul_now + $(ul_interval)))
+    "$LUA_BIN" "$XP_SELF_DIR/uplink.lua" tick </dev/null >"$UPLINK_OUT" 2>/dev/null 9>&- &
+    UL_PID=$!
+}
+
+# Ждать следующего круга. Пока идёт проверка связи роутера или она скоро понадобится —
+# короткими шагами, остальные проверки ждут своего времени.
+lg_wait() {
+    _lw_left=$LG_INTERVAL
+    while [ "$_lw_left" -gt 0 ]; do
+        _lw_nap=$_lw_left
+        if [ -n "$UL_PID" ]; then
+            [ "$_lw_nap" -le 5 ] || _lw_nap=5
+        elif [ "$UL_SOON" = 1 ]; then
+            [ "$_lw_nap" -le 20 ] || _lw_nap=20
+        fi
+        sleep "$_lw_nap" &
+        _sleep_pid=$!
+        wait "$_sleep_pid"
+        _lw_left=$((_lw_left - _lw_nap))
+        ul_tick
+    done
+}
+
 # --- Запуск -----------------------------------------------------------------
 
 case ${1:-} in
     --once)
         xp_log_trim
+        [ "$UPLINK_INTERVAL" -gt 0 ] || xp_uplink_off
         exit 0
         ;;
     --watchdog)
@@ -577,6 +676,11 @@ case ${1:-} in
         up_tick
         exit 0
         ;;
+    --uplink)
+        "$LUA_BIN" "$XP_SELF_DIR/uplink.lua" tick </dev/null >"$UPLINK_OUT" 2>/dev/null
+        ul_done
+        exit 0
+        ;;
     --interval)
         lg_interval
         exit 0
@@ -584,6 +688,8 @@ case ${1:-} in
 esac
 
 LG_INTERVAL=$(lg_interval)
+# Проверку связи роутера выключили в panel.conf — не оставлять её на VPN.
+[ "$UPLINK_INTERVAL" -gt 0 ] || xp_uplink_off
 if [ "$LG_INTERVAL" = 0 ]; then
     xp_log_trim
     exit 0
@@ -593,16 +699,15 @@ wd_load
 fo_load
 
 _sleep_pid=""
-trap '[ -n "$_sleep_pid" ] && kill "$_sleep_pid" 2>/dev/null; exit 0' HUP INT TERM
+trap '[ -n "$_sleep_pid$UL_PID" ] && kill $_sleep_pid $UL_PID 2>/dev/null; exit 0' HUP INT TERM
 
 while :; do
     # Язык могли сменить в панели (POST /lang): события — на текущем.
     xp_load_lang
     xp_log_trim
     [ "$LG_WATCHDOG" = 0 ] || wd_check
+    ul_tick
     sub_tick
     up_tick
-    sleep "$LG_INTERVAL" &
-    _sleep_pid=$!
-    wait "$_sleep_pid"
+    lg_wait
 done

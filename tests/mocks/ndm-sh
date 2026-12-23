@@ -6,11 +6,13 @@
 #
 # Панель и S85xray-panel запускают свои скрипты через SH_BIN=/bin/sh — на роутере всегда
 # через эту обёртку. Если в песочнице есть программы BusyBox, скрипты получают их и здесь.
+# Что запускалось — в @SB@/ctl/sh.calls.
 SH=@SB@/opt/bin/sh
 if [ -d "@SB@/bbin" ]; then
     PATH=@SB@/bin:@SB@/bbin:$PATH
     export PATH
 fi
+echo "$*" >>"@SB@/ctl/sh.calls"
 case ${1:-} in
     -c) exec "$SH" -c "${2:-}" ;;
     '')

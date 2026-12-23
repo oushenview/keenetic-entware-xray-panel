@@ -14,7 +14,8 @@
 # вместе с правами доступа. Файл @SB@/ctl/oom — роутеру не хватает памяти:
 # любой запуск падает, как программа на Go (код 2). Временный Xray, которым панель
 # проверяет серверы (-c …/xray-panel-scout.<id>.json), слушает порты из своего конфига;
-# с файлом @SB@/ctl/scout_fail он не запускается.
+# с файлом @SB@/ctl/scout_fail он не запускается. Рабочий Xray не запускается с серверами из
+# @SB@/ctl/start_fail (по адресу в строке), хотя run -test их конфиг принимает.
 MOCK_VERSION=26.10.29
 MOCK_BROKEN=none
 SB=@SB@
@@ -116,6 +117,10 @@ fi
 for f in $FILES; do
     if grep -q MOCK_CRASH "$f"; then
         echo "Failed to start: mock crash marker in $f" >&2
+        exit 23
+    fi
+    if [ "$SCOUT" = 0 ] && [ -s "$SB/ctl/start_fail" ] && grep -qF -f "$SB/ctl/start_fail" "$f"; then
+        echo "Failed to start: mock start failure in $f" >&2
         exit 23
     fi
     # Испорченный файл (не JSON) настоящий Xray тоже не принимает.

@@ -19,13 +19,15 @@ local redact = require("redact")
 local report = require("report")
 local servers = require("servers")
 local sub = require("sub")
+local back = require("back")
 local update = require("update")
+local uplink = require("uplink")
 local i18n = require("i18n")
 local L = i18n.L
 
 local M = {}
 
-M.VERSION = "1.6.0"
+M.VERSION = "1.7.0"
 
 local function busy_msg()
   return L("Сейчас выполняется другая операция. Дождитесь её завершения.", "Another operation is in progress. Wait for it to finish.")
@@ -115,7 +117,9 @@ local function h_status(ctx)
   local cfg, _, cfg_err = read_current_config(c)
   local server = cfg and builder.summary(cfg) or nil
   local subinfo = sub.status_info(c, cfg)
-  if server and subinfo and subinfo.server_name then server.sub_name = subinfo.server_name end
+  if server and subinfo and subinfo.server_name then
+    server.sub_name, server.main_name = subinfo.server_name, subinfo.main_name
+  end
 
   local bak = c.XRAY_CONFIG .. ".bak"
   local cfg_backup = { exists = util.exists(bak) }
@@ -201,6 +205,8 @@ local function h_status(ctx)
       .. L("сейчас она не работает.", "so fragmentation is not working now.")):format(xs.version, xray.FINALMASK_FRAGMENT_MIN))
   end
   for _, msg in ipairs(subinfo and subinfo.warnings or {}) do W(msg) end
+  local link = uplink.status(c)
+  for _, msg in ipairs(uplink.warnings(link)) do W(msg) end
 
   return 200, {
     panel = { version = version, update = update.available(c, version) },
@@ -217,6 +223,7 @@ local function h_status(ctx)
     backups = { config = cfg_backup, core = core_backup },
     log = { size = util.file_size(c.XRAY_LOG) or 0, max_kb = c:num("XRAY_LOG_MAX_KB") },
     watchdog = watchdog,
+    uplink = link,
     job = job_summary(jobs.read(c, false)),
     warnings = warnings,
   }
@@ -229,6 +236,11 @@ local function h_report(ctx)
     text = report.build(ctx.conf, st),
     filename = os.date("xray-panel-report-%Y%m%d-%H%M.txt"),
   }
+end
+
+--- Готов ли роутер работать без присмотра (lib/ready.lua). Занимает несколько секунд.
+local function h_ready(ctx)
+  return 200, require("ready").check(ctx.conf)
 end
 
 local function h_logs(ctx)
@@ -526,7 +538,9 @@ end
 ---------------------------------------------------------------------------
 
 local function h_sub(ctx)
-  local data = sub.summary(ctx.conf, (read_current_config(ctx.conf)))
+  local cfg = read_current_config(ctx.conf)
+  local data = sub.summary(ctx.conf, cfg)
+  data.main = back.view(ctx.conf, (sub.load_list(ctx.conf)), cfg and sub.config_fingerprint(cfg))
   data.busy = jobs.busy(ctx.conf)
   return 200, data
 end
@@ -602,7 +616,7 @@ local function save_prefs(c, p)
 end
 
 local function h_sub_prefs(ctx)
-  local flags = take_flags(ctx.body, { "auto_update", "auto_switch", "only_star" })
+  local flags = take_flags(ctx.body, { "auto_update", "auto_switch", "auto_return", "only_star" })
   local p = sub.load_prefs(ctx.conf)
   for k, v in pairs(flags) do p[k] = v end
   save_prefs(ctx.conf, p)
@@ -641,6 +655,8 @@ local function h_servers_delete(ctx)
     if err then fail(500, "servers", L("Не удалось сохранить серверы: ", "Could not save the servers: ") .. tostring(err)) end
     fail(404, "no_server", L("Этого сервера в списке уже нет — обновите страницу", "This server is no longer in the list: reload the page"))
   end
+  local main = sub.load_main(c)
+  if main and main.key == key then back.forget(c) end
   local p = sub.load_prefs(c)
   if p.star[key] or p.exclude[key] then
     p.star[key], p.exclude[key] = nil, nil
@@ -649,12 +665,40 @@ local function h_servers_delete(ctx)
   return 200, { name = name }
 end
 
+--- Остаться на запасном сервере: теперь выбранный — он, возвращаться не нужно.
+local function h_sub_keep(ctx)
+  back.forget(ctx.conf)
+  return 200, {}
+end
+
 --- Найти рабочий сервер сейчас, не дожидаясь сторожа (то же, что автопереключение).
 local function h_sub_search(ctx)
   local c = ctx.conf
   local pool, why = sub.failover_pool(c, (sub.load_list(c)), (read_current_config(c)))
   if not pool then fail(409, "no_failover", L("Искать нельзя: ", "Cannot search: ") .. why) end
   return start_job(c, "failover")
+end
+
+---------------------------------------------------------------------------
+-- Связь самого роутера: облако KeenDNS (удалённый доступ) и DNS (lib/uplink.lua)
+---------------------------------------------------------------------------
+
+--- Вести ли её через VPN, когда напрямую не получается. Выключили — вернуть прямой путь сразу.
+local function h_uplink_prefs(ctx)
+  local on = take_flags(ctx.body, { "enabled" }).enabled
+  if on == nil then fail(400, "bad_prefs", L("Поле enabled должно быть true или false", "The enabled field must be true or false")) end
+  local ok, err = uplink.save_prefs(ctx.conf, { enabled = on })
+  if not ok then fail(500, "prefs", L("Не удалось сохранить настройку: ", "Could not save the setting: ") .. tostring(err)) end
+  if not on then uplink.off(ctx.conf) end
+  return 200, { enabled = on }
+end
+
+--- Виден ли роутер снаружи прямо сейчас. outside нет в ответе — проверить не удалось (reason).
+local function h_uplink_check(ctx)
+  local seen, why = uplink.check(ctx.conf)
+  local data = { reason = why }
+  if seen then data.outside = seen == "yes" end
+  return 200, data
 end
 
 ---------------------------------------------------------------------------
@@ -681,6 +725,7 @@ M.routes = {
     ["/core"] = h_core,
     ["/job"] = h_job,
     ["/report"] = h_report,
+    ["/ready"] = h_ready,
     ["/sub"] = h_sub,
     ["/updates"] = h_updates,
   },
@@ -708,8 +753,11 @@ M.routes = {
     ["/sub/prefs"] = h_sub_prefs,
     ["/sub/server"] = h_sub_server,
     ["/sub/search"] = h_sub_search,
+    ["/sub/keep"] = h_sub_keep,
     ["/servers/add"] = h_servers_add,
     ["/servers/delete"] = h_servers_delete,
+    ["/uplink/prefs"] = h_uplink_prefs,
+    ["/uplink/check"] = h_uplink_check,
     ["/lang"] = h_lang,
   },
 }

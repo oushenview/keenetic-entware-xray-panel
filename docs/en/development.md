@@ -8,11 +8,14 @@
 bin/        background jobs (POSIX sh): job.sh, job-update.sh (updating the panel and packages),
             pkgs.sh (a copy of the packages and going back to it), tunnel-check.sh, log-guard.sh
             (watchdog), common.sh; for them: sub.lua (the subscription), scout.lua (looking for
-            a working server), update.lua (what to update and from where), migrate-config.lua
-            (converting config.json to the new form)
+            a working server), uplink.lua (the router's own connections), update.lua (what to
+            update and from where), migrate-config.lua (converting config.json to the new form)
 lib/        Lua modules: app (API), http, json, vless, config_builder, jobs, xray, report, sub,
             servers (the server list and your own servers), scout (looking for a working
-            server), update, fetch (downloading), i18n (language), ...
+            server), back (switching back to the selected one), uplink (the KeenDNS cloud and
+            router DNS through the VPN), clock (the router clock), ready (whether the router
+            is ready to run unattended), ndm (KeeneticOS), update, fetch (downloading),
+            i18n (language), ...
 www/        the interface (index.html, app.css, app.js) and cgi-bin/api.lua
 etc/        templates: lighttpd.conf.in, S85xray-panel.in, S24xray.in, panel.conf.example(.en)
 scripts/    set-password.sh, update.sh (updating over SSH)
@@ -44,13 +47,14 @@ Paths are `/cgi-bin/api.lua/…`, responses are JSON:
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/status` | the state of Xray, Proxy0, the server, memory, the Entware drive (`storage`), the watchdog, the current operation; `lang` is the panel language |
+| GET | `/status` | the state of Xray, Proxy0, the server, memory, the Entware drive (`storage`), the watchdog, the current operation; `uplink`: the router's own connections (the KeenDNS cloud, DNS); `lang` is the panel language |
 | GET | `/logs?lines=N` | the Xray log (masked) |
 | GET | `/config` | the current `config.json` |
 | GET | `/core` | the core version, the backup, the result of the update check |
 | GET | `/job` | the state and log of the current or last operation |
 | GET | `/report` | the diagnostic report (text without secrets) |
-| GET | `/sub` | the server list (the subscription and your own servers), term and traffic, failover; without the subscription link and without server links |
+| GET | `/ready` | whether the router is ready to run unattended (takes a few seconds): `items` is a list of `{level, text, hint}`, `level` is `bad`, `warn` or `ok`; how many of each: `bad`, `warn`, `ok` |
+| GET | `/sub` | the server list (the subscription and your own servers), term and traffic, failover; without the subscription link and without server links; `main` is the selected server while a spare one is in use: `key` (absent if it is no longer in the list), `name`, `since`, `alive`, `wait` (seconds until switching back) |
 | POST | `/link/parse` | parse a `vless://` link |
 | POST | `/config/test` | check a config (`xray run -test`) |
 | POST | `/config/apply` | apply a config (a background operation with automatic rollback) |
@@ -68,15 +72,19 @@ Paths are `/cgi-bin/api.lua/…`, responses are JSON:
 | POST | `/sub/update` | update the server list (`sub-update`) |
 | POST | `/sub/delete` | delete the subscription (`sub-delete`) |
 | POST | `/sub/apply` | connect a server from the list (`{"key": …, "fragment": true/false}`), the `apply` operation |
-| POST | `/sub/prefs` | `auto_update`, `auto_switch`, `only_star`: choose only from favorites (true/false) |
+| POST | `/sub/prefs` | `auto_update`, `auto_switch`, `auto_return`: switch back to the selected server, `only_star`: choose only from favorites (true/false) |
 | POST | `/sub/server` | marks of a server: `{"key": …, "star": true/false, "auto": true/false}`, favorite and “auto-pick” |
 | POST | `/sub/search` | find a working server now, the `failover` operation |
+| POST | `/sub/keep` | stay on the spare server: it becomes the selected one |
 | POST | `/servers/add` | add your own servers (`{"links": "vless://…\nvless://…"}`); the response has `added`, `known`, `invalid` |
 | POST | `/servers/delete` | remove your own server (`{"key": "own-…"}`) |
+| POST | `/uplink/prefs` | send the router's connections through the VPN when they do not work directly (`{"enabled": true/false}`) |
+| POST | `/uplink/check` | whether the router is visible from outside right now: `outside` is `true` or `false`; if that cannot be found out, there is `reason` instead |
 | POST | `/lang` | change the panel language (`{"lang": "ru"}` or `{"lang": "en"}`) |
 
 The `failover` operation (looking for a working server) is started by the watchdog
-(`bin/log-guard.sh`) and by `/sub/search`.
+(`bin/log-guard.sh`) and by `/sub/search`, and `failback` (switching back to the selected
+one) only by the watchdog.
 
 All POST requests require the `X-Requested-With: xray-panel` and
 `Content-Type: application/json` headers.

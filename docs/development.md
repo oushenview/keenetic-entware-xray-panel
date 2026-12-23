@@ -8,10 +8,12 @@
 bin/        фоновые задачи (POSIX sh): job.sh, job-update.sh (обновление панели и пакетов),
             pkgs.sh (копия пакетов и возврат к ней), tunnel-check.sh, log-guard.sh (сторож),
             common.sh; для них — sub.lua (подписка), scout.lua (поиск рабочего сервера),
-            update.lua (что и откуда обновлять), migrate-config.lua (перевод config.json
-            в новую запись)
+            uplink.lua (связь самого роутера), update.lua (что и откуда обновлять),
+            migrate-config.lua (перевод config.json в новую запись)
 lib/        модули Lua: app (API), http, json, vless, config_builder, jobs, xray, report, sub,
-            servers (список серверов и свои серверы), scout (поиск рабочего), update,
+            servers (список серверов и свои серверы), scout (поиск рабочего), back (возврат
+            на выбранный), uplink (облако KeenDNS и DNS роутера через VPN), clock (часы
+            роутера), ready (готовность к работе без присмотра), ndm (KeeneticOS), update,
             fetch (скачивание), i18n (язык), ...
 www/        интерфейс (index.html, app.css, app.js) и cgi-bin/api.lua
 etc/        шаблоны: lighttpd.conf.in, S85xray-panel.in, S24xray.in, panel.conf.example(.en)
@@ -42,13 +44,14 @@ install.sh, uninstall.sh — установка и удаление
 
 | Метод | Адрес | Что делает |
 |---|---|---|
-| GET | `/status` | состояние Xray, Proxy0, сервера, памяти, накопителя с Entware (`storage`), сторожа, текущей операции; `lang` — язык панели |
+| GET | `/status` | состояние Xray, Proxy0, сервера, памяти, накопителя с Entware (`storage`), сторожа, текущей операции; `uplink` — связь самого роутера (облако KeenDNS, DNS); `lang` — язык панели |
 | GET | `/logs?lines=N` | журнал Xray (с маскировкой) |
 | GET | `/config` | текущий `config.json` |
 | GET | `/core` | версия ядра, резервная копия, результат проверки обновлений |
 | GET | `/job` | состояние и журнал текущей или последней операции |
 | GET | `/report` | отчёт для диагностики (текст без секретов) |
-| GET | `/sub` | список серверов (подписка и свои), срок и трафик, автопереключение — без ссылки на подписку и без ссылок на серверы |
+| GET | `/ready` | готов ли роутер работать без присмотра (несколько секунд): `items` — список `{level, text, hint}`, `level` — `bad`, `warn` или `ok`; сколько каких — `bad`, `warn`, `ok` |
+| GET | `/sub` | список серверов (подписка и свои), срок и трафик, автопереключение — без ссылки на подписку и без ссылок на серверы; `main` — выбранный сервер, если сейчас работает запасной: `key` (нет — в списке его больше нет), `name`, `since`, `alive`, `wait` (секунд до возврата) |
 | POST | `/link/parse` | разобрать ссылку `vless://` |
 | POST | `/config/test` | проверить конфиг (`xray run -test`) |
 | POST | `/config/apply` | применить конфиг (фоновая операция с автооткатом) |
@@ -66,15 +69,18 @@ install.sh, uninstall.sh — установка и удаление
 | POST | `/sub/update` | обновить список серверов (`sub-update`) |
 | POST | `/sub/delete` | удалить подписку (`sub-delete`) |
 | POST | `/sub/apply` | подключить сервер из списка (`{"key": …, "fragment": true/false}`) — операция `apply` |
-| POST | `/sub/prefs` | `auto_update`, `auto_switch`, `only_star` — выбирать только из избранных (true/false) |
+| POST | `/sub/prefs` | `auto_update`, `auto_switch`, `auto_return` — возвращаться на выбранный сервер, `only_star` — выбирать только из избранных (true/false) |
 | POST | `/sub/server` | отметки сервера: `{"key": …, "star": true/false, "auto": true/false}` — избранное и «автовыбор» |
 | POST | `/sub/search` | найти рабочий сервер сейчас — операция `failover` |
+| POST | `/sub/keep` | остаться на запасном сервере: выбранным становится он |
 | POST | `/servers/add` | добавить свои серверы (`{"links": "vless://…\nvless://…"}`); ответ — `added`, `known`, `invalid` |
 | POST | `/servers/delete` | убрать свой сервер (`{"key": "own-…"}`) |
+| POST | `/uplink/prefs` | вести связь роутера через VPN, если напрямую не получается (`{"enabled": true/false}`) |
+| POST | `/uplink/check` | виден ли роутер снаружи — сейчас: `outside` — `true` или `false`; если узнать не удалось, вместо него — `reason` |
 | POST | `/lang` | сменить язык панели (`{"lang": "ru"}` или `{"lang": "en"}`) |
 
 Операцию `failover` (поиск рабочего сервера) запускают сторож (`bin/log-guard.sh`)
-и `/sub/search`.
+и `/sub/search`, а `failback` (возврат на выбранный) — только сторож.
 
 Все POST-запросы требуют заголовки `X-Requested-With: xray-panel` и
 `Content-Type: application/json`.

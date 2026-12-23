@@ -7,7 +7,9 @@
 --       последняя — итог; код 0 — успех
 --   sub.lua can-failover    — код 0, если автопереключение возможно (иначе
 --       код 3 и причина); сам поиск сервера — bin/scout.lua
---   sub.lua activate <ключ> — запомнить, что текущий конфиг — этот сервер
+--   sub.lua activate <ключ> [prev] — автопереключение перешло на этот сервер: запомнить,
+--       что текущий конфиг — он. prev — конфиг менялся, прежний — в XRAY_CONFIG.bak: ушли с
+--       выбранного пользователем сервера — запомнить и его, чтобы вернуться
 --   sub.lua sched           — восстановить срок обновления в RUN_DIR (после
 --       перезагрузки роутера)
 
@@ -54,6 +56,8 @@ elseif cmd == "activate" and sub.valid_key(a1) then
   local cfg = current_config()
   local fp = cfg and sub.config_fingerprint(cfg)
   if not (s and fp) then os.exit(1) end
+  local prev = a2 == "prev" and sub.read_config(conf.XRAY_CONFIG .. ".bak") or nil
+  require("back").note(conf, d, s, prev)
   local ok = sub.save_active(conf, s.key, fp, s.name)
   os.exit(ok and 0 or 1)
 elseif cmd == "sched" then

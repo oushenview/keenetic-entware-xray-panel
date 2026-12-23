@@ -2,6 +2,34 @@
 
 [Русский](CHANGELOG.md) · **English**
 
+## 1.7.0 — 2026-12-23
+
+- **The router stays available remotely even if the KeenDNS cloud does not respond
+  directly.** This cloud is how you connect to a router without a public address: over SSTP
+  or to its web interface. Once a minute the panel checks that the router is connected to
+  it. If there is no direct connection but the tunnel works, the panel sends it through the
+  VPN, and when the direct path opens again, puts everything back. Keenetic settings do not
+  change.
+- **Router DNS goes through the VPN too when needed.** When the router's DNS servers do not
+  respond directly or do not resolve all names, requests to them go through the tunnel. The
+  panel remembers the addresses of VPN servers set by name in advance, so the tunnel stays up
+  without DNS.
+- **The “Remote access” card on the “Status” tab.** It shows whether the router is visible
+  from outside and which way its connections to the cloud and DNS go. The “Check from
+  outside” button checks this right away.
+- **The panel switches back to the selected server.** Before, the tunnel stayed on a spare
+  server forever after a failure. Now, when the server you selected works again for
+  10 minutes in a row, the panel checks it without touching the tunnel and switches back.
+  If the server comes and goes, the panel waits longer. You can turn this off on the
+  “Servers” tab or choose to stay on the spare server.
+- **A check that the router is ready to run unattended.** The “Check readiness” button on the
+  “Status” tab shows what would keep the router from restoring the connection by itself when
+  nobody is around, in the panel and KeeneticOS settings, and what to do about it.
+- **The router clock is right even without time servers.** After a power outage the router
+  does not know the date, and if the time servers do not respond, the subscription is not
+  updated and some VPN servers do not connect. Now the panel takes the time from an ordinary
+  website.
+
 ## 1.6.0 — 2026-12-23
 
 - **Failover finds a working server in a large subscription too.** The panel used to try up

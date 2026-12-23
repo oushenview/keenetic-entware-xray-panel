@@ -138,6 +138,13 @@ setup_sandbox() {
     install_mock ndmc "$SB/bin/ndmc"
     install_mock curl "$SB/opt/bin/curl"
     install_mock fsync "$SB/bin/fsync"
+    # Маршруты и DNS роутера: настоящие ip и nslookup этой машины тестам трогать нельзя.
+    install_mock ip "$SB/bin/ip"
+    install_mock date-set "$SB/bin/date-set"
+    install_mock nslookup "$SB/bin/nslookup"
+    install_mock uplink-net "$SB/bin/uplink-net"
+    # Вместо /etc/hosts этой машины.
+    printf '127.0.0.1 localhost\n::1 localhost\n' >"$SB/ctl/hosts"
 
     "$LUA" "$TESTS_DIR/tools/mkconfig.lua" "$LINK_OLD" >"$SB/opt/etc/xray/config.json" || exit 1
     chmod 600 "$SB/opt/etc/xray/config.json"
@@ -162,6 +169,9 @@ XRAY_PIDFILE=$SB/var/run/opt-xray.pid
 XRAY_LOG=$SB/tmp/opt-xray.log
 NDMC_BIN=$SB/bin/ndmc
 CURL_BIN=$SB/opt/bin/curl
+IP_BIN=$SB/bin/ip
+HOSTS_FILE=$SB/ctl/hosts
+DATE_BIN=$SB/bin/date-set
 OPKG_BIN=$SB/opt/bin/opkg
 OPKG_STATUS=$SB/opt/lib/opkg/status
 OPKG_TMP_DIR=$SB/opt/tmp
@@ -300,6 +310,27 @@ wait_lock_free() {
         _i=$((_i + 1))
     done
     return 1
+}
+
+# Занять блокировку, как будто идёт операция панели, — до unhold_lock. Не «на пару секунд»: на
+# занятом компьютере проверка началась бы уже после них.
+hold_lock() {
+    (
+        exec 8>>"$SB/var/run/xray-panel.lock"
+        "$FLOCK" 8
+        exec sleep 120
+    ) &
+    LOCK_HOLDER=$!
+    _i=0
+    while lock_free && [ "$_i" -lt 100 ]; do
+        sleep 0.1
+        _i=$((_i + 1))
+    done
+}
+unhold_lock() {
+    kill "$LOCK_HOLDER"
+    wait "$LOCK_HOLDER" 2>/dev/null
+    return 0
 }
 
 json_field() {

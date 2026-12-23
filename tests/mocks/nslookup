@@ -1,0 +1,39 @@
+#!/bin/sh
+# Мок nslookup (BusyBox): DNS самого роутера для lib/uplink.lua. Отвечает ли он — решает
+# tests/mocks/uplink-net. Запросы — в @SB@/ctl/nslookup.calls. Как и настоящий, имя без точки на
+# конце сначала ищет в /etc/hosts (@SB@/ctl/hosts).
+CTL=@SB@/ctl
+echo "$*" >>"$CTL/nslookup.calls"
+printf 'Server:    127.0.0.1\nAddress 1: 127.0.0.1 localhost\n\n'
+name=${1%.}
+if [ "$name" = "$1" ] && ip=$(grep -F " $1 " "$CTL/hosts" | head -n 1 | cut -d' ' -f1) && [ -n "$ip" ]; then
+    printf 'Name:      %s\nAddress 1: %s %s\n' "$1" "$ip" "$1"
+    exit 0
+fi
+case $name in *.ya.ru) what=dns ;; *) what=names ;; esac
+if ! @SB@/bin/uplink-net "$what"; then
+    echo "nslookup: can't resolve '$1': Temporary failure in name resolution" >&2
+    exit 1
+fi
+case $name in
+    *.ya.ru) ips=77.88.55.242 ;;
+    ndss.keenetic.ru) ips="85.198.119.89 178.72.134.100" ;;
+    captive.keenetic.ru) ips=31.135.14.122 ;;
+    master.keenetic.cloud | master.netcraze.cloud) ips=85.198.119.89 ;;
+    # Адрес VPN-сервера: направлять его через VPN нельзя.
+    acme-v02.api.letsencrypt.org) ips="172.65.32.248 45.10.20.30" ;;
+    # VPN-серверы, заданные именем.
+    old.example.com) ips="45.10.20.41 45.10.20.42" ;;
+    new.example.net) ips=45.10.20.51 ;;
+    *)
+        echo "nslookup: can't resolve '$1': Name or service not known" >&2
+        exit 1
+        ;;
+esac
+printf 'Name:      %s\n' "$1"
+n=0
+for ip in $ips; do
+    n=$((n + 1))
+    echo "Address $n: $ip"
+done
+exit 0

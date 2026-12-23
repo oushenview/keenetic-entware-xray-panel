@@ -1,0 +1,199 @@
+#!/bin/sh
+# Сеть поддельного роутера для проверки связи роутера (lib/uplink.lua): что сейчас работает.
+# Сюда обращаются моки ndmc, curl и nslookup.
+#
+# @SB@/ctl/cloud_closed — облако KeenDNS напрямую не отвечает; @SB@/ctl/dns_closed — DNS-серверы
+# напрямую не отвечают, @SB@/ctl/dns_partial — отвечают, но узнают только разрешённые имена
+# (*.ya.ru); @SB@/ctl/cloud_no_vpn — облако не работает и через VPN;
+# @SB@/ctl/cloud_refuses — облако отвечает на запросы к имени роутера отказом без объяснений.
+# VPN не работает, если @SB@/ctl/curl_socks_rc — не 0. Через VPN идёт то, что в таблице 880
+# (мок ip), пока есть правило. @SB@/ctl/vpn_named — имя VPN-сервера: тогда VPN работает, только
+# если адрес этого имени узнаёт DNS роутера или он есть в @SB@/ctl/hosts (это /etc/hosts песочницы).
+#
+#   uplink-net vpn   — работает ли VPN
+#   uplink-net link  — есть ли у роутера связь с облаком
+#   uplink-net dns   — отвечает ли DNS роутера, uplink-net names — узнаёт ли он любые имена
+#   uplink-net "show …" — ответ KeeneticOS на эту команду (вид — как у ndmc на настоящем роутере)
+#   uplink-net name  — ответ на запрос к имени роутера из интернета
+CTL=@SB@/ctl
+NAME=myhome.keenetic.link
+
+routed() { [ -f "$CTL/ip.rule" ] && grep -qxF "$1" "$CTL/ip.routes" 2>/dev/null; }
+vpn() {
+    [ "$(cat "$CTL/curl_socks_rc" 2>/dev/null || echo 0)" = 0 ] || return 1
+    [ -f "$CTL/vpn_named" ] || return 0
+    grep -qF " $(cat "$CTL/vpn_named") " "$CTL/hosts" && return 0
+    ! routed 9.9.9.9 && [ ! -f "$CTL/dns_closed" ] && [ ! -f "$CTL/dns_partial" ]
+}
+link() {
+    if routed 95.213.200.1; then
+        vpn && [ ! -f "$CTL/cloud_no_vpn" ]
+    else
+        [ ! -f "$CTL/cloud_closed" ]
+    fi
+}
+dns() {
+    if routed 9.9.9.9; then vpn; else [ ! -f "$CTL/dns_closed" ]; fi
+}
+names() {
+    dns && { routed 9.9.9.9 || [ ! -f "$CTL/dns_partial" ]; }
+}
+
+case $1 in
+    link) link ;;
+    dns) dns ;;
+    names) names ;;
+    vpn) vpn ;;
+    name)
+        if [ -f "$CTL/cloud_refuses" ]; then
+            printf '403\tNDM NDNS\tUnclassified (0x0e)\t\n'
+        elif link; then
+            printf '302\tWeb server\t\thttps://%s/\n' "$NAME"
+        else
+            printf '503\tNDM NDNS\tNot Reachable\t\n'
+        fi
+        ;;
+    "show cloud")
+        state=SEARCH
+        ! link || state=ACTIVE
+        cat <<EOF
+
+            agent: 
+              service: 
+                         state: $state
+                    loop_delay: 5
+         session_check_timeout: 74827
+                 direct_access: no
+                     transport: udp
+                   target_list: 31.135.14.1,
+                                95.213.200.1
+                   target_host: 95.213.200.1
+                   target_port: 4044
+
+                   event_store: 
+                           tx: 0
+                      pending: 0
+
+               domain: netcraze.io
+
+EOF
+        ;;
+    "show ndns")
+        cat <<EOF
+
+             name: ${NAME%%.*}
+           booked: ${NAME%%.*}
+           domain: ${NAME#*.}
+          address: 0.0.0.0
+         address6: 
+           access: cloud
+
+              ttp: 
+               direct: no
+
+               tunnel: 
+                   target: ndns112.omni.ru:8090
+            target-remote: 178.250.154.1:8090
+                   uptime: 2
+                     idle: 0
+
+               tunnel: 
+                   client: x
+                   target: ndns112.omni.ru:443
+            target-remote: 178.250.154.1:443
+                   uptime: 87
+                     idle: 0
+                   linger: 120
+
+EOF
+        ;;
+    "show ndss")
+        printf '\n             host: ndss.keenetic.ru\n\n      registrator: \n                state: PERIODIC\n\n'
+        ;;
+    "show acme")
+        cat <<EOF
+
+             acme: 
+                       server-enabled: yes
+                          ndns-domain: $NAME
+                        directory-uri: https://acme-
+                                       v02.api.letsencrypt.org/directory
+     default-domain-certificate-valid: yes
+
+EOF
+        ;;
+    "show internet status")
+        cat <<EOF
+
+          enabled: yes
+gateway-accessible: yes
+   dns-accessible: yes
+         internet: yes
+
+          captive: 
+                 host: captive.keenetic.ru
+             response: 200 (OK)
+             location: 
+              address: 31.135.14.122
+
+EOF
+        ;;
+    "show dns-proxy")
+        # Счётчик ответов DNS: растёт, только пока серверы отвечают.
+        n=$(cat "$CTL/dns_answers" 2>/dev/null || echo 100)
+        if [ -f "$CTL/dns_queries" ] && dns; then n=$((n + 3)); fi
+        echo "$n" >"$CTL/dns_answers"
+        # У политики с Proxy0 — свой DNS-прокси: он отвечает устройствам через VPN.
+        m=$(cat "$CTL/dns_answers_vpn" 2>/dev/null || echo 500)
+        if vpn; then m=$((m + 7)); fi
+        echo "$m" >"$CTL/dns_answers_vpn"
+        cat <<EOF
+
+     proxy-status: 
+              proxy-name: System
+
+            proxy-config: 
+
+rpc_port = 54321
+dns_server = 9.9.9.9 .
+
+
+              proxy-stat: 
+
+# ndnproxy statistics file
+
+DNS Servers
+
+                      Ip   Port  R.Sent  A.Rcvd  NX.Rcvd  Med.Resp  Avg.Resp  Rank  
+                 9.9.9.9     53     142     $n       21     102ms     111ms     4  
+
+               proxy-tls: 
+             proxy-https: 
+
+     proxy-status: 
+              proxy-name: Policy1
+
+            proxy-config: 
+
+rpc_port = 54322
+dns_server = 9.9.9.9 .
+
+
+              proxy-stat: 
+
+# ndnproxy statistics file
+
+DNS Servers
+
+                      Ip   Port  R.Sent  A.Rcvd  NX.Rcvd  Med.Resp  Avg.Resp  Rank  
+                 9.9.9.9     53     942     $m        0     302ms     311ms     4  
+
+               proxy-tls: 
+             proxy-https: 
+
+EOF
+        ;;
+    "show ip name-server")
+        printf '\n           server: \n              address: 9.9.9.9\n               domain: \n              service: Dns::Manager\n\n'
+        ;;
+esac

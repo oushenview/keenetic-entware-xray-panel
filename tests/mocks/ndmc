@@ -1,5 +1,8 @@
 #!/bin/sh
 # Мок /bin/ndmc (CLI KeeneticOS). Файл @SB@/ctl/ndmc_down — интерфейс выключен.
+# Сведения об облаке KeenDNS и DNS (show cloud, show ndns…) есть, только если есть
+# @SB@/ctl/ndm_show: их выдаёт uplink-net, запросы — в @SB@/ctl/uplink.calls. На команду из
+# @SB@/ctl/ndm_fail — ошибка.
 CTL=@SB@/ctl
 if [ "${1:-}" != -c ]; then
     echo "usage: ndmc -c COMMAND"
@@ -46,8 +49,39 @@ OUT
            device: Viva
 OUT
         ;;
+    "show running-config")
+        # @SB@/ctl/running-config — настройки; нет файла — KeeneticOS не ответила.
+        [ -f "$CTL/running-config" ] || exit 1
+        cat "$CTL/running-config"
+        printf '\033[K'
+        ;;
+    "show ping-check")
+        printf '\n        pingcheck: \n              profile: default\n'
+        [ ! -f "$CTL/ping_hosts" ] || sed "s/^/                 host: /" "$CTL/ping_hosts"
+        ;;
+    "show sstp-server")
+        printf '\n          enabled: yes\n        ndns-name: myhome.keenetic.link\nhas-ndns-certificate: %s\n\n' \
+            "$(cat "$CTL/sstp_cert" 2>/dev/null || echo yes)"
+        ;;
+    "show ntp status")
+        # @SB@/ctl/ntp_off — серверы времени не отвечают.
+        synced=yes
+        [ ! -f "$CTL/ntp_off" ] || synced=no
+        printf '\n           status: \n              elapsed: 98504\n               server: 2.pool.ntp.org\n'
+        printf '             accurate: %s\n         synchronized: %s\n             ndsstime: no\n\n\033[K' "$synced" "$synced"
+        ;;
+    "show cloud" | "show ndns" | "show ndss" | "show acme" | "show internet status" | \
+        "show dns-proxy" | "show ip name-server")
+        if [ ! -f "$CTL/ndm_show" ] || [ "$(cat "$CTL/ndm_fail" 2>/dev/null)" = "$2" ]; then
+            echo "Core::Mock error[1]: system failed."
+            exit 1
+        fi
+        [ "$2" != "show cloud" ] || echo ndm >>"$CTL/uplink.calls"
+        @SB@/bin/uplink-net "$2"
+        printf '\033[K'
+        ;;
     *)
-        echo "Command::Base error[7405600]: no such command: ${2:-}"
-        exit 1
+        echo "Command::Base error[7405600]: no such command: ${2:-}."
+        exit 127
         ;;
 esac

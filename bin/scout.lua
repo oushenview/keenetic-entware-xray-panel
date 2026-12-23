@@ -4,9 +4,12 @@
 -- Запускается только bin/job.sh (задача failover) и bin/log-guard.sh с фиксированными
 -- аргументами; <id> формирует сторож или api.lua (только [a-z0-9-]).
 --   scout.lua any             — код 0, если напрямую отвечает хоть один сервер списка
---   scout.lua start <id> [fresh] — быстрая проверка адресов; вывод — строка для журнала.
---       fresh — после обновления подписки: дальше только серверы, которых раньше не
---       было. Код 3 — переключать нельзя (причина в выводе)
+--   scout.lua back            — код 0, если с запасного сервера пора вернуться на выбранный
+--       (сторож запустит задачу failback; решает lib/back.lua)
+--   scout.lua start <id> [fresh|back] — быстрая проверка адресов; вывод — строка для
+--       журнала. fresh — после обновления подписки: дальше только серверы, которых раньше
+--       не было; back — только выбранный сервер (и те, что лучше запасного). Код 3 —
+--       переключать нельзя (причина в выводе)
 --   scout.lua group <id>      — конфиг временного Xray для следующей группы серверов
 --       (RUN_DIR/xray-panel-scout.<id>.json); вывод: первый порт, затем строка с
 --       названиями. Код 4 — серверы кончились
@@ -16,7 +19,7 @@
 --       замирает (если проверка не нашла ни одного полностью рабочего)
 --   scout.lua unchecked <id>  — временный Xray не запустился: взять группу без проверки
 --       Эти три пишут конфиги xray-panel-candidate.<id>-<n>.json и строки
---       «n<TAB>ключ<TAB>on|off<TAB>cur|-<TAB>full|part|new<TAB>название»; код 1 — ни
+--       «n<TAB>ключ<TAB>on|off<TAB>cur|main|-<TAB>full|part|new<TAB>название»; код 1 — ни
 --       одного сервера
 
 local script = arg and arg[0] or ""
@@ -43,9 +46,11 @@ end
 
 if cmd == "any" then
   os.exit(scout.any(conf, "guard") and 0 or 1)
+elseif cmd == "back" then
+  os.exit(require("back").check(conf) and 0 or 1)
 elseif type(id) == "string" and id:match("^[a-z0-9-]+$") and #id <= 64 then
   if cmd == "start" then
-    local line, why = scout.start(conf, id, arg[3] == "fresh")
+    local line, why = scout.start(conf, id, arg[3])
     out(line or why)
     os.exit(line and 0 or 3)
   elseif cmd == "group" then

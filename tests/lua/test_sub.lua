@@ -225,9 +225,9 @@ T.test("хранение: подписка, выбор пользователя,
   T.match(err, "повреждён")
 
   local p = sub.load_prefs(c)
-  T.eq(p, { auto_update = true, auto_switch = true, only_star = false, star = {}, exclude = {} },
+  T.eq(p, { auto_update = true, auto_switch = true, auto_return = true, only_star = false, star = {}, exclude = {} },
     "по умолчанию всё включено, отметок нет")
-  p = { auto_update = false, auto_switch = true, only_star = true, star = { ["own-0a0b0c0d"] = true, ["0a0b0c0e"] = true },
+  p = { auto_update = false, auto_switch = true, auto_return = false, only_star = true, star = { ["own-0a0b0c0d"] = true, ["0a0b0c0e"] = true },
     exclude = { ["0a0b0c0d"] = true } }
   assert(sub.save_prefs(c, p))
   local text = T.read(dir .. "/subscription.prefs")
@@ -238,7 +238,7 @@ T.test("хранение: подписка, выбор пользователя,
   T.eq(sub.load_prefs(c), p)
   -- Файл версии 1.5: без избранного.
   T.write(dir .. "/subscription.prefs", "auto_switch=0\nexclude=../x 1a2b3c4d-2 zz\n")
-  T.eq(sub.load_prefs(c), { auto_update = true, auto_switch = false, only_star = false, star = {},
+  T.eq(sub.load_prefs(c), { auto_update = true, auto_switch = false, auto_return = true, only_star = false, star = {},
     exclude = { ["1a2b3c4d-2"] = true } })
 
   assert(sub.write_state(c, { next_update = 5000, error = "строка\nвторая", via = "direct" }))
@@ -398,7 +398,7 @@ T.test("сводка для интерфейса — без адреса под�
   local empty = sub.summary(mkconf(), nil, 2000)
   T.eq(empty.configured, false)
   T.eq(#empty.servers, 0)
-  T.eq(empty.prefs, { auto_update = true, auto_switch = true, only_star = false })
+  T.eq(empty.prefs, { auto_update = true, auto_switch = true, auto_return = true, only_star = false })
 end)
 
 T.test("сводка: свои серверы, отметки и состояние поиска", function()

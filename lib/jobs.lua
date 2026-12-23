@@ -31,6 +31,7 @@ M.KINDS = {
   ["sub-update"] = true,
   ["sub-delete"] = true,
   failover = true,
+  failback = true,
   ["updates-check"] = true,
   ["panel-upgrade"] = true,
   ["panel-rollback"] = true,

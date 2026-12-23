@@ -5,7 +5,7 @@
 After installing the panel, three steps remain: the Xray core (if it is not there
 yet), the link to your server and the Proxy0 connection in Keenetic. If Xray was
 already working before the panel, you can skip steps 1 and 2: the panel picks up your
-config.
+config. [Remote access](#5-remote-access) is optional.
 
 ## 1. The Xray core and the startup script
 
@@ -48,10 +48,10 @@ The panel does not change Keenetic settings itself: you do this once, by hand. M
 names may differ slightly between KeeneticOS versions (see the Keenetic help article
 on the “Proxy client”).
 
-1. **The “Proxy client” component.** “General system settings” → “Updates and
-   component options” → “Change component set” → select “Proxy client” and install it
-   (the router may reboot).
-2. **The proxy connection.** “Other connections” → “Proxy connections” → “Add
+1. **The “Proxy client” component.** “Management” → “System Settings” → “KeeneticOS
+   Update and Component Options” → “Component options” → select “Proxy client” and install
+   it (the router may reboot).
+2. **The proxy connection.** “Other Connections” → “Proxy Connections” → “Add
    connection”: protocol **SOCKS5**, address **`127.0.0.1`**, port **`1080`**, no login
    or password. Turn the connection on. KeeneticOS names the first such connection
    `Proxy0`, and that is the name the panel looks for (the `PROXY_IFACE` setting).
@@ -70,9 +70,9 @@ on the “Proxy client”).
    not let into the tunnel by Xray with the `xtls-rprx-vision` flow even with UDP on:
    browsers fall back to TCP by themselves, and that is intended.
 
-4. **Who goes through Xray.** “Connection priorities”: create a separate policy and
+4. **Who goes through Xray.** “Connection Policies”: create a separate policy and
    enable only the proxy connection in it. Then assign it to the devices you want on the
-   “Policy bindings” tab. To send all devices through Xray, assign it to the “Home
+   “Policy Bindings” tab. To send all devices through Xray, assign it to the “Home
    network” segment (shown with “Show all objects” on), and leave the segment policy on
    registered devices.
 
@@ -84,7 +84,9 @@ on the “Proxy client”).
    DNS-over-HTTPS) together with a proxy. Once it is set up, the router no longer uses
    ordinary DNS servers. So at least one of the encrypted servers must be reachable from
    your network without the tunnel: the router uses it to find the address of the VPN
-   server itself if the link has a name rather than an IP address.
+   server itself if the link has a name rather than an IP address. If DNS stops responding
+   later, the panel uses the addresses it has remembered
+   ([more](manual.md#remote-access)).
 
 ## 4. Check
 
@@ -92,4 +94,33 @@ Panel → “Status” → “Check the tunnel”. You should get “The tunnel 
 external IP of your server. If not, the panel tells you where the problem is: in Xray,
 in the server or in Proxy0 (more in the [“User guide”](manual.md#check-the-tunnel)).
 
-What next: the [User guide](manual.md) describes what each tab can do.
+If the router will run unattended or you need to reach it remotely, prepare
+[remote access](#5-remote-access). The [User guide](manual.md) describes what each tab can
+do.
+
+## 5. Remote access
+
+This is optional, and better done in advance, while you are near the router. The panel
+does not set remote access up; it [makes sure it does not disappear](manual.md#remote-access).
+
+1. **Router name.** “Network Rules” → “Domain Name”: register a KeenDNS name (CrazeDNS on
+   Netcraze). Without a public address, and modems usually do not have one, you need the
+   “Cloud access” mode.
+2. **SSTP VPN server.** “Management” → “Applications” → “SSTP VPN Server”: turn it on. If
+   it is not there, add the component in the same place as “Proxy client” (step 3). In
+   “Users and Access”, tick “SSTP VPN server” for your user. To connect from several
+   devices at once, turn on “Multiple sign-in” in the server settings.
+3. **DNS.** You need at least one DNS server with a public address: the panel can send
+   requests to it through the VPN when needed. That does not work with an internal address
+   (for example, `192.168.8.1` on a modem).
+4. **Spare VPN servers.** Add a subscription or several servers of your own on the
+   [“Servers”](manual.md#servers) tab and keep failover on: remote access relies on the
+   VPN.
+5. **Modem.** If “Check the Availability of the Internet (Ping Check)” with a modem reboot
+   is on, the addresses it checks must open without the VPN. Otherwise the router will
+   reboot the modem again and again.
+6. **Test.** Click “Check readiness” on the “Status” tab: the panel checks all of this by
+   itself and tells you what to fix ([details](manual.md#unattended-operation)). Then
+   connect to the router over SSTP from your phone, using mobile internet rather than the
+   home Wi-Fi, and open the panel at its usual address.
+

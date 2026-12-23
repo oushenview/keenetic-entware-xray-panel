@@ -216,9 +216,12 @@ section "Обновление кнопкой"
 publish
 echo 97 >"$SB/ctl/local_socks_rc" # через туннель сайт не открывается — напрямую
 : >"$SB/ctl/curl.calls"
+: >"$SB/ctl/sh.calls"
 run_job /panel/upgrade
 rm -f "$SB/ctl/local_socks_rc"
 assert_eq "$JOB_STATUS" ok "задача выполнена"
+check "связь роутера, которая идёт через VPN, на время обновления не снималась" \
+    sh -c "grep -qx '.*S85xray-panel stop update' '$SB/ctl/sh.calls' && ! grep -qx '.*S85xray-panel \(stop\|restore\|swap\)' '$SB/ctl/sh.calls'"
 assert_contains "$JOB_MSG" "панель обновлена до версии 9.9.1" "итог"
 assert_contains "$(job_log)" "Через туннель не получилось" "сначала — через туннель"
 assert_contains "$(job_log)" "напрямую, контрольная сумма совпала" "потом — напрямую"

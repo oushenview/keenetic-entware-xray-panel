@@ -38,6 +38,10 @@ interrupt internet access for the devices that go through Proxy0.
 18. **Going back** (after a panel update): “Updates” → “Go back to version …”; the page
     reloads, and the footer shows the previous number. Then the same way back again.
     The devices’ internet access is not interrupted.
+19. **Remote access** (if the router has a KeenDNS name): the “Status” tab says “visible
+    from outside”, and “Check from outside” says the same.
+20. **Unattended operation**: “Check readiness” shows a list in a few seconds; what it asks
+    to fix and its notes match the router settings.
 
 If something goes wrong, send the diagnostic report (the button on the “Status” tab)
 or `/tmp/xray-panel-httpd.log` and `/tmp/xray-panel-job.log` (they contain no

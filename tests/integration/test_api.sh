@@ -248,9 +248,7 @@ expect_status 200
 wait_job
 assert_eq "$JOB_STATUS" ok "перезапуск выполнен"
 check "новый PID" test "$(xray_pid)" != "$PID_BEFORE"
-"$FLOCK" "$SB/var/run/xray-panel.lock" sleep 3 &
-HOLDER=$!
-sleep 0.3
+hold_lock
 cgi POST /xray/restart '{}'
 expect_status 409 "во время другой операции → 409"
 expect_json error.code busy
@@ -258,7 +256,7 @@ cgi POST /config/test "$(body mode=link link="$LINK_NEW")"
 expect_status 409 "проверка конфига во время операции → 409"
 cgi GET /status
 expect_json data.busy true "статус показывает занятость"
-wait "$HOLDER"
+unhold_lock
 
 section "Опрос статуса не мешает запуску задач"
 # Панель опрашивает /status и /job, а каждый опрос на миллисекунды берёт
@@ -340,6 +338,7 @@ section "Журнал Xray обрезается и без фонового ст�
 write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=0
 WATCHDOG_INTERVAL=0
 FAILOVER_INTERVAL=0
+UPLINK_INTERVAL=0
 XRAY_LOG_MAX_KB=8
 XRAY_LOG_KEEP_KB=2"
 GUARD="$SH_UNDER_TEST $REPO/bin/log-guard.sh"
@@ -435,6 +434,61 @@ expect_status 404
 mv "$SB/config.moved" "$SB/opt/etc/xray/config.json"
 
 ###########################################################################
+section "Готовность к работе без присмотра"
+cgi GET /ready
+expect_status 200
+assert_contains "$(resp)" "KeeneticOS не ответила, её настройки не проверены" "настроек KeeneticOS нет — так и сказано"
+assert_contains "$(resp)" "Автопереключение не сработает" "запасных серверов нет"
+cat >"$SB/ctl/running-config" <<'EOF'
+user admin
+    password md5 5f4dcc3b5aa765d61d8327deb882cf99
+    tag sstp
+!
+ip policy Policy1
+    description VPN
+    permit global Proxy0
+!
+ip hotspot
+    host 02:00:00:00:00:01 policy Policy1
+!
+interface UsbLte0
+    description "Модем"
+    security-level public
+    ip global 58977
+    ping-check profile default
+    up
+!
+interface Proxy0
+    security-level public
+    ip global 7372
+    proxy protocol socks5
+    proxy upstream 127.0.0.1 1080
+    up
+!
+service sstp-server
+components
+    auto-update disable
+!
+EOF
+printf 'google.com\nfacebook.com\n' >"$SB/ctl/ping_hosts"
+touch "$SB/ctl/ndm_show"
+cgi GET /ready
+expect_status 200
+assert_contains "$(resp)" "В Proxy0 не включён UDP" "настройки прочитаны"
+assert_contains "$(resp)" "Подключение «Модем» проверяется по узлам: google.com, facebook.com" "узлы Ping Check — из ответа роутера"
+assert_contains "$(resp)" "Сервер SSTP включён, пользователь для него есть" "SSTP"
+assert_contains "$(resp)" "Имя KeenDNS есть" "KeenDNS"
+assert_contains "$(resp)" "Через VPN выходят в интернет устройства: 1" "политика с Proxy0"
+assert_not_contains "$(resp)" "5f4dcc3b" "паролей в ответе нет"
+assert_not_contains "$(resp)" "02:00:00" "адресов устройств в ответе нет"
+check "счётчики сходятся" test "$(($(jget data.bad) + $(jget data.warn) + $(jget data.ok)))" = "$(resp | grep -o '"level"' | wc -l)"
+cgi GET /report
+expect_status 200
+assert_contains "$(jget data.text)" "- замечание: В Proxy0 не включён UDP" "замечания есть и в отчёте"
+assert_not_contains "$(jget data.text)" "5f4dcc3b" "паролей в отчёте нет"
+rm -f "$SB/ctl/running-config" "$SB/ctl/ping_hosts" "$SB/ctl/ndm_show"
+
+###########################################################################
 section "Язык: английский (POST /lang)"
 wait_lock_free
 LANGF=$SB/opt/etc/xray-panel/lang
@@ -465,6 +519,7 @@ assert_not_contains "$(cat "$SB/tmp/xray-panel-job.log")" "ИТОГ" "русск
 write_panel_conf "$REPO" "LOG_GUARD_INTERVAL=0
 WATCHDOG_INTERVAL=0
 FAILOVER_INTERVAL=0
+UPLINK_INTERVAL=0
 XRAY_LOG_MAX_KB=8
 XRAY_LOG_KEEP_KB=2"
 fill_log

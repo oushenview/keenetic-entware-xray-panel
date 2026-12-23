@@ -7,6 +7,7 @@
 #     job.sh test-sync <id>    — синхронная проверка /tmp/xray-panel-test.<id>.json;
 #     job.sh watchdog <id>     — перезапуск упавшего Xray (вызывает сторож
 #                                 log-guard.sh, а не api.lua);
+#     job.sh failback <id>     — вернуться с запасного сервера на выбранный (сторож)
 #     job.sh failover <id>     — поиск работающего сервера в подписке (тоже
 #                                 от сторожа). Задачу sub-update запускают и
 #                                 api.lua, и сторож (автообновление).
@@ -48,7 +49,7 @@ XP_LOCK_WAIT=3
 
 case $JOB_KIND in
     apply | rollback-config | restart | watchdog | core-check | core-upgrade | core-rollback | core-delete-backup | core-install | test-sync) ;;
-    sub-set | sub-update | sub-delete | failover) ;;
+    sub-set | sub-update | sub-delete | failover | failback) ;;
     updates-check | panel-upgrade | panel-rollback | pkgs-upgrade)
         # shellcheck source-path=SCRIPTDIR
         # shellcheck source=job-update.sh
@@ -169,6 +170,11 @@ apply_rollback() {
     return 1
 }
 
+# Конфиг выбрал сам пользователь: возвращаться с запасного сервера больше некуда.
+forget_main() {
+    rm -f "$SUB_MAIN" "$RETURN_STATE"
+}
+
 job_apply() {
     xp_steps "test backup replace restart verify"
     xp_running test "Проверяю новый конфиг (xray run -test)…" \
@@ -216,6 +222,7 @@ job_apply() {
     xp_running verify "Проверяю, что Xray запустился и слушает $SOCKS_HOST:$SOCKS_PORT…" \
         "Checking that Xray has started and listens on $SOCKS_HOST:$SOCKS_PORT…"
     if xp_wait_healthy "$APPLY_TIMEOUT"; then
+        forget_main
         xp_finish ok verify "Готово: новый конфиг применён, Xray работает." \
             "Done: the new config is applied and Xray is running."
         return 0
@@ -268,6 +275,7 @@ job_rollback_config() {
             xp_copy_secure "$_prev" "$XRAY_CONFIG.bak"
         fi
         rm -f "$_prev"
+        forget_main
         xp_finish ok verify "Предыдущий конфиг возвращён и работает. Тот, что был до него, сохранён как резервная копия — можно переключиться обратно." \
             "The previous config is restored and works. The one before it is saved as the backup, so you can switch back."
         return 0
@@ -465,6 +473,8 @@ job_sub_delete() {
     rm -f "$SUB_FILE" "$SUB_STATE"
     # Своим серверам пользователя нужны и выбор, и запись о текущем сервере.
     [ -f "$OWN_FILE" ] || rm -f "$SUB_PREFS" "$SUB_ACTIVE" "$FAILOVER_STATE"
+    # Выбранного сервера больше нет — если только он не свой.
+    case $(xp_kv_get "$SUB_MAIN" key) in own-*) ;; *) forget_main ;; esac
     if [ -f "$SUB_FILE" ]; then
         xp_finish failed delete "Не удалось удалить файл подписки $SUB_FILE." \
             "Could not delete the subscription file $SUB_FILE."
@@ -496,12 +506,11 @@ fo_lua() {
     "$LUA_BIN" "$XP_SELF_DIR/scout.lua" "$@" </dev/null >"$FO_OUT" 2>>"$JOB_LOG" 9>&-
 }
 
-# Событие о неудаче — только после первого поиска: дальше они повторяются, пока связи
-# нет, и вытеснили бы из журнала всё остальное.
+# Событие о неудаче — только после первой попытки ($FO_TRY — какая она по счёту): дальше
+# они повторяются, пока ничего не изменится, и вытеснили бы из журнала всё остальное.
 fo_event_once() {
-    _fe_n=$(xp_kv_get "$FAILOVER_STATE" searches)
-    case $_fe_n in '' | *[!0-9]*) _fe_n=1 ;; esac
-    [ "$_fe_n" -gt 1 ] || xp_guard_event "$1" "$2"
+    case $FO_TRY in '' | *[!0-9]*) FO_TRY=1 ;; esac
+    [ "$FO_TRY" -gt 1 ] || xp_guard_event "$1" "$2"
 }
 
 # Проверить группу через временный Xray (порт — $1). 0 — есть рабочие серверы (список —
@@ -534,6 +543,20 @@ fo_again() {
     FO_AGAIN=$XP_T
     xp_tr ", поищу ещё раз позже" "; will search again later"
     FO_LATER=$XP_T
+}
+
+# Туннель на запасном сервере, и сторож сам вернёт его на выбранный: продолжения для
+# события и для итога — в FO_HOME и FO_HOME_MSG.
+fo_home() {
+    FO_HOME=""
+    FO_HOME_MSG=""
+    [ -n "$FO_AGAIN" ] && [ -f "$SUB_MAIN" ] && [ "$(xp_kv_get "$SUB_PREFS" auto_return)" != 0 ] || return 0
+    _fh_name=$(xp_kv_get "$SUB_MAIN" name)
+    xp_tr "; когда «$_fh_name» снова заработает, вернусь на него" "; when “$_fh_name” works again, will switch back to it"
+    FO_HOME=$XP_T
+    xp_tr " Когда сервер «$_fh_name» снова заработает, панель вернётся на него." \
+        " When server “$_fh_name” works again, the panel will switch back to it."
+    FO_HOME_MSG=$XP_T
 }
 
 # Никто не ответил: возможно, у провайдера уже другие адреса серверов. Туннель не
@@ -640,7 +663,10 @@ fo_switch() {
                 "Checking that sites open through server “$FL_NAME”…"
             # Сервер, который временный Xray не проверял, — ещё и на объём.
             if xp_probe_socks && { [ "$FL_GRADE" != new ] || xp_probe_data; }; then
-                "$LUA_BIN" "$XP_SELF_DIR/sub.lua" activate "$FL_KEY" </dev/null >/dev/null 2>>"$JOB_LOG" 9>&-
+                _fs_prev=
+                [ "$FO_BACKED" = 0 ] || _fs_prev=prev
+                "$LUA_BIN" "$XP_SELF_DIR/sub.lua" activate "$FL_KEY" "$_fs_prev" </dev/null >/dev/null 2>>"$JOB_LOG" 9>&-
+                fo_home
                 if [ "$FL_GRADE" = part ]; then
                     fo_done "переключился на сервер «$FL_NAME»: он отвечает, но соединение замирает — лучшего пока нет$FO_LATER" \
                         "switched to server “$FL_NAME”: it responds, but connections stall, and there is no better one yet$FO_LATER" \
@@ -654,11 +680,16 @@ fo_switch() {
                         "restarted Xray, sites open through server “$FL_NAME” again" \
                         "Перезапустил Xray: через текущий сервер «$FL_NAME» снова открываются сайты." \
                         "Restarted Xray: sites open through the current server “$FL_NAME” again."
+                elif [ "$FL_CUR" = main ]; then
+                    fo_done "выбранный сервер «$FL_NAME» снова работает — вернулся на него" \
+                        "the selected server “$FL_NAME” works again, switched back to it" \
+                        "Вернулся на выбранный сервер «$FL_NAME»: через него снова открываются сайты." \
+                        "Switched back to the selected server “$FL_NAME”: sites open through it again."
                 else
-                    fo_done "переключился на сервер «$FL_NAME» — сайты открываются" \
-                        "switched to server “$FL_NAME”, sites open" \
-                        "Переключился на сервер «$FL_NAME»: через него открываются сайты. Прежний конфиг сохранён как резервная копия." \
-                        "Switched to server “$FL_NAME”: sites open through it. The previous config is saved as the backup."
+                    fo_done "переключился на сервер «$FL_NAME» — сайты открываются$FO_HOME" \
+                        "switched to server “$FL_NAME”, sites open$FO_HOME" \
+                        "Переключился на сервер «$FL_NAME»: через него открываются сайты.$FO_HOME_MSG Прежний конфиг сохранён как резервная копия." \
+                        "Switched to server “$FL_NAME”: sites open through it.$FO_HOME_MSG The previous config is saved as the backup."
                 fi
                 return 0
             fi
@@ -669,12 +700,38 @@ fo_switch() {
     return 1
 }
 
+# Рабочий конфиг менялся, но ни один сервер с ним не заработал — вернуть прежний (.bak).
+# fo_restore "событие" "event" "итог" "result"
+fo_restore() {
+    XP_FAILED_STEP=$XP_CUR_STEP
+    xp_steps_add rollback
+    xp_running rollback "Не получилось — возвращаю прежний сервер…" \
+        "It did not work, restoring the previous server…"
+    if [ -f "$XRAY_CONFIG.bak" ] && xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
+        xp_service restart
+        if xp_wait_healthy "$APPLY_TIMEOUT"; then
+            fo_event_once "$1" "$2"
+            xp_finish rolled_back rollback "$3" "$4"
+            return 1
+        fi
+    fi
+    xp_guard_event "автопереключение: не удалось вернуть прежний конфиг — нужна ручная проверка" \
+        "failover: could not restore the previous config, a manual check is needed"
+    xp_finish critical rollback "Не удалось вернуть прежний конфиг: Xray с ним не запускается. Посмотрите журнал ниже." \
+        "Could not restore the previous config: Xray does not start with it. See the log below."
+    return 1
+}
+
 job_failover() {
     xp_steps "select check switch probe"
     FO_OUT=$RUN_DIR/xray-panel-scout.$JOB_ID.out
     FO_BACKED=0
+    FO_TRY=$(xp_kv_get "$FAILOVER_STATE" searches)
     fo_again
     xp_scout_reap
+    # Туннель не работает. Если через него шли запросы роутера к DNS-серверам, не нашлись бы
+    # серверы, заданные именем (адреса, записанные в /etc/hosts, остаются — они как раз для этого).
+    xp_uplink_drop
     xp_running select "Проверяю, какие серверы отвечают…" \
         "Checking which servers respond…"
     if ! fo_lua start "$JOB_ID"; then
@@ -728,25 +785,54 @@ job_failover() {
             "No working server has been found yet, the current config is untouched.$FO_AGAIN"
         return 1
     fi
-    XP_FAILED_STEP=$XP_CUR_STEP
-    xp_steps_add rollback
-    xp_running rollback "Ни один сервер не заработал — возвращаю прежний…" \
-        "No server worked, restoring the previous one…"
-    if [ -f "$XRAY_CONFIG.bak" ] && xp_install_config "$XRAY_CONFIG.bak" "$XRAY_CONFIG"; then
-        xp_service restart
-        if xp_wait_healthy "$APPLY_TIMEOUT"; then
-            fo_event_once "автопереключение: ни один сервер не заработал — оставлен прежний$FO_LATER" \
-                "failover: no server worked, the previous one is kept$FO_LATER"
-            xp_finish rolled_back rollback "Ни один сервер не заработал, поэтому оставлен прежний.$FO_AGAIN" \
-                "No server worked, so the previous one is kept.$FO_AGAIN"
-            return 1
-        fi
+    fo_restore "автопереключение: ни один сервер не заработал — оставлен прежний$FO_LATER" \
+        "failover: no server worked, the previous one is kept$FO_LATER" \
+        "Ни один сервер не заработал, поэтому оставлен прежний.$FO_AGAIN" \
+        "No server worked, so the previous one is kept.$FO_AGAIN"
+}
+
+# Вернуться с запасного сервера на выбранный пользователем: он снова отвечает (так решил
+# сторож, lib/back.lua). Туннель через запасной работает, поэтому рабочий Xray
+# переключается, только если временный скачал через выбранный проверочный файл.
+job_failback() {
+    xp_steps "select check switch probe"
+    FO_OUT=$RUN_DIR/xray-panel-scout.$JOB_ID.out
+    FO_BACKED=0
+    FO_TRY=$(xp_kv_get "$RETURN_STATE" tries)
+    _fb_name=$(xp_kv_get "$SUB_MAIN" name)
+    fo_again
+    xp_scout_reap
+    xp_running select "Проверяю, отвечает ли выбранный сервер…" \
+        "Checking whether the selected server responds…"
+    if ! fo_lua start "$JOB_ID" back; then
+        _fb_msg=$(head -n 1 "$FO_OUT")
+        fo_cleanup
+        xp_finish failed select "Вернуться на выбранный сервер нельзя: ${_fb_msg:-нет данных о серверах}." \
+            "Cannot switch back to the selected server: ${_fb_msg:-no server data}."
+        return 1
     fi
-    xp_guard_event "автопереключение: не удалось вернуть прежний конфиг — нужна ручная проверка" \
-        "failover: could not restore the previous config, a manual check is needed"
-    xp_finish critical rollback "Не удалось вернуть прежний конфиг: Xray с ним не запускается. Посмотрите журнал ниже." \
-        "Could not restore the previous config: Xray does not start with it. See the log below."
-    return 1
+    xp_log "$(cat "$FO_OUT")"
+    if fo_lua group "$JOB_ID"; then
+        xp_running check "Проверяю выбранный сервер, не трогая рабочий туннель…" \
+            "Checking the selected server without touching the working tunnel…"
+        _fb_port=$(sed -n 1p "$FO_OUT")
+        xp_log "$(sed -n 2p "$FO_OUT")"
+        fo_scout "$_fb_port"
+        case $? in
+            0) fo_switch && return 0 ;;
+            1) xp_log "$(cat "$FO_OUT")" ;;
+        esac
+    fi
+    fo_cleanup
+    if [ "$FO_BACKED" = 0 ]; then
+        xp_finish failed "$XP_CUR_STEP" "Сервер «$_fb_name» ещё не работает как следует. Туннель остаётся на запасном." \
+            "Server “$_fb_name” does not work properly yet. The tunnel stays on the spare one."
+        return 1
+    fi
+    fo_restore "автопереключение: вернуться на сервер «$_fb_name» не получилось — оставлен запасной" \
+        "failover: could not switch back to server “$_fb_name”, the spare one is kept" \
+        "Вернуться на сервер «$_fb_name» не получилось, поэтому оставлен запасной." \
+        "Could not switch back to server “$_fb_name”, so the spare one is kept."
 }
 
 ###########################################################################
@@ -1282,6 +1368,7 @@ case $JOB_KIND in
     sub-update) job_sub_update stored ;;
     sub-delete) job_sub_delete ;;
     failover) job_failover ;;
+    failback) job_failback ;;
     updates-check) job_updates_check ;;
     panel-upgrade) job_panel_upgrade ;;
     panel-rollback) job_panel_rollback ;;

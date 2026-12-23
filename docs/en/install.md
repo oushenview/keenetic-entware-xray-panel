@@ -170,8 +170,8 @@ Everything related to the panel and Xray is removed:
 
 The panel does not change Keenetic settings, so **the Proxy0 connection stays**.
 It does not work without Xray: devices assigned to a policy with it lose internet
-access. Disable or delete it in the web interface: “Other connections” → “Proxy
-connections”. The removal reminds you of this.
+access. Disable or delete it in the web interface: “Other Connections” → “Proxy
+Connections”. The removal reminds you of this.
 
 ### Clean reinstall
 

@@ -16,13 +16,13 @@ M.KEYS = {
   "XRAY_BIN", "XRAY_CONFIG", "XRAY_INIT", "XRAY_PIDFILE", "XRAY_LOG",
   "XRAY_LOG_MAX_KB", "XRAY_LOG_KEEP_KB", "LOG_GUARD_INTERVAL", "WATCHDOG_INTERVAL",
   "XRAY_GOMEMLIMIT", "XRAY_GOGC", "SOCKS_HOST", "SOCKS_PORT",
-  "NDMC_BIN", "PROXY_IFACE", "PROXY_TUN_DEV", "CURL_BIN",
+  "NDMC_BIN", "PROXY_IFACE", "PROXY_TUN_DEV", "CURL_BIN", "IP_BIN", "HOSTS_FILE", "DATE_BIN",
   "OPKG_BIN", "OPKG_STATUS", "OPKG_TMP_DIR", "FLOCK_BIN", "SH_BIN",
   "CHECK_IP_URL", "CHECK_URL", "CHECK_TIMEOUT",
   "APPLY_TIMEOUT", "UPGRADE_TIMEOUT", "UPGRADE_SOAK", "STABLE_SECONDS",
   "UPGRADE_MIN_FREE_MB", "RUN_DIR", "LOCK_FILE", "PROC_DIR", "PROFILES_DIR",
   "SUB_FILE", "SUB_USER_AGENT", "LUA_BIN", "FAILOVER_INTERVAL", "DIRECT_CHECK_URL", "DATA_CHECK_URL",
-  "UPDATE_URL", "UPDATE_CHECK_HOURS",
+  "UPDATE_URL", "UPDATE_CHECK_HOURS", "UPLINK_INTERVAL",
 }
 
 M.DEFAULTS = {
@@ -49,6 +49,9 @@ M.DEFAULTS = {
   PROXY_IFACE = "Proxy0",
   PROXY_TUN_DEV = "t2s0",
   CURL_BIN = "/opt/bin/curl",
+  IP_BIN = "/opt/sbin/ip",
+  HOSTS_FILE = "/etc/hosts",
+  DATE_BIN = "/opt/bin/date",
   OPKG_BIN = "/opt/bin/opkg",
   OPKG_STATUS = "/opt/lib/opkg/status",
   OPKG_TMP_DIR = "/opt/tmp",
@@ -79,6 +82,9 @@ M.DEFAULTS = {
   DATA_CHECK_URL = "https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js",
   UPDATE_URL = "https://github.com/oushenview/keenetic-entware-xray-panel/releases/latest/download",
   UPDATE_CHECK_HOURS = "24",
+  -- Связь роутера с облаком KeenDNS и DNS (lib/uplink.lua): раз в сколько секунд проверять,
+  -- 0 — не проверять и ничего не направлять через VPN.
+  UPLINK_INTERVAL = "60",
 }
 
 local KNOWN = {}

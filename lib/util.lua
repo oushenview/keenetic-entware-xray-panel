@@ -24,13 +24,25 @@ function M.cmdline(argv)
   return table.concat(parts, " ")
 end
 
+-- Часы для предела времени: через sec секунд прервать процесс $m. Закончился раньше — «kill $k».
+-- Спят по секунде: убить вместе с часами долгий sleep надёжно нельзя (пока он запускается, сигнал
+-- теряется), а короткий закончится сам. Блокировку задачи (fd 9) часы не наследуют.
+local function timer(sec)
+  return ("(i=0; while [ $i -lt %d ]; do sleep 1; i=$((i+1)); done; kill $m) </dev/null >/dev/null 2>&1 9>&- & k=$!"):format(sec)
+end
+
 --- Запустить команду и прочитать её stdout.
---- opts.stderr = true — добавить stderr к выводу.
+--- opts.stderr = true — добавить stderr к выводу; opts.timeout — прервать команду (код 143), если
+--- она не закончилась за столько секунд. Программы timeout в Entware может не быть: это
+--- отдельный пакет.
 --- Возвращает: вывод, успех (bool), код выхода.
 function M.capture(argv, opts)
   opts = opts or {}
   local cmd = M.cmdline(argv) .. " </dev/null"
   cmd = cmd .. (opts.stderr and " 2>&1" or " 2>/dev/null")
+  if opts.timeout then
+    cmd = cmd .. " & m=$!; exec 2>/dev/null; " .. timer(opts.timeout) .. "; wait $m; r=$?; kill $k; exit $r"
+  end
   local f = io.popen(cmd, "r")
   if not f then return "", false, -1 end
   local out = f:read("a") or ""
@@ -38,6 +50,22 @@ function M.capture(argv, opts)
   -- Завершена сигналом (например, упала): код — как у sh, 128 + номер.
   if how == "signal" then code = 128 + (code or 0) end
   return out, ok == true, code
+end
+
+--- Несколько команд подряд одним запуском sh, всем вместе — не больше timeout секунд.
+--- Возвращает список { вывод, код }; если время вышло, в нём не все команды.
+function M.capture_all(list, timeout)
+  local parts = {}
+  for i, argv in ipairs(list) do
+    parts[i] = M.cmdline(argv) .. " </dev/null & wait $!; printf '\\001%d\\001' $?"
+  end
+  local f = io.popen("exec 2>/dev/null; m=$$; " .. timer(timeout) .. "; trap 'kill $!; exit 1' TERM; "
+    .. table.concat(parts, "; ") .. "; kill $k", "r")
+  if not f then return {} end
+  local out, res = f:read("a") or "", {}
+  f:close()
+  for text, code in out:gmatch("([^\1]*)\1(%d+)\1") do res[#res + 1] = { text, tonumber(code) } end
+  return res
 end
 
 --- Запустить команду, дождаться завершения; вывод отбрасывается.
@@ -82,10 +110,11 @@ function M.write_file_atomic(path, data, durable)
   local f, err = io.open(tmp, "wb")
   if not f then return nil, err end
   local ok, werr = f:write(data)
-  f:close()
-  if not ok then
+  -- Короткие данные уходят на диск только здесь: о нехватке места скажет закрытие.
+  local cok, cerr = f:close()
+  if not (ok and cok) then
     os.remove(tmp)
-    return nil, werr
+    return nil, werr or cerr
   end
   if durable and not M.run({ "fsync", tmp }) then M.run({ "sync" }) end
   local rok, rerr = os.rename(tmp, path)
@@ -93,6 +122,16 @@ function M.write_file_atomic(path, data, durable)
     os.remove(tmp)
     return nil, rerr
   end
+  return true
+end
+
+--- Записать файл на месте (для чужих файлов, которые нельзя заменить новым).
+function M.write_file(path, data)
+  local f, err = io.open(path, "wb")
+  if not f then return nil, err end
+  local ok, werr = f:write(data)
+  local cok, cerr = f:close()
+  if not (ok and cok) then return nil, werr or cerr end
   return true
 end
 
@@ -112,7 +151,8 @@ function M.list_dir(path)
   return names
 end
 
---- Последние n строк файла; читается не более max_bytes с конца.
+--- Последние n строк файла; читается не более max_bytes с конца. Испорченные байты заменяет
+--- M.utf8: иначе страница не получила бы ни журнала, ни отчёта.
 function M.tail_lines(path, n, max_bytes)
   local f = io.open(path, "rb")
   if not f then return nil end
@@ -130,8 +170,25 @@ function M.tail_lines(path, n, max_bytes)
   local from = #lines - n + 1
   if from < 1 then from = 1 end
   local out = {}
-  for i = from, #lines do out[#out + 1] = lines[i] end
+  for i = from, #lines do out[#out + 1] = M.utf8(lines[i]) end
   return out, size
+end
+
+--- Строка без испорченных байтов — вместо них «?»: с ними её не записать в JSON. Такие бывают
+--- в журнале, обрезанном посреди буквы, или в названии, которое задали не в UTF-8.
+function M.utf8(s)
+  local out, i = {}, 1
+  while true do
+    local ok, bad = utf8.len(s, i)
+    if ok then
+      if i == 1 then return s end
+      out[#out + 1] = s:sub(i)
+      return table.concat(out)
+    end
+    out[#out + 1] = s:sub(i, bad - 1)
+    out[#out + 1] = "?"
+    i = bad + 1
+  end
 end
 
 --- Не работает сам curl: не установлен, не запускается (126, 127) или падает
